@@ -752,12 +752,7 @@ impl BrowserProgram {
     /// Scrolling is local: redraw immediately and schedule a debounced,
     /// replaceable browser sync without loading state.
     fn scroll_update(&mut self) -> Update<BrowserMessage> {
-        let y_px = self
-            .document()
-            .lines
-            .get(self.offset)
-            .and_then(|line| line.source_y_px)
-            .unwrap_or(0);
+        let y_px = scroll_anchor(self.document(), self.offset).map_or(0, |(y_px, _)| y_px);
         if y_px == self.page.scroll_y_px {
             return Update::redraw();
         }
@@ -791,7 +786,12 @@ impl BrowserProgram {
 }
 
 fn page_scroll_offset(page: &trowser_render::SemanticPage, document: &RenderedDocument) -> usize {
-    if page.scroll_y_px == 0 {
+    line_at_source_y(document, page.scroll_y_px)
+}
+
+/// The first line projected from page position `y_px` or below it.
+fn line_at_source_y(document: &RenderedDocument, y_px: u32) -> usize {
+    if y_px == 0 {
         return 0;
     }
     document
@@ -799,9 +799,28 @@ fn page_scroll_offset(page: &trowser_render::SemanticPage, document: &RenderedDo
         .iter()
         .position(|line| {
             line.source_y_px
-                .is_some_and(|source_y_px| source_y_px >= page.scroll_y_px)
+                .is_some_and(|source_y_px| source_y_px >= y_px)
         })
         .unwrap_or_else(|| document.lines.len().saturating_sub(1))
+}
+
+/// The page position shown at line `offset`, and how many lines below the
+/// first line projected from that position `offset` is.
+///
+/// Blank separator lines carry no source position, so the nearest line at
+/// or above `offset` that does is used. `None` when there is none (the top of
+/// the page).
+fn scroll_anchor(document: &RenderedDocument, offset: usize) -> Option<(u32, usize)> {
+    let y_px = document
+        .lines
+        .iter()
+        .take(offset.saturating_add(1))
+        .rev()
+        .find_map(|line| line.source_y_px)?;
+    Some((
+        y_px,
+        offset.saturating_sub(line_at_source_y(document, y_px)),
+    ))
 }
 
 fn find_document_line(document: &RenderedDocument, query: &str, start: usize) -> Option<usize> {
@@ -942,11 +961,17 @@ impl Program for BrowserProgram {
                 document,
                 generation,
             }) if generation == self.request_generation && !self.loading => {
-                // Keep the user's latest local position, not the one the sync started at.
+                // Keep the user's latest local position, not the one the sync started at:
+                // the same rows into the same source block, wherever the fresh projection
+                // put that block.
+                let anchor = scroll_anchor(self.document(), self.offset);
                 page.scroll_y_px = self.page.scroll_y_px;
                 self.page = *page;
                 self.set_document(*document);
-                self.offset = page_scroll_offset(&self.page, self.document());
+                if let Some((y_px, rows)) = anchor {
+                    self.offset = line_at_source_y(self.document(), y_px).saturating_add(rows);
+                }
+                self.offset = self.offset.min(self.max_offset());
                 Update::redraw()
             }
             // The spinner frame derives from elapsed time; ticks only request redraws.
@@ -1382,6 +1407,79 @@ mod tests {
                 super::BrowserAction::ScrollTo(0)
             ]
         );
+    }
+
+    /// Blocks of `height` lines from page y `index * 100`, each followed by an
+    /// unsourced blank separator line, as projections render them.
+    fn blocks_document(blocks: u32, height: u32) -> RenderedDocument {
+        RenderedDocument {
+            lines: (0..blocks)
+                .flat_map(|block| {
+                    (0..height)
+                        .map(move |row| RenderedLine {
+                            text: format!("block {block} row {row}"),
+                            source_y_px: Some(block * 100),
+                            ..RenderedLine::default()
+                        })
+                        .chain([RenderedLine::default()])
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn scrolling_onto_a_blank_line_syncs_the_block_above_not_the_page_top() {
+        let (mut program, recorded) = scrollable_program();
+        program.set_document(blocks_document(10, 3));
+
+        // Lines 0-2 are block 0, line 3 is blank, lines 4-6 are block 1.
+        for _ in 0..3 {
+            key(&mut program, KeyCode::Char('j'));
+        }
+        assert_eq!(program.offset, 3);
+        assert_eq!(program.page.scroll_y_px, 0, "still within block 0");
+        key(&mut program, KeyCode::Char('j'));
+        key(&mut program, KeyCode::Char('j'));
+        key(&mut program, KeyCode::Char('j'));
+        key(&mut program, KeyCode::Char('j'));
+        assert_eq!(program.offset, 7, "the blank line after block 1");
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            [super::BrowserAction::ScrollTo(100)],
+            "no sync back to the page top from a blank line"
+        );
+    }
+
+    #[test]
+    fn scroll_sync_keeps_rows_into_a_block_and_blank_lines() {
+        let (mut program, _) = scrollable_program();
+        program.set_document(blocks_document(10, 3));
+        for offset in [5, 7] {
+            program.offset = offset;
+            let generation = program.begin_request("idle");
+            program.loading = false;
+            program
+                .update(RuntimeEvent::Message(BrowserMessage::ScrollSynced {
+                    page: Box::new(trowser_render::SemanticPage::default()),
+                    document: Box::new(blocks_document(10, 3)),
+                    generation,
+                }))
+                .unwrap();
+            assert_eq!(program.offset, offset, "sync must not move the view");
+        }
+
+        // A fresh projection that taller blocks moved keeps the same rows into the block.
+        program.offset = 5;
+        let generation = program.begin_request("idle");
+        program.loading = false;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::ScrollSynced {
+                page: Box::new(trowser_render::SemanticPage::default()),
+                document: Box::new(blocks_document(10, 4)),
+                generation,
+            }))
+            .unwrap();
+        assert_eq!(program.offset, 6, "block 1 row 1 moved from line 5 to 6");
     }
 
     #[test]

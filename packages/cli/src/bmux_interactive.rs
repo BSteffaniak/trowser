@@ -1,12 +1,12 @@
 //! BMUX interactive runtime orchestration for the trowser CLI.
 
-use std::io::stdout;
+use std::io::{Write, stdout};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use bmux_image::ImageConfig;
 use bmux_tui::geometry::Rect;
-use bmux_tui::terminal::Terminal;
+use bmux_tui::terminal::{ScrollRegionAcceleration, Terminal};
 use bmux_tui::terminal_io::{TerminalGuard, terminal_size};
 use bmux_tui_runtime::{
     ImageTerminalPresenter, Runtime, RuntimeConfig, RuntimeError, TerminalInput,
@@ -60,7 +60,14 @@ pub async fn run(
     let writer = guard
         .writer_mut()
         .ok_or_else(|| anyhow::anyhow!("terminal writer unavailable"))?;
-    let terminal = Terminal::new(writer, Rect::new(0, 0, size.width, size.height));
+    let mut terminal = Terminal::new(writer, Rect::new(0, 0, size.width, size.height));
+    // The presenter spans the whole terminal, as `Auto` requires. Left/right
+    // margins (`AutoWithMargins`) stay off: not every terminal implements them.
+    terminal.set_scroll_region_acceleration(if config.render.scroll_regions {
+        ScrollRegionAcceleration::Auto
+    } else {
+        ScrollRegionAcceleration::Off
+    });
     let renderer = Arc::new(Mutex::new(BrowserApplicationRenderer::new()));
     let render_state = Arc::clone(&renderer);
     let presenter = ImageTerminalPresenter::with_commit(
@@ -119,11 +126,21 @@ pub async fn run(
         }
     };
     let leave = guard.leave();
+    // BMUX frames hide the cursor, but its guard does not show it again on
+    // leave; without this the user's shell inherits a hidden cursor.
+    let cursor = show_cursor();
     if let Some(error) = presenter_error {
         return Err(error.into());
     }
     leave?;
+    cursor?;
     Ok(0)
+}
+
+fn show_cursor() -> std::io::Result<()> {
+    let mut out = stdout();
+    out.write_all(b"\x1b[?25h")?;
+    out.flush()
 }
 
 fn effect_factory(client: TrowserClient) -> BrowserEffect {

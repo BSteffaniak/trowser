@@ -85,6 +85,12 @@ pub struct RenderConfig {
     pub images: bool,
     /// Maximum width used for plain text wrapping.
     pub max_width: u16,
+    /// Move already drawn rows with terminal scroll regions when the page
+    /// scrolls, instead of rewriting every visible row.
+    ///
+    /// The result on screen is identical; only fewer bytes are written. Turn
+    /// it off for a terminal that mishandles scroll regions (DECSTBM).
+    pub scroll_regions: bool,
 }
 
 impl Default for RenderConfig {
@@ -93,6 +99,7 @@ impl Default for RenderConfig {
             semantic_first: true,
             images: true,
             max_width: 100,
+            scroll_regions: true,
         }
     }
 }
@@ -181,7 +188,7 @@ impl TrowserConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResourcePolicyConfig, TrowserConfig};
+    use super::{RenderConfig, ResourcePolicyConfig, TrowserConfig};
 
     #[test]
     fn resource_policy_defaults_to_unlimited_logical_tabs() {
@@ -199,6 +206,19 @@ mod tests {
 
         assert_eq!(config.resources.max_tabs, Some(12));
         assert_eq!(config.resources.max_awake_tabs, Some(3));
+    }
+
+    #[test]
+    fn scroll_regions_default_on_and_can_be_disabled() {
+        assert!(RenderConfig::default().scroll_regions);
+        let config = toml::from_str::<TrowserConfig>("[render]\nscroll_regions = false\n")
+            .expect("config should parse");
+
+        assert!(!config.render.scroll_regions);
+        assert!(
+            config.render.images,
+            "unset render keys keep their defaults"
+        );
     }
 
     #[test]

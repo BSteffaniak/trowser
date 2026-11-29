@@ -1,6 +1,7 @@
 //! BMUX frame adapter for trowser's browser-specific rendered document.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{MAX_IMAGE_CELL_HEIGHT, RenderedDocument, SpanStyle, image_contribution};
 use bmux_tui::geometry::Rect;
@@ -19,7 +20,13 @@ use bmux_tui::text::{Line, Span};
 pub struct PaintedDocument {
     document: RenderedDocument,
     lines: Vec<PaintedLine>,
+    /// Identity of this preparation: every [`PaintedDocument::new`] gets a new
+    /// one, so a frame can tell an offset change from a document swap.
+    revision: u64,
 }
+
+/// Source of [`PaintedDocument::revision`]; 0 is left for the empty default.
+static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 struct PaintedLine {
@@ -41,7 +48,11 @@ impl PaintedDocument {
     #[must_use]
     pub fn new(document: RenderedDocument) -> Self {
         let lines = document.lines.iter().map(paint_line).collect();
-        Self { document, lines }
+        Self {
+            document,
+            lines,
+            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
     /// The underlying rendered document.
@@ -54,6 +65,61 @@ impl PaintedDocument {
 impl From<RenderedDocument> for PaintedDocument {
     fn from(document: RenderedDocument) -> Self {
         Self::new(document)
+    }
+}
+
+/// What the document viewport showed in the last painted frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DocumentView {
+    revision: u64,
+    offset: usize,
+    viewport: Rect,
+}
+
+/// Reports document scrolling to BMUX so a presenter with scroll-region
+/// acceleration can move the rows already on screen instead of rewriting them.
+///
+/// A hint is given only when the same prepared document is shown in the same
+/// viewport at a different offset. A wrong hint would cost bytes, never
+/// correctness: BMUX diffs the remaining cells against the scrolled screen.
+#[derive(Debug, Clone, Default)]
+pub struct DocumentScrollTracker {
+    last: Option<DocumentView>,
+}
+
+impl DocumentScrollTracker {
+    /// Create a tracker that has seen no frame yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// Record the view painted into `frame` and hint the scroll since the last one.
+    pub fn hint(
+        &mut self,
+        frame: &mut PaintCx<'_, '_>,
+        painted: &PaintedDocument,
+        offset: usize,
+        viewport: Rect,
+    ) {
+        let view = DocumentView {
+            revision: painted.revision,
+            offset,
+            viewport,
+        };
+        let Some(last) = self.last.replace(view) else {
+            return;
+        };
+        if last.revision != view.revision || last.viewport != viewport || last.offset == offset {
+            return;
+        }
+        let rows = i64::try_from(offset)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(i64::try_from(last.offset).unwrap_or(i64::MAX));
+        // A shift of the whole viewport or more moves nothing still visible.
+        if rows.unsigned_abs() < u64::from(viewport.height) {
+            frame.hint_scroll(LocalRect::terminal(viewport), rows);
+        }
     }
 }
 
@@ -200,7 +266,7 @@ mod tests {
     use bmux_tui::image::{ImageContribution, ImageFit, ImageKey, ImagePayload, ImagePlacement};
     use bmux_tui::paint::PaintCx;
 
-    use super::{PaintedDocument, render_document_frame};
+    use super::{DocumentScrollTracker, PaintedDocument, render_document_frame};
     use crate::{
         ControlHitbox, ControlHitboxAction, LinkHitbox, RenderedDocument, RenderedImage,
         RenderedLine, SpanStyle, StyledSpan,
@@ -366,5 +432,73 @@ mod tests {
             .map(|placement| placement.key.as_str())
             .collect::<Vec<_>>();
         assert_eq!(keys, ["preview:dup", "preview:dup#1"]);
+    }
+
+    fn text_document(len: usize) -> PaintedDocument {
+        PaintedDocument::new(RenderedDocument {
+            lines: (0..len)
+                .map(|index| RenderedLine {
+                    text: format!("line {index}"),
+                    ..RenderedLine::default()
+                })
+                .collect(),
+        })
+    }
+
+    /// Paint one frame through `tracker` and return the scroll hints it gave.
+    fn hints_for(
+        tracker: &mut DocumentScrollTracker,
+        document: &PaintedDocument,
+        offset: usize,
+        viewport: Rect,
+    ) -> Vec<(Rect, i64)> {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 12));
+        let mut frame = Frame::new(&mut buffer);
+        {
+            let mut cx = PaintCx::new(&mut frame);
+            render_document_frame(&mut cx, document, offset, viewport);
+            tracker.hint(&mut cx, document, offset, viewport);
+        }
+        frame.scroll_hints().to_vec()
+    }
+
+    #[test]
+    fn hints_scroll_of_the_same_document() {
+        let document = text_document(40);
+        let viewport = Rect::new(0, 1, 20, 10);
+        let mut tracker = DocumentScrollTracker::new();
+
+        assert!(hints_for(&mut tracker, &document, 0, viewport).is_empty());
+        assert_eq!(
+            hints_for(&mut tracker, &document, 3, viewport),
+            vec![(viewport, 3)]
+        );
+        assert_eq!(
+            hints_for(&mut tracker, &document, 1, viewport),
+            vec![(viewport, -2)]
+        );
+        assert!(hints_for(&mut tracker, &document, 1, viewport).is_empty());
+    }
+
+    #[test]
+    fn no_hint_across_document_swaps_resizes_or_page_jumps() {
+        let viewport = Rect::new(0, 1, 20, 10);
+        let mut tracker = DocumentScrollTracker::new();
+        let first = text_document(40);
+        hints_for(&mut tracker, &first, 0, viewport);
+
+        let second = text_document(40);
+        assert!(
+            hints_for(&mut tracker, &second, 2, viewport).is_empty(),
+            "a new document is not a scroll of the old one"
+        );
+        assert!(
+            hints_for(&mut tracker, &second, 4, Rect::new(0, 1, 20, 9)).is_empty(),
+            "a resized viewport is not a scroll"
+        );
+        assert!(
+            hints_for(&mut tracker, &second, 13, Rect::new(0, 1, 20, 9)).is_empty(),
+            "a jump of a whole viewport moves nothing still visible"
+        );
     }
 }

@@ -19,7 +19,7 @@ use bmux_tui_components::status_bar::{
 use bmux_tui_components::tab_bar::{TabBarComponent, TabBarPolicy, TabBarState, TabItem};
 use bmux_tui_components::text_input_box::{TextInputBoxComponent, TextInputBoxPolicy};
 
-use crate::bmux::render_document_frame;
+use crate::bmux::{DocumentScrollTracker, render_document_frame};
 use crate::layout::BrowserLayout;
 use crate::runtime::{
     BrowserProgram, CONFIRM_DIALOG_ID, PROMPT_POLICY, PromptState, confirm_close_all_actions,
@@ -29,6 +29,7 @@ use crate::runtime::{
 #[derive(Default)]
 pub struct BrowserApplicationRenderer {
     tabs: TabBarState,
+    scroll: DocumentScrollTracker,
 }
 
 impl BrowserApplicationRenderer {
@@ -40,7 +41,14 @@ impl BrowserApplicationRenderer {
 
     /// Render one application frame.
     pub fn render(&mut self, program: &BrowserProgram, frame: &mut PaintCx<'_, '_>) {
-        render_browser_frame(program, &mut self.tabs, frame);
+        if let Some(layout) = render_browser_frame(program, &mut self.tabs, frame) {
+            self.scroll.hint(
+                frame,
+                program.painted_document(),
+                program.offset,
+                layout.body,
+            );
+        }
     }
 
     /// Commit the exact interaction scene after successful presentation.
@@ -55,15 +63,17 @@ impl BrowserApplicationRenderer {
 /// responsive browser-content viewport with a scrollbar, an optional key hint
 /// row, and a one-row status/prompt surface (see [`BrowserLayout`]). Browser
 /// document content and images are delegated to the semantic painter.
+///
+/// Returns the layout painted, or `None` when the frame has no area.
 pub fn render_browser_frame(
     program: &BrowserProgram,
     tab_state: &mut TabBarState,
     frame: &mut PaintCx<'_, '_>,
-) {
+) -> Option<BrowserLayout> {
     let area = frame.clip();
     frame.fill(LocalRect::terminal(area), " ", Style::new());
     if area.is_empty() {
-        return;
+        return None;
     }
 
     let layout = BrowserLayout::new(area, !program.tabs.is_empty(), program.show_help);
@@ -128,6 +138,7 @@ pub fn render_browser_frame(
     if matches!(program.prompt, Some(PromptState::ConfirmCloseAll)) {
         render_confirm_dialog(program, area, frame);
     }
+    Some(layout)
 }
 
 /// Paint the scrollbar only when the document is taller than its viewport.
