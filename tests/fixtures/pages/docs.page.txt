@@ -1,0 +1,51 @@
+▸ Navigation · 4 links
+
+▸ Aside · 3 links
+
+Widget guide
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Widgets are drawn from retained layout; see layout [8] first.
+
+Quick start
+────────────────────────────────────────────────────────────────────────────────
+
+ 1. Add the crate with cargo add widgets.
+ 2. Create a widget:
+
+      rust
+    ▎ let widget = Widget::new("hello");
+    ▎ widget.render(&mut frame);
+
+ 3. Run it.
+
+Options
+────────────────────────────────────────────────────────────────────────────────
+
+width
+   Columns the widget may use. Defaults to the frame width.
+wrap
+   Whether long words break.
+
+Performance
+────────────────────────────────────────────────────────────────────────────────
+
+Widget                                    │ Frames │ Bytes per frame
+──────────────────────────────────────────┼────────┼────────────────
+Label                                     │   1200 │              64
+Paragraph with wrapping text that is long │    900 │           1,536
+Table                                     │    310 │          12,288
+▸ Why retained layout?
+▾ Known limits
+
+Very long single words are broken at the column edge.
+
+Links:
+[1] https://fixtures.test/
+[2] https://fixtures.test/guide
+[3] https://fixtures.test/api
+[4] https://fixtures.test/blog
+[5] https://fixtures.test/guide/install
+[6] https://fixtures.test/guide/widgets
+[7] https://fixtures.test/guide/themes
+[8] https://fixtures.test/guide/layout

@@ -1,0 +1,65 @@
+Teletype terminal
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+From the Fixture Encyclopedia
+
+Teletype terminal
+Type       │ Electromechanical
+Introduced │ 1908
+Speed      │ 10 characters per second
+
+A teletype terminal, or teleprinter, is an electromechanical device that sends
+and receives typed messages over a serial line [7]. Later video terminals [8]
+replaced the printed page with a screen, but kept its model of a stream of
+characters.[1] [9]
+
+▣ A teleprinter keyboard and paper roll
+
+A teleprinter of the kind used with early computers.
+
+History
+────────────────────────────────────────────────────────────────────────────────
+
+Teleprinters connected to computers through RS-232 lines. Programs written for
+them assumed:
+
+• output that only moves forward,
+• no way to redraw a line, and
+  ◦ a fixed width of 72 or 80 columns,
+  ◦ upper-case letters only on early models.
+• a bell to call the operator.
+
+Escape sequences
+
+Video terminals added control sequences so programs could move the cursor:
+
+  text
+▎ ESC [ 2 J      clear the screen
+▎ ESC [ H        move the cursor home
+
+│ The terminal is a window onto a stream of characters.
+
+│ — an old manual
+
+See also
+────────────────────────────────────────────────────────────────────────────────
+
+ 1. Terminal emulator [10]
+ 2. Line printer [11]
+
+1. A fixture footnote.
+
+Links:
+[1] https://fixtures.test/
+[2] https://fixtures.test/login
+[3] https://fixtures.test/
+[4] https://fixtures.test/contents
+[5] https://fixtures.test/random
+[6] https://fixtures.test/about
+[7] https://fixtures.test/wiki/Serial_line
+[8] https://fixtures.test/wiki/Video_terminal
+[9] https://fixtures.test/article.html#note1
+[10] https://fixtures.test/wiki/Terminal_emulator
+[11] https://fixtures.test/wiki/Line_printer
+[12] https://fixtures.test/privacy
+[13] https://fixtures.test/terms

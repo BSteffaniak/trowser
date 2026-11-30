@@ -18,7 +18,7 @@ use trowser_config::{ConfigPaths, TROWSER_DAEMON_READY_FILE_ENV, TrowserConfig};
 use trowser_ipc::{Request, Response, ServerStatus, ViewportHint};
 use trowser_server::TrowserServer;
 use trowser_session_models::ActionId;
-use trowser_terminal::{TerminalRenderOptions, render_plain_text};
+use trowser_terminal::{RenderMode, TerminalRenderOptions, render_plain_text};
 
 mod bmux_interactive;
 mod trace;
@@ -41,11 +41,13 @@ pub async fn run() -> Result<u8> {
         Command::Open {
             url,
             non_interactive,
-        } if non_interactive || cli.json => run_open(&paths, &config, &url, cli.json).await,
+        } if non_interactive || cli.json => {
+            run_open(&paths, &config, &resolve_url(&url), cli.json).await
+        }
         Command::Open {
             url,
             non_interactive: _,
-        } => run_bmux_interactive(&paths, &config, Some(url)).await,
+        } => run_bmux_interactive(&paths, &config, Some(resolve_url(&url))).await,
         Command::Interactive => run_bmux_interactive(&paths, &config, None).await,
         Command::Server { command } => run_server(&command, &paths, cli.json).await,
         Command::Session { command } => run_session(&command, &paths, cli.json).await,
@@ -141,19 +143,7 @@ async fn run_open(
     let Response::Snapshot { page } = snapshot else {
         anyhow::bail!("unexpected snapshot response: {snapshot:?}");
     };
-
-    if json {
-        println!("{}", serde_json::to_string_pretty(&page)?);
-    } else {
-        let rendered = render_plain_text(
-            &page,
-            &TerminalRenderOptions {
-                width: config.render.max_width,
-            },
-        );
-        print!("{rendered}");
-    }
-
+    print_page(config, &page, json)?;
     Ok(0)
 }
 
@@ -184,19 +174,7 @@ async fn run_follow(
     let Response::Snapshot { page } = snapshot else {
         anyhow::bail!("unexpected snapshot response: {snapshot:?}");
     };
-
-    if json {
-        println!("{}", serde_json::to_string_pretty(&page)?);
-    } else {
-        let rendered = render_plain_text(
-            &page,
-            &TerminalRenderOptions {
-                width: config.render.max_width,
-            },
-        );
-        print!("{rendered}");
-    }
-
+    print_page(config, &page, json)?;
     Ok(0)
 }
 
@@ -243,8 +221,9 @@ fn print_page(
         let rendered = render_plain_text(
             page,
             &TerminalRenderOptions {
-                width: config.render.max_width,
+                width: plain_text_width(config),
             },
+            RenderMode::default(),
         );
         print!("{rendered}");
     }
@@ -404,18 +383,34 @@ async fn snapshot_tab(
 }
 
 fn empty_page(message: &str) -> trowser_render::SemanticPage {
-    trowser_render::SemanticPage {
-        url: String::new(),
-        title: "trowser".to_string(),
-        blocks: vec![trowser_render::SemanticBlock::Paragraph {
-            text: message.to_string(),
-            layout: None,
-            region: trowser_render::SemanticRegion::Main,
-        }],
-        layout_tree: None,
-        viewport: None,
-        scroll_y_px: 0,
+    trowser_render::SemanticPage::message("", "trowser", &[message])
+}
+
+/// Width of plain-text output: the terminal's when stdout is one, capped by
+/// the configured maximum.
+fn plain_text_width(config: &TrowserConfig) -> u16 {
+    use std::io::IsTerminal;
+    let terminal = std::io::stdout()
+        .is_terminal()
+        .then(|| bmux_tui::terminal_io::terminal_size().ok())
+        .flatten()
+        .map(|size| size.width);
+    terminal.map_or(config.render.max_width, |width| {
+        width.min(config.render.max_width)
+    })
+}
+
+/// A URL to open: an existing local file becomes a `file://` URL, anything
+/// else is passed to the browser unchanged.
+fn resolve_url(input: &str) -> String {
+    let path = std::path::Path::new(input);
+    if !input.contains("://")
+        && path.exists()
+        && let Ok(absolute) = std::fs::canonicalize(path)
+    {
+        return format!("file://{}", absolute.display());
     }
+    input.to_string()
 }
 
 fn current_viewport_hint() -> Option<ViewportHint> {
@@ -744,7 +739,7 @@ fn report_server_started(paths: &ConfigPaths, log_path: &std::path::Path, json: 
             })
         );
     } else {
-        println!("trowser daemon started");
+        eprintln!("trowser daemon started");
     }
 }
 

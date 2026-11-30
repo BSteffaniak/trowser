@@ -1,0 +1,25 @@
+# Reader mode on an article: chrome dropped, lists and headings, focus with
+# the URL in the status line, link hints, search, page mode, clean exit.
+#
+# From the repository root, after `cargo build --release`:
+#   bmux drive run tests/drive/article.drive --size 100x30,60x20
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser open tests/fixtures/pages/article.html
+wait --text 'Teletype terminal' --timeout 60
+expect --no-text 'Random article'
+press /
+type 'only moves forward' --enter
+expect --text '• output that only moves forward'
+press g
+press Tab
+expect --text 'wiki/Serial_line'
+press f
+expect --text 'follow: type a hint'
+press Esc
+press / C-u
+type 'escape sequences' --enter
+expect --text 'match 1 of 1'
+press m g
+expect --text 'Navigation · 4 links'
+press q
+wait --exit
+expect --exit-code 0

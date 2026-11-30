@@ -1,0 +1,339 @@
+{
+  "url": "https://fixtures.test/news.html",
+  "title": "Fixture News",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Fixture News",
+              "style": 1,
+              "link": {
+                "url": "https://fixtures.test/news",
+                "action_id": "a-1"
+              }
+            },
+            {
+              "text": " ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "new",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/newest",
+                "action_id": "a-2"
+              }
+            },
+            {
+              "text": " | ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "past",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/past",
+                "action_id": "a-3"
+              }
+            },
+            {
+              "text": " | ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "ask",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/ask",
+                "action_id": "a-4"
+              }
+            },
+            {
+              "text": " | ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "submit",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/submit",
+                "action_id": "a-5"
+              }
+            },
+            {
+              "text": " ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "login",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/login",
+                "action_id": "a-6"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 74.296875,
+        "y": 8.0,
+        "width": 751.390625,
+        "height": 15.0
+      }
+    },
+    {
+      "id": 2,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "1. ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "How terminals draw text",
+              "style": 0,
+              "link": {
+                "url": "https://example.org/terminals",
+                "action_id": "a-8"
+              }
+            },
+            {
+              "text": " (example.org)",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 74.296875,
+        "y": 23.0,
+        "width": 260.421875,
+        "height": 15.0
+      }
+    },
+    {
+      "id": 3,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "128 points by ada 2 hours ago | ",
+              "style": 32,
+              "link": null
+            },
+            {
+              "text": "42 comments",
+              "style": 32,
+              "link": {
+                "url": "https://fixtures.test/item?id=1",
+                "action_id": "a-9"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 74.296875,
+        "y": 38.0,
+        "width": 260.421875,
+        "height": 10.0
+      }
+    },
+    {
+      "id": 4,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "2. ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "The VT100, forty years on",
+              "style": 0,
+              "link": {
+                "url": "https://example.net/vt100",
+                "action_id": "a-11"
+              }
+            },
+            {
+              "text": " (example.net)",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 74.296875,
+        "y": 53.0,
+        "width": 260.421875,
+        "height": 15.0
+      }
+    },
+    {
+      "id": 5,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "97 points by grace 5 hours ago | ",
+              "style": 32,
+              "link": null
+            },
+            {
+              "text": "17 comments",
+              "style": 32,
+              "link": {
+                "url": "https://fixtures.test/item?id=2",
+                "action_id": "a-12"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 74.296875,
+        "y": 68.0,
+        "width": 260.421875,
+        "height": 10.0
+      }
+    },
+    {
+      "id": 6,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "3. ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "Ask FN: What terminal do you use?",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/item?id=3",
+                "action_id": "a-14"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 74.296875,
+        "y": 83.0,
+        "width": 260.421875,
+        "height": 15.0
+      }
+    },
+    {
+      "id": 7,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "64 points by linus 1 hour ago | ",
+              "style": 32,
+              "link": null
+            },
+            {
+              "text": "88 comments",
+              "style": 32,
+              "link": {
+                "url": "https://fixtures.test/item?id=3",
+                "action_id": "a-15"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 74.296875,
+        "y": 98.0,
+        "width": 260.421875,
+        "height": 10.0
+      }
+    },
+    {
+      "id": 8,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Guidelines",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/guidelines",
+                "action_id": "a-16"
+              }
+            },
+            {
+              "text": " | ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "FAQ",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/faq",
+                "action_id": "a-17"
+              }
+            },
+            {
+              "text": " | ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "Contact",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/contact",
+                "action_id": "a-18"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 371.3125,
+        "y": 108.0,
+        "width": 157.34375,
+        "height": 15.0
+      }
+    }
+  ],
+  "viewport": null,
+  "scroll_y_px": 0
+}

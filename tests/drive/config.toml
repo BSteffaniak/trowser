@@ -1,0 +1,4 @@
+# Config for the bmux drive scripts in this directory: drive's terminal has
+# no graphics protocol, so image previews stay text.
+[render]
+images = false

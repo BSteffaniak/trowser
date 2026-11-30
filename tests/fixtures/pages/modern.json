@@ -1,0 +1,268 @@
+{
+  "url": "https://fixtures.test/modern.html",
+  "title": "Modern markup - Fixture",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Text sits directly in divs here.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 8.0,
+        "width": 189.0625,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 2,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Second line, with nested ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "inline ",
+              "style": 2,
+              "link": null
+            },
+            {
+              "text": "spans, and a comma, right after.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 26.0,
+        "width": 404.359375,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 3,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Card one",
+              "style": 1,
+              "link": {
+                "url": "https://fixtures.test/one",
+                "action_id": "a-1"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 17.0,
+        "y": 53.0,
+        "width": 63.5625,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 4,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Whole cards are links.",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/one",
+                "action_id": "a-1"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 17.0,
+        "y": 87.0,
+        "width": 418.0,
+        "height": 18.0
+      }
+    },
+    {
+      "id": 5,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Card two",
+              "style": 1,
+              "link": {
+                "url": "https://fixtures.test/two",
+                "action_id": "a-2"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 465.0,
+        "y": 53.0,
+        "width": 64.4375,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 6,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Each with a title and text.",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/two",
+                "action_id": "a-2"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 465.0,
+        "y": 87.0,
+        "width": 418.0,
+        "height": 18.0
+      }
+    },
+    {
+      "id": 7,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Inside display: contents.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 146.0,
+        "width": 884.0,
+        "height": 18.0
+      }
+    },
+    {
+      "id": 8,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Hidden from sight.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 180.0,
+        "width": 884.0,
+        "height": 18.0
+      }
+    },
+    {
+      "id": 9,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Share this page",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/share",
+                "action_id": "a-3"
+              }
+            },
+            {
+              "text": " Icon link with a label.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 248.0,
+        "width": 884.0,
+        "height": 20.0
+      }
+    },
+    {
+      "id": 10,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Hello from a ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "shadow root",
+              "style": 1,
+              "link": null
+            },
+            {
+              "text": ".",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Unknown",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 284.0,
+        "width": 884.0,
+        "height": 18.0
+      }
+    }
+  ],
+  "viewport": null,
+  "scroll_y_px": 0
+}

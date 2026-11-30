@@ -38,6 +38,8 @@ pub enum KeyAction {
     PreviousAction,
     /// Activate the focused link or control.
     Activate,
+    /// Label the visible links and controls for activation by typing.
+    FollowHint,
     /// Close the active tab.
     CloseTab,
     /// Ask to close every tab.
@@ -58,7 +60,7 @@ pub enum KeyAction {
 
 impl KeyAction {
     /// Every bindable action.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Quit,
         Self::ScrollDown,
         Self::ScrollUp,
@@ -74,6 +76,7 @@ impl KeyAction {
         Self::NextAction,
         Self::PreviousAction,
         Self::Activate,
+        Self::FollowHint,
         Self::CloseTab,
         Self::CloseAllTabs,
         Self::Back,
@@ -103,6 +106,7 @@ impl KeyAction {
             Self::NextAction => "next_action",
             Self::PreviousAction => "previous_action",
             Self::Activate => "activate",
+            Self::FollowHint => "follow_hint",
             Self::CloseTab => "close_tab",
             Self::CloseAllTabs => "close_all_tabs",
             Self::Back => "back",
@@ -133,6 +137,7 @@ impl KeyAction {
             Self::NextAction => "next link",
             Self::PreviousAction => "prev link",
             Self::Activate => "activate",
+            Self::FollowHint => "hints",
             Self::CloseTab => "close tab",
             Self::CloseAllTabs => "close all",
             Self::Back => "back",
@@ -149,7 +154,7 @@ impl KeyAction {
             Self::Quit => &["q"],
             Self::ScrollDown => &["j", "down"],
             Self::ScrollUp => &["k", "up"],
-            Self::PageDown => &["pagedown"],
+            Self::PageDown => &["pagedown", "space"],
             Self::PageUp => &["pageup"],
             Self::Top => &["g", "home"],
             Self::Bottom => &["shift+g", "end"],
@@ -158,16 +163,17 @@ impl KeyAction {
             Self::Search => &["/"],
             Self::SearchNext => &["n"],
             Self::SearchPrevious => &["shift+n"],
-            Self::NextAction => &["a"],
-            Self::PreviousAction => &["shift+a"],
+            Self::NextAction => &["tab", "a"],
+            Self::PreviousAction => &["shift+tab", "shift+a"],
             Self::Activate => &["enter"],
+            Self::FollowHint => &["f"],
             Self::CloseTab => &["x"],
             Self::CloseAllTabs => &["shift+x"],
             Self::Back => &["b", "left"],
-            Self::Forward => &["f", "shift+f", "right"],
+            Self::Forward => &["shift+f", "right"],
             Self::Reload => &["r"],
-            Self::NextTab => &["tab"],
-            Self::PreviousTab => &["shift+tab"],
+            Self::NextTab => &["shift+k", "]"],
+            Self::PreviousTab => &["shift+j", "["],
             Self::ToggleHelp => &["?"],
         }
     }
@@ -188,8 +194,8 @@ pub const HINT_ACTIONS: [KeyAction; 11] = [
     KeyAction::Back,
     KeyAction::Forward,
     KeyAction::Reload,
+    KeyAction::FollowHint,
     KeyAction::NextAction,
-    KeyAction::Activate,
     KeyAction::CycleRenderMode,
     KeyAction::CloseTab,
     KeyAction::Quit,
@@ -418,7 +424,15 @@ mod tests {
         );
         assert_eq!(
             keymap.resolve(KeyStroke::with_modifiers(KeyCode::Tab, SHIFT)),
-            Some(KeyAction::PreviousTab)
+            Some(KeyAction::PreviousAction)
+        );
+        assert_eq!(
+            keymap.resolve(KeyStroke::simple(KeyCode::Char('f'))),
+            Some(KeyAction::FollowHint)
+        );
+        assert_eq!(
+            keymap.resolve(KeyStroke::simple(KeyCode::Char(']'))),
+            Some(KeyAction::NextTab)
         );
     }
 

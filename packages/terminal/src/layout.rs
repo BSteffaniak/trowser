@@ -2,13 +2,13 @@
 
 use bmux_tui::geometry::Rect;
 
-/// Columns reserved at the right edge of the document for the scrollbar.
+/// Columns the document list reserves at its right edge for its scrollbar.
 pub const SCROLLBAR_WIDTH: u16 = 1;
 
-/// Width at which the browser document is projected for a terminal width.
+/// Width of document content for a terminal width.
 ///
-/// The scrollbar column is always reserved so the document does not reflow
-/// when it becomes long enough to scroll.
+/// The list's scrollbar column is always reserved (BMUX's gutter scrollbar),
+/// so content does not reflow when it becomes long enough to scroll.
 #[must_use]
 pub const fn document_width(terminal_width: u16) -> u16 {
     let width = terminal_width.saturating_sub(SCROLLBAR_WIDTH);
@@ -22,10 +22,8 @@ pub struct BrowserLayout {
     pub header: Rect,
     /// Tab bar row, when tabs exist and the terminal is tall enough.
     pub tabs: Option<Rect>,
-    /// Browser document viewport, excluding the scrollbar column.
+    /// Document list, including its scrollbar column.
     pub body: Rect,
-    /// Scrollbar column beside the document viewport.
-    pub scrollbar: Rect,
     /// Key hint row, when help is shown and the terminal is tall enough.
     pub hints: Option<Rect>,
     /// One-row status or prompt line.
@@ -54,23 +52,11 @@ impl BrowserLayout {
             (status_y, None)
         };
         let body_height = body_bottom.saturating_sub(body_y);
-        let body_width = if area.width > SCROLLBAR_WIDTH {
-            area.width - SCROLLBAR_WIDTH
-        } else {
-            area.width
-        };
-        let body = Rect::new(area.x, body_y, body_width, body_height);
-        let scrollbar = Rect::new(
-            area.x.saturating_add(body_width),
-            body_y,
-            area.width.saturating_sub(body_width),
-            body_height,
-        );
+        let body = Rect::new(area.x, body_y, area.width, body_height);
         Self {
             header,
             tabs,
             body,
-            scrollbar,
             hints,
             status,
         }
@@ -84,12 +70,11 @@ mod tests {
     use super::{BrowserLayout, document_width};
 
     #[test]
-    fn reserves_rows_for_tabs_and_hints_and_a_scrollbar_column() {
+    fn reserves_rows_for_tabs_and_hints() {
         let layout = BrowserLayout::new(Rect::new(0, 0, 40, 10), true, true);
 
         assert_eq!(layout.tabs, Some(Rect::new(0, 1, 40, 1)));
-        assert_eq!(layout.body, Rect::new(0, 2, 39, 6));
-        assert_eq!(layout.scrollbar, Rect::new(39, 2, 1, 6));
+        assert_eq!(layout.body, Rect::new(0, 2, 40, 6));
         assert_eq!(layout.hints, Some(Rect::new(0, 8, 40, 1)));
         assert_eq!(layout.status, Rect::new(0, 9, 40, 1));
         assert_eq!(document_width(40), 39);

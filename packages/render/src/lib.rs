@@ -3,6 +3,12 @@
 #![allow(clippy::multiple_crate_versions)]
 
 //! Semantic render model and sanitization helpers for trowser.
+//!
+//! A [`SemanticPage`] is a flat sequence of leaf [`Block`]s in document order.
+//! Structure that encloses blocks (list items, quotes, indented definitions)
+//! is carried on each block as its [`Container`] path, so renderers can treat
+//! every block as one independently measured, keyed item while still drawing
+//! list markers, quote bars and indentation.
 
 use serde::{Deserialize, Serialize};
 use trowser_session_models::ActionId;
@@ -15,14 +21,112 @@ pub struct SemanticPage {
     pub url: String,
     /// Page title.
     pub title: String,
-    /// Ordered semantic blocks extracted from the browser backend.
-    pub blocks: Vec<SemanticBlock>,
-    /// Optional browser-derived DOM/layout tree for layout-preserving rendering.
-    pub layout_tree: Option<SemanticLayoutNode>,
+    /// Leaf blocks in document order.
+    pub blocks: Vec<Block>,
     /// Viewport used by the browser when extracting this page.
     pub viewport: Option<SemanticViewport>,
     /// Browser vertical scroll offset in CSS pixels at extraction time.
     pub scroll_y_px: u32,
+}
+
+impl SemanticPage {
+    /// A page holding one paragraph of plain text, for messages and errors.
+    #[must_use]
+    pub fn message(url: impl Into<String>, title: impl Into<String>, lines: &[&str]) -> Self {
+        let blocks = lines
+            .iter()
+            .zip(1_u32..)
+            .map(|(line, id)| Block::new(BlockId(id), BlockKind::paragraph(*line)))
+            .collect();
+        Self {
+            url: url.into(),
+            title: title.into(),
+            blocks,
+            ..Self::default()
+        }
+    }
+
+    /// Every link on the page, numbered from 1 in document order.
+    ///
+    /// Numbering covers all regions and does not depend on how a renderer
+    /// filters blocks, so `follow <id>` means the same link everywhere. A
+    /// link element whose text spans several blocks or runs (a card) is one
+    /// link: it keeps the number of its first occurrence.
+    #[must_use]
+    pub fn links(&self) -> Vec<PageLink> {
+        self.link_occurrences().0
+    }
+
+    /// The numbered links, and the number of every link occurrence keyed by
+    /// block and run (see [`PageLink::run_index`]).
+    #[must_use]
+    pub fn link_occurrences(&self) -> (Vec<PageLink>, Vec<LinkOccurrence>) {
+        let mut links: Vec<PageLink> = Vec::new();
+        let mut occurrences = Vec::new();
+        let mut by_action = std::collections::BTreeMap::new();
+        for block in &self.blocks {
+            for (run_index, target) in block.link_targets() {
+                let known = target
+                    .action_id
+                    .as_ref()
+                    .and_then(|action| by_action.get(action.as_str()).copied());
+                let id = if let Some(id) = known {
+                    if let Some(link) = links.get_mut(usize::try_from(id).unwrap_or(0) - 1)
+                        && !target.text.is_empty()
+                    {
+                        if !link.text.is_empty() {
+                            link.text.push(' ');
+                        }
+                        link.text.push_str(&target.text);
+                    }
+                    id
+                } else {
+                    let id = u32::try_from(links.len() + 1).unwrap_or(u32::MAX);
+                    if let Some(action) = &target.action_id {
+                        by_action.insert(action.as_str().to_owned(), id);
+                    }
+                    links.push(PageLink {
+                        id,
+                        block: block.id,
+                        run_index,
+                        text: target.text,
+                        url: target.url,
+                        action_id: target.action_id,
+                    });
+                    id
+                };
+                occurrences.push(((block.id, run_index), id));
+            }
+        }
+        (links, occurrences)
+    }
+
+    /// Every form control on the page, numbered from 1 in document order.
+    #[must_use]
+    pub fn controls(&self) -> Vec<PageControl> {
+        self.blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Control(control) => Some((block.id, control)),
+                _ => None,
+            })
+            .zip(1_u32..)
+            .map(|((block, control), id)| PageControl {
+                id,
+                block,
+                label: control.label.clone(),
+                action_id: control.action_id.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether any block belongs to the main content region.
+    #[must_use]
+    pub fn has_main_region(&self) -> bool {
+        self.blocks
+            .iter()
+            .any(|block| block.region == SemanticRegion::Main)
+    }
 }
 
 /// Browser viewport used for responsive layout extraction.
@@ -46,13 +150,13 @@ impl SemanticViewport {
     }
 }
 
-/// Browser-derived layout hint for a semantic block.
+/// Browser-derived geometry of a block.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BlockLayout {
     /// Element x coordinate in CSS pixels.
     pub x: f64,
-    /// Element y coordinate in CSS pixels.
+    /// Element y coordinate in CSS pixels, relative to the document top.
     pub y: f64,
     /// Element width in CSS pixels.
     pub width: f64,
@@ -68,74 +172,413 @@ impl BlockLayout {
     }
 }
 
-/// Browser semantic region for a block.
+/// Browser landmark region a block belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum SemanticRegion {
     /// Main page or article content.
-    #[default]
     Main,
     /// Top-level page header.
     Header,
-    /// Navigation/header/sidebar links.
+    /// Navigation links.
     Navigation,
     /// Sidebar/aside content.
     Aside,
     /// Footer content.
     Footer,
-    /// Unknown region.
+    /// Outside any landmark.
+    #[default]
     Unknown,
 }
 
-/// Maximum number of header/navigation links rendered in the reader nav summary.
-pub const NAV_SUMMARY_LINK_LIMIT: usize = 6;
+impl SemanticRegion {
+    /// A short label for this region.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Header => "header",
+            Self::Navigation => "navigation",
+            Self::Aside => "aside",
+            Self::Footer => "footer",
+            Self::Unknown => "page",
+        }
+    }
 
-/// Link target exposed by reader-mode rendering.
+    /// Whether this region is page chrome rather than content.
+    #[must_use]
+    pub const fn is_chrome(self) -> bool {
+        matches!(
+            self,
+            Self::Header | Self::Navigation | Self::Aside | Self::Footer
+        )
+    }
+}
+
+/// Identity of a block, stable across extractions of the same document.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+pub struct BlockId(pub u32);
+
+/// One leaf block of a page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Block {
+    /// Stable identity of this block.
+    pub id: BlockId,
+    /// What the block shows.
+    pub kind: BlockKind,
+    /// Landmark region the block belongs to.
+    #[serde(default)]
+    pub region: SemanticRegion,
+    /// Enclosing structure, outermost first.
+    #[serde(default)]
+    pub containers: Vec<Container>,
+    /// Browser geometry, when known.
+    #[serde(default)]
+    pub layout: Option<BlockLayout>,
+}
+
+impl Block {
+    /// A block in no region and no container.
+    #[must_use]
+    pub const fn new(id: BlockId, kind: BlockKind) -> Self {
+        Self {
+            id,
+            kind,
+            region: SemanticRegion::Unknown,
+            containers: Vec::new(),
+            layout: None,
+        }
+    }
+
+    /// Set the region of this block.
+    #[must_use]
+    pub const fn in_region(mut self, region: SemanticRegion) -> Self {
+        self.region = region;
+        self
+    }
+
+    /// Set the container path of this block.
+    #[must_use]
+    pub fn in_containers(mut self, containers: Vec<Container>) -> Self {
+        self.containers = containers;
+        self
+    }
+
+    /// The links of this block in order, with the index of the inline run
+    /// that holds each (`None` for a link that is the whole block).
+    fn link_targets(&self) -> Vec<(Option<usize>, LinkTarget)> {
+        let from_runs = |runs: &[TextRun]| {
+            runs.iter()
+                .enumerate()
+                .filter_map(|(index, run)| {
+                    run.link.as_ref().map(|link| {
+                        (
+                            Some(index),
+                            LinkTarget {
+                                text: run.text.trim().to_string(),
+                                url: link.url.clone(),
+                                action_id: link.action_id.clone(),
+                            },
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        match &self.kind {
+            BlockKind::Heading { runs, .. } | BlockKind::Paragraph { runs } => from_runs(runs),
+            // Table runs are indexed across all cells in row order.
+            BlockKind::Table(table) => {
+                let runs = table.cell_runs().cloned().collect::<Vec<_>>();
+                from_runs(&runs)
+            }
+            BlockKind::Image(image) => image
+                .link
+                .as_ref()
+                .map(|link| {
+                    vec![(
+                        None,
+                        LinkTarget {
+                            text: image.alt.clone(),
+                            url: link.url.clone(),
+                            action_id: link.action_id.clone(),
+                        },
+                    )]
+                })
+                .unwrap_or_default(),
+            BlockKind::Code { .. }
+            | BlockKind::Rule
+            | BlockKind::Media(_)
+            | BlockKind::Control(_)
+            | BlockKind::Disclosure { .. } => Vec::new(),
+        }
+    }
+
+    /// Plain text of this block, for search and outlines.
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        match &self.kind {
+            BlockKind::Heading { runs, .. }
+            | BlockKind::Paragraph { runs }
+            | BlockKind::Disclosure { runs, .. } => runs_text(runs),
+            BlockKind::Code { text, .. } => text.clone(),
+            BlockKind::Table(table) => table
+                .rows
+                .iter()
+                .map(|row| {
+                    row.cells
+                        .iter()
+                        .map(|cell| runs_text(&cell.runs))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            BlockKind::Rule => String::new(),
+            BlockKind::Image(image) => image.alt.clone(),
+            BlockKind::Media(media) => media.label.clone(),
+            BlockKind::Control(control) => control.label.clone(),
+        }
+    }
+}
+
+/// Concatenated text of inline runs.
+#[must_use]
+pub fn runs_text(runs: &[TextRun]) -> String {
+    runs.iter().map(|run| run.text.as_str()).collect()
+}
+
+/// Structure enclosing a block.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReaderLink {
-    /// One-based link id shown in terminal output.
-    pub id: u32,
-    /// Stable DOM action id when this link maps to an actionable element.
-    pub action_id: Option<ActionId>,
-    /// Link text.
-    pub text: String,
-    /// Link target URL.
+pub enum Container {
+    /// An item of a list. Every block of one item shares `item`; the first
+    /// shows `marker` (a bullet or `3.`), the rest align under its text.
+    ListItem {
+        /// Identity of the list item.
+        item: BlockId,
+        /// Rendered marker text.
+        marker: String,
+    },
+    /// A block quotation.
+    Quote,
+    /// Indented content such as a definition description.
+    Indent,
+}
+
+/// What a block shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlockKind {
+    /// Heading with one-based HTML level.
+    Heading {
+        /// Heading level, 1 to 6.
+        level: u8,
+        /// Inline content.
+        runs: Vec<TextRun>,
+    },
+    /// Flowing text: a paragraph, a list item's text, a caption.
+    Paragraph {
+        /// Inline content.
+        runs: Vec<TextRun>,
+    },
+    /// Preformatted text.
+    Code {
+        /// Text with its line breaks.
+        text: String,
+        /// Declared language, when present.
+        language: Option<String>,
+    },
+    /// Tabular data.
+    Table(Table),
+    /// Thematic break.
+    Rule,
+    /// Image.
+    Image(Image),
+    /// Video, audio, canvas, iframe, embed, or object.
+    Media(Media),
+    /// Form control.
+    Control(Control),
+    /// The summary of a `<details>` element; activating it toggles the
+    /// details open or closed.
+    Disclosure {
+        /// Summary content.
+        runs: Vec<TextRun>,
+        /// Whether the details are open.
+        open: bool,
+        /// Action that toggles the details.
+        action_id: Option<ActionId>,
+    },
+}
+
+impl BlockKind {
+    /// A paragraph of plain text.
+    #[must_use]
+    pub fn paragraph(text: impl Into<String>) -> Self {
+        Self::Paragraph {
+            runs: vec![TextRun::plain(text)],
+        }
+    }
+
+    /// A heading of plain text.
+    #[must_use]
+    pub fn heading(level: u8, text: impl Into<String>) -> Self {
+        Self::Heading {
+            level,
+            runs: vec![TextRun::plain(text)],
+        }
+    }
+}
+
+/// Inline text style flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+pub struct TextStyle(pub u8);
+
+impl TextStyle {
+    /// No styling.
+    pub const NORMAL: Self = Self(0);
+    /// Strong importance (bold).
+    pub const STRONG: Self = Self(1);
+    /// Emphasis (italic).
+    pub const EMPHASIS: Self = Self(1 << 1);
+    /// Inline code.
+    pub const CODE: Self = Self(1 << 2);
+    /// Struck-through text.
+    pub const STRIKE: Self = Self(1 << 3);
+    /// Highlighted text (`<mark>`).
+    pub const MARK: Self = Self(1 << 4);
+    /// Secondary text the page sets smaller than its body text.
+    pub const MUTED: Self = Self(1 << 5);
+
+    /// Whether every flag of `other` is set.
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// These flags plus `other`'s.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// Target of a link.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Link {
+    /// Resolved URL.
     pub url: String,
+    /// Action that activates the link in the browser.
+    pub action_id: Option<ActionId>,
 }
 
-/// Inline text style hint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum TextRunStyle {
-    /// Regular inline text.
-    #[default]
-    Normal,
-    /// Strong/bold inline text.
-    Strong,
-    /// Emphasized inline text.
-    Emphasis,
-    /// Inline code text.
-    Code,
-}
-
-/// Terminal-renderable inline text run.
+/// A run of inline text with one style and link.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TextRun {
-    /// Run text.
+    /// Run text. Whitespace is already collapsed as the browser renders it;
+    /// `\n` is a hard line break.
     pub text: String,
-    /// Inline style hint.
-    pub style: TextRunStyle,
-    /// Link target URL when this run is clickable.
-    pub url: Option<String>,
-    /// Stable DOM action id when this run maps to an action.
-    pub action_id: Option<ActionId>,
+    /// Inline style.
+    pub style: TextStyle,
+    /// Link this run belongs to.
+    pub link: Option<Link>,
 }
 
 impl TextRun {
-    /// Returns true when this run is a clickable link.
+    /// An unstyled run.
     #[must_use]
-    pub fn is_link(&self) -> bool {
-        self.url.as_ref().is_some_and(|url| !url.is_empty()) || self.action_id.is_some()
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
     }
+
+    /// A styled run.
+    #[must_use]
+    pub fn styled(text: impl Into<String>, style: TextStyle) -> Self {
+        Self {
+            text: text.into(),
+            style,
+            link: None,
+        }
+    }
+
+    /// A link run.
+    #[must_use]
+    pub fn link(text: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            style: TextStyle::NORMAL,
+            link: Some(Link {
+                url: url.into(),
+                action_id: None,
+            }),
+        }
+    }
+}
+
+/// Table data.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Table {
+    /// Caption content.
+    pub caption: Vec<TextRun>,
+    /// Rows in order; header rows first when the table declares them.
+    pub rows: Vec<TableRow>,
+}
+
+impl Table {
+    /// Every cell run in row order: the index space of
+    /// [`PageLink::run_index`] for links in this table.
+    pub fn cell_runs(&self) -> impl Iterator<Item = &TextRun> {
+        self.rows
+            .iter()
+            .flat_map(|row| &row.cells)
+            .flat_map(|cell| &cell.runs)
+    }
+}
+
+/// A table row.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TableRow {
+    /// Whether this row belongs to the table head.
+    pub header: bool,
+    /// Cells in order.
+    pub cells: Vec<TableCell>,
+}
+
+/// A table cell.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TableCell {
+    /// Cell content.
+    pub runs: Vec<TextRun>,
+    /// Whether this is a header cell.
+    pub header: bool,
+    /// Columns spanned, at least 1.
+    pub colspan: u16,
+    /// Whether the content is numeric-looking and right aligned.
+    pub numeric: bool,
+}
+
+/// An image.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Image {
+    /// Alternative text.
+    pub alt: String,
+    /// Source URL.
+    pub url: String,
+    /// Intrinsic width in pixels.
+    pub width: Option<u32>,
+    /// Intrinsic height in pixels.
+    pub height: Option<u32>,
+    /// Captured pixels for terminal graphics.
+    pub preview: Option<ImagePreview>,
+    /// Link the image belongs to.
+    pub link: Option<Link>,
 }
 
 /// Browser-derived media/embed kind.
@@ -186,6 +629,92 @@ pub struct MediaSource {
     pub media: String,
 }
 
+/// Playback state of a media element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaState {
+    /// Duration in whole seconds, when known.
+    pub duration_seconds: Option<u32>,
+    /// Current position in whole seconds, when known.
+    pub current_time_seconds: Option<u32>,
+    /// Whether playback is paused.
+    pub paused: bool,
+    /// Whether audio is muted.
+    pub muted: bool,
+    /// Whether the page shows native controls.
+    pub controls: bool,
+}
+
+/// Video, audio, canvas, iframe, embed, or object.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Media {
+    /// Action that toggles playback.
+    pub action_id: Option<ActionId>,
+    /// Element kind.
+    pub kind: MediaKind,
+    /// Accessible label or caption.
+    pub label: String,
+    /// Primary source URL.
+    pub source_url: String,
+    /// Poster image URL.
+    pub poster_url: String,
+    /// All source candidates.
+    pub sources: Vec<MediaSource>,
+    /// Width in pixels.
+    pub width: Option<u32>,
+    /// Height in pixels.
+    pub height: Option<u32>,
+    /// Playback state.
+    pub state: MediaState,
+    /// Captured pixels for terminal graphics.
+    pub preview: Option<ImagePreview>,
+}
+
+/// Kind of form control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ControlKind {
+    /// A button.
+    #[default]
+    Button,
+    /// Single-line text entry.
+    TextInput,
+    /// Password entry; the value is never shown.
+    Password,
+    /// Multi-line text entry.
+    TextArea,
+    /// A checkbox or switch.
+    Checkbox,
+    /// A radio button.
+    Radio,
+    /// A select or combobox.
+    Select,
+    /// Anything else that is clickable.
+    Other,
+}
+
+/// A form control.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Control {
+    /// Action that targets the control in the browser.
+    pub action_id: Option<ActionId>,
+    /// Kind of control.
+    pub kind: ControlKind,
+    /// Accessible label.
+    pub label: String,
+    /// Current value.
+    pub value: String,
+    /// Placeholder text.
+    pub placeholder: String,
+    /// Checked state of a checkbox or radio button.
+    pub checked: Option<bool>,
+    /// Option labels of a select.
+    pub options: Vec<String>,
+    /// Whether the control is disabled.
+    pub disabled: bool,
+}
+
 /// Inline image/thumbnail payload captured by the browser backend.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -231,293 +760,44 @@ fn png_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
-/// Browser-derived layout tree node used by layout-preserving renderers.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SemanticLayoutNode {
-    /// Lowercase DOM tag name or synthetic node name.
-    pub tag: String,
-    /// ARIA role when present.
-    pub role: String,
-    /// Browser semantic region for this node.
-    pub region: SemanticRegion,
-    /// Browser-derived geometry for this node.
-    pub layout: Option<BlockLayout>,
-    /// CSS display hint such as block/flex/grid.
-    pub display: String,
-    /// Direct visible text label for compact nodes.
+/// Where one piece of a link's text is, `(block, run_index)` (see
+/// [`PageLink::run_index`]), and the link's number.
+pub type LinkOccurrence = ((BlockId, Option<usize>), u32);
+
+/// A numbered link of a page (see [`SemanticPage::links`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageLink {
+    /// One-based number.
+    pub id: u32,
+    /// Block holding the link.
+    pub block: BlockId,
+    /// Index of the inline run holding the link, when it is inline.
+    pub run_index: Option<usize>,
+    /// Link text.
     pub text: String,
-    /// Inline text runs for text-bearing nodes.
-    pub runs: Vec<TextRun>,
-    /// Stable DOM action id when this node is actionable.
-    pub action_id: Option<ActionId>,
-    /// Link target URL when this node is a link.
+    /// Target URL.
     pub url: String,
-    /// Control type when this node is a control.
-    pub control_type: String,
-    /// Current control value when available.
-    pub value: String,
-    /// Media/embed kind for replaced content nodes.
-    pub media_kind: MediaKind,
-    /// Primary media source URL for replaced content nodes.
-    pub source_url: String,
-    /// Poster image URL for video-like content, when present.
-    pub poster_url: String,
-    /// Child layout nodes.
-    pub children: Vec<Self>,
+    /// Action that activates the link.
+    pub action_id: Option<ActionId>,
 }
 
-impl SemanticLayoutNode {
-    /// Returns true when this node has useful geometry.
-    #[must_use]
-    pub fn has_layout(&self) -> bool {
-        self.layout.is_some_and(BlockLayout::is_non_empty)
-    }
+/// A numbered form control of a page (see [`SemanticPage::controls`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageControl {
+    /// One-based number.
+    pub id: u32,
+    /// Block holding the control.
+    pub block: BlockId,
+    /// Accessible label.
+    pub label: String,
+    /// Action that targets the control.
+    pub action_id: Option<ActionId>,
 }
 
-/// Terminal-renderable semantic block.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum SemanticBlock {
-    /// Heading with one-based HTML-like level.
-    Heading {
-        level: u8,
-        text: String,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Paragraph/body text.
-    Paragraph {
-        text: String,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Paragraph/body text with inline links and styles.
-    RichParagraph {
-        runs: Vec<TextRun>,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// List item text.
-    ListItem {
-        text: String,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// List item text with inline links and styles.
-    RichListItem {
-        runs: Vec<TextRun>,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Block quote text.
-    Quote {
-        runs: Vec<TextRun>,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Preformatted/code block text.
-    CodeBlock {
-        text: String,
-        language: Option<String>,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Simple table data.
-    Table {
-        headers: Vec<String>,
-        rows: Vec<Vec<String>>,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Horizontal rule / thematic break.
-    HorizontalRule {
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Link text plus target URL.
-    Link {
-        action_id: Option<ActionId>,
-        text: String,
-        url: String,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Image placeholder or enhanced image candidate.
-    Image {
-        alt: String,
-        url: String,
-        width: Option<u32>,
-        height: Option<u32>,
-        preview: Option<ImagePreview>,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Video, audio, canvas, iframe, embed, or object placeholder.
-    Media {
-        action_id: Option<ActionId>,
-        media_kind: MediaKind,
-        label: String,
-        source_url: String,
-        poster_url: String,
-        sources: Vec<MediaSource>,
-        width: Option<u32>,
-        height: Option<u32>,
-        duration_seconds: Option<u32>,
-        current_time_seconds: Option<u32>,
-        paused: bool,
-        muted: bool,
-        controls: bool,
-        autoplay: bool,
-        preview: Option<ImagePreview>,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-    /// Form control placeholder.
-    FormControl {
-        action_id: Option<ActionId>,
-        label: String,
-        control_type: String,
-        value: String,
-        layout: Option<BlockLayout>,
-        region: SemanticRegion,
-    },
-}
-
-impl SemanticBlock {
-    /// Returns the browser-derived layout hint for this block, if present.
-    #[must_use]
-    pub const fn layout(&self) -> Option<BlockLayout> {
-        match self {
-            Self::Heading { layout, .. }
-            | Self::Paragraph { layout, .. }
-            | Self::RichParagraph { layout, .. }
-            | Self::ListItem { layout, .. }
-            | Self::RichListItem { layout, .. }
-            | Self::Quote { layout, .. }
-            | Self::CodeBlock { layout, .. }
-            | Self::Table { layout, .. }
-            | Self::HorizontalRule { layout, .. }
-            | Self::Link { layout, .. }
-            | Self::Image { layout, .. }
-            | Self::Media { layout, .. }
-            | Self::FormControl { layout, .. } => *layout,
-        }
-    }
-
-    /// Returns the semantic region for this block.
-    #[must_use]
-    pub const fn region(&self) -> SemanticRegion {
-        match self {
-            Self::Heading { region, .. }
-            | Self::Paragraph { region, .. }
-            | Self::RichParagraph { region, .. }
-            | Self::ListItem { region, .. }
-            | Self::RichListItem { region, .. }
-            | Self::Quote { region, .. }
-            | Self::CodeBlock { region, .. }
-            | Self::Table { region, .. }
-            | Self::HorizontalRule { region, .. }
-            | Self::Link { region, .. }
-            | Self::Image { region, .. }
-            | Self::Media { region, .. }
-            | Self::FormControl { region, .. } => *region,
-        }
-    }
-}
-
-/// Returns reader-mode link targets in the same order used by the terminal renderer.
-#[must_use]
-pub fn reader_links(page: &SemanticPage) -> Vec<ReaderLink> {
-    nav_link_targets(&page.blocks)
-        .into_iter()
-        .chain(
-            reader_blocks(&page.blocks)
-                .into_iter()
-                .flat_map(link_targets_from_block),
-        )
-        .enumerate()
-        .map(|(index, (action_id, text, url))| ReaderLink {
-            id: u32::try_from(index + 1).unwrap_or(u32::MAX),
-            action_id,
-            text,
-            url,
-        })
-        .collect()
-}
-
-fn nav_link_targets(blocks: &[SemanticBlock]) -> Vec<(Option<ActionId>, String, String)> {
-    blocks
-        .iter()
-        .filter(|block| {
-            matches!(
-                block.region(),
-                SemanticRegion::Header | SemanticRegion::Navigation
-            )
-        })
-        .filter(|block| !is_noise_block(block))
-        .flat_map(link_targets_from_block)
-        .take(NAV_SUMMARY_LINK_LIMIT)
-        .collect()
-}
-
-fn link_targets_from_block(block: &SemanticBlock) -> Vec<(Option<ActionId>, String, String)> {
-    match block {
-        SemanticBlock::Link {
-            action_id,
-            text,
-            url,
-            ..
-        } => vec![(action_id.clone(), text.clone(), url.clone())],
-        SemanticBlock::RichParagraph { runs, .. }
-        | SemanticBlock::RichListItem { runs, .. }
-        | SemanticBlock::Quote { runs, .. } => runs
-            .iter()
-            .filter_map(|run| {
-                let url = run.url.clone()?;
-                (!url.is_empty()).then(|| (run.action_id.clone(), run.text.clone(), url))
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Returns semantic blocks prioritized for reader-mode rendering.
-#[must_use]
-pub fn reader_blocks(blocks: &[SemanticBlock]) -> Vec<&SemanticBlock> {
-    let main_blocks = blocks
-        .iter()
-        .filter(|block| block.region() == SemanticRegion::Main)
-        .filter(|block| !is_noise_block(block))
-        .collect::<Vec<_>>();
-
-    if main_blocks.is_empty() {
-        blocks
-            .iter()
-            .filter(|block| !is_noise_block(block))
-            .collect()
-    } else {
-        main_blocks
-    }
-}
-
-fn is_noise_block(block: &SemanticBlock) -> bool {
-    match block {
-        SemanticBlock::Image {
-            alt, width, height, ..
-        } => {
-            alt.is_empty()
-                && width
-                    .zip(*height)
-                    .is_some_and(|(width, height)| width <= 140 && height <= 40)
-        }
-        SemanticBlock::Link { text, url, .. } => text.trim().is_empty() && url.trim().is_empty(),
-        SemanticBlock::RichParagraph { runs, .. }
-        | SemanticBlock::RichListItem { runs, .. }
-        | SemanticBlock::Quote { runs, .. } => runs.iter().all(|run| run.text.trim().is_empty()),
-        SemanticBlock::CodeBlock { text, .. } => text.trim().is_empty(),
-        SemanticBlock::Table { headers, rows, .. } => headers.is_empty() && rows.is_empty(),
-        _ => false,
-    }
+struct LinkTarget {
+    text: String,
+    url: String,
+    action_id: Option<ActionId>,
 }
 
 /// Removes terminal-dangerous control characters from web content.
@@ -525,372 +805,127 @@ fn is_noise_block(block: &SemanticBlock) -> bool {
 pub fn sanitize_terminal_text(input: &str) -> String {
     input
         .chars()
-        .filter(|ch| matches!(ch, '\n' | '\r' | '\t') || !ch.is_control())
+        .filter(|ch| matches!(ch, '\n' | '\t') || !ch.is_control())
         .collect()
 }
 
 /// Sanitizes every text-bearing field in a page.
 #[must_use]
 pub fn sanitize_page(page: &SemanticPage) -> SemanticPage {
-    SemanticPage {
-        url: sanitize_terminal_text(&page.url),
-        title: sanitize_terminal_text(&page.title),
-        blocks: page.blocks.iter().map(sanitize_block).collect(),
-        layout_tree: page.layout_tree.as_ref().map(sanitize_layout_node),
-        viewport: page.viewport,
-        scroll_y_px: page.scroll_y_px,
+    let mut page = page.clone();
+    page.sanitize();
+    page
+}
+
+/// In-place sanitization of every text field.
+trait Sanitize {
+    fn sanitize(&mut self);
+}
+
+impl Sanitize for String {
+    fn sanitize(&mut self) {
+        if self
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+        {
+            *self = sanitize_terminal_text(self);
+        }
     }
 }
 
-fn sanitize_layout_node(node: &SemanticLayoutNode) -> SemanticLayoutNode {
-    SemanticLayoutNode {
-        tag: sanitize_terminal_text(&node.tag),
-        role: sanitize_terminal_text(&node.role),
-        region: node.region,
-        layout: node.layout,
-        display: sanitize_terminal_text(&node.display),
-        text: sanitize_terminal_text(&node.text),
-        runs: node.runs.iter().map(sanitize_text_run).collect(),
-        action_id: node.action_id.clone(),
-        url: sanitize_terminal_text(&node.url),
-        control_type: sanitize_terminal_text(&node.control_type),
-        value: sanitize_terminal_text(&node.value),
-        media_kind: node.media_kind,
-        source_url: sanitize_terminal_text(&node.source_url),
-        poster_url: sanitize_terminal_text(&node.poster_url),
-        children: node.children.iter().map(sanitize_layout_node).collect(),
+impl<T: Sanitize> Sanitize for Vec<T> {
+    fn sanitize(&mut self) {
+        self.iter_mut().for_each(Sanitize::sanitize);
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "semantic block sanitization is exhaustive over wire model variants"
-)]
-fn sanitize_block(block: &SemanticBlock) -> SemanticBlock {
-    match block {
-        SemanticBlock::Heading {
-            level,
-            text,
-            layout,
-            region,
-        } => SemanticBlock::Heading {
-            level: *level,
-            text: sanitize_terminal_text(text),
-            layout: *layout,
-            region: *region,
-        },
-        SemanticBlock::Paragraph {
-            text,
-            layout,
-            region,
-        } => SemanticBlock::Paragraph {
-            text: sanitize_terminal_text(text),
-            layout: *layout,
-            region: *region,
-        },
-        SemanticBlock::RichParagraph {
-            runs,
-            layout,
-            region,
-        } => sanitize_rich_paragraph(runs, *layout, *region),
-        SemanticBlock::ListItem {
-            text,
-            layout,
-            region,
-        } => SemanticBlock::ListItem {
-            text: sanitize_terminal_text(text),
-            layout: *layout,
-            region: *region,
-        },
-        SemanticBlock::RichListItem {
-            runs,
-            layout,
-            region,
-        } => sanitize_rich_list_item(runs, *layout, *region),
-        SemanticBlock::Quote {
-            runs,
-            layout,
-            region,
-        } => sanitize_quote(runs, *layout, *region),
-        SemanticBlock::CodeBlock {
-            text,
-            language,
-            layout,
-            region,
-        } => sanitize_code_block(text, language.as_deref(), *layout, *region),
-        SemanticBlock::Table {
-            headers,
-            rows,
-            layout,
-            region,
-        } => sanitize_table(headers, rows, *layout, *region),
-        SemanticBlock::HorizontalRule { layout, region } => SemanticBlock::HorizontalRule {
-            layout: *layout,
-            region: *region,
-        },
-        SemanticBlock::Link {
-            action_id,
-            text,
-            url,
-            layout,
-            region,
-        } => SemanticBlock::Link {
-            action_id: action_id.clone(),
-            text: sanitize_terminal_text(text),
-            url: sanitize_terminal_text(url),
-            layout: *layout,
-            region: *region,
-        },
-        SemanticBlock::Image {
-            alt,
-            url,
-            width,
-            height,
-            preview,
-            layout,
-            region,
-        } => sanitize_image(
-            alt,
-            url,
-            *width,
-            *height,
-            preview.as_ref(),
-            *layout,
-            *region,
-        ),
-        SemanticBlock::Media {
-            action_id,
-            media_kind,
-            label,
-            source_url,
-            poster_url,
-            sources,
-            width,
-            height,
-            duration_seconds,
-            current_time_seconds,
-            paused,
-            muted,
-            controls,
-            autoplay,
-            preview,
-            layout,
-            region,
-        } => sanitize_media(
-            action_id.as_ref(),
-            *media_kind,
-            label,
-            source_url,
-            poster_url,
-            sources,
-            *width,
-            *height,
-            *duration_seconds,
-            *current_time_seconds,
-            *paused,
-            *muted,
-            *controls,
-            *autoplay,
-            preview.as_ref(),
-            *layout,
-            *region,
-        ),
-        SemanticBlock::FormControl {
-            action_id,
-            label,
-            control_type,
-            value,
-            layout,
-            region,
-        } => sanitize_form_control(
-            action_id.as_ref(),
-            label,
-            control_type,
-            value,
-            *layout,
-            *region,
-        ),
+impl<T: Sanitize> Sanitize for Option<T> {
+    fn sanitize(&mut self) {
+        if let Some(value) = self {
+            value.sanitize();
+        }
     }
 }
 
-fn sanitize_image(
-    alt: &str,
-    url: &str,
-    width: Option<u32>,
-    height: Option<u32>,
-    preview: Option<&ImagePreview>,
-    layout: Option<BlockLayout>,
-    region: SemanticRegion,
-) -> SemanticBlock {
-    SemanticBlock::Image {
-        alt: sanitize_terminal_text(alt),
-        url: sanitize_terminal_text(url),
-        width,
-        height,
-        preview: preview.cloned(),
-        layout,
-        region,
+impl Sanitize for SemanticPage {
+    fn sanitize(&mut self) {
+        self.url.sanitize();
+        self.title.sanitize();
+        self.blocks.sanitize();
     }
 }
 
-#[allow(
-    clippy::fn_params_excessive_bools,
-    clippy::too_many_arguments,
-    reason = "media semantics are a wire model with explicit browser-derived fields"
-)]
-fn sanitize_media(
-    action_id: Option<&ActionId>,
-    media_kind: MediaKind,
-    label: &str,
-    source_url: &str,
-    poster_url: &str,
-    sources: &[MediaSource],
-    width: Option<u32>,
-    height: Option<u32>,
-    duration_seconds: Option<u32>,
-    current_time_seconds: Option<u32>,
-    paused: bool,
-    muted: bool,
-    controls: bool,
-    autoplay: bool,
-    preview: Option<&ImagePreview>,
-    layout: Option<BlockLayout>,
-    region: SemanticRegion,
-) -> SemanticBlock {
-    SemanticBlock::Media {
-        action_id: action_id.cloned(),
-        media_kind,
-        label: sanitize_terminal_text(label),
-        source_url: sanitize_terminal_text(source_url),
-        poster_url: sanitize_terminal_text(poster_url),
-        sources: sources.iter().map(sanitize_media_source).collect(),
-        width,
-        height,
-        duration_seconds,
-        current_time_seconds,
-        paused,
-        muted,
-        controls,
-        autoplay,
-        preview: preview.cloned(),
-        layout,
-        region,
+impl Sanitize for Block {
+    fn sanitize(&mut self) {
+        self.containers.sanitize();
+        match &mut self.kind {
+            BlockKind::Heading { runs, .. }
+            | BlockKind::Paragraph { runs }
+            | BlockKind::Disclosure { runs, .. } => runs.sanitize(),
+            BlockKind::Code { text, language } => {
+                text.sanitize();
+                language.sanitize();
+            }
+            BlockKind::Table(table) => {
+                table.caption.sanitize();
+                for row in &mut table.rows {
+                    for cell in &mut row.cells {
+                        cell.runs.sanitize();
+                    }
+                }
+            }
+            BlockKind::Rule => {}
+            BlockKind::Image(image) => {
+                image.alt.sanitize();
+                image.url.sanitize();
+                image.link.sanitize();
+            }
+            BlockKind::Media(media) => {
+                media.label.sanitize();
+                media.source_url.sanitize();
+                media.poster_url.sanitize();
+                for source in &mut media.sources {
+                    source.url.sanitize();
+                    source.mime_type.sanitize();
+                    source.media.sanitize();
+                }
+            }
+            BlockKind::Control(control) => {
+                control.label.sanitize();
+                control.value.sanitize();
+                control.placeholder.sanitize();
+                control.options.sanitize();
+            }
+        }
     }
 }
 
-fn sanitize_media_source(source: &MediaSource) -> MediaSource {
-    MediaSource {
-        url: sanitize_terminal_text(&source.url),
-        mime_type: sanitize_terminal_text(&source.mime_type),
-        media: sanitize_terminal_text(&source.media),
+impl Sanitize for Container {
+    fn sanitize(&mut self) {
+        if let Self::ListItem { marker, .. } = self {
+            marker.sanitize();
+        }
     }
 }
 
-fn sanitize_form_control(
-    action_id: Option<&ActionId>,
-    label: &str,
-    control_type: &str,
-    value: &str,
-    layout: Option<BlockLayout>,
-    region: SemanticRegion,
-) -> SemanticBlock {
-    SemanticBlock::FormControl {
-        action_id: action_id.cloned(),
-        label: sanitize_terminal_text(label),
-        control_type: sanitize_terminal_text(control_type),
-        value: sanitize_terminal_text(value),
-        layout,
-        region,
+impl Sanitize for TextRun {
+    fn sanitize(&mut self) {
+        self.text.sanitize();
+        self.link.sanitize();
     }
 }
 
-fn sanitize_rich_paragraph(
-    runs: &[TextRun],
-    layout: Option<BlockLayout>,
-    region: SemanticRegion,
-) -> SemanticBlock {
-    SemanticBlock::RichParagraph {
-        runs: runs.iter().map(sanitize_text_run).collect(),
-        layout,
-        region,
-    }
-}
-
-fn sanitize_rich_list_item(
-    runs: &[TextRun],
-    layout: Option<BlockLayout>,
-    region: SemanticRegion,
-) -> SemanticBlock {
-    SemanticBlock::RichListItem {
-        runs: runs.iter().map(sanitize_text_run).collect(),
-        layout,
-        region,
-    }
-}
-
-fn sanitize_quote(
-    runs: &[TextRun],
-    layout: Option<BlockLayout>,
-    region: SemanticRegion,
-) -> SemanticBlock {
-    SemanticBlock::Quote {
-        runs: runs.iter().map(sanitize_text_run).collect(),
-        layout,
-        region,
-    }
-}
-
-fn sanitize_code_block(
-    text: &str,
-    language: Option<&str>,
-    layout: Option<BlockLayout>,
-    region: SemanticRegion,
-) -> SemanticBlock {
-    SemanticBlock::CodeBlock {
-        text: sanitize_terminal_text(text),
-        language: language.map(sanitize_terminal_text),
-        layout,
-        region,
-    }
-}
-
-fn sanitize_table(
-    headers: &[String],
-    rows: &[Vec<String>],
-    layout: Option<BlockLayout>,
-    region: SemanticRegion,
-) -> SemanticBlock {
-    SemanticBlock::Table {
-        headers: headers
-            .iter()
-            .map(|value| sanitize_terminal_text(value))
-            .collect(),
-        rows: rows
-            .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|value| sanitize_terminal_text(value))
-                    .collect()
-            })
-            .collect(),
-        layout,
-        region,
-    }
-}
-
-fn sanitize_text_run(run: &TextRun) -> TextRun {
-    TextRun {
-        text: sanitize_terminal_text(&run.text),
-        style: run.style,
-        url: run.url.as_ref().map(|value| sanitize_terminal_text(value)),
-        action_id: run.action_id.clone(),
+impl Sanitize for Link {
+    fn sanitize(&mut self) {
+        self.url.sanitize();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ImagePreview, SemanticBlock, SemanticPage, SemanticRegion, reader_links,
+        Block, BlockId, BlockKind, Container, Control, ControlKind, ImagePreview, SemanticPage,
+        SemanticRegion, Table, TableCell, TableRow, TextRun, TextStyle, sanitize_page,
         sanitize_terminal_text,
     };
 
@@ -911,44 +946,171 @@ mod tests {
     #[test]
     fn strips_escape_characters() {
         assert_eq!(sanitize_terminal_text("hello\u{1b}[31m"), "hello[31m");
+        assert_eq!(sanitize_terminal_text("a\r\nb\tc"), "a\nb\tc");
     }
 
     #[test]
-    fn page_defaults_are_empty() {
-        let page = SemanticPage::default();
-        assert!(page.blocks.is_empty());
-    }
-
-    #[test]
-    fn block_is_serializable() {
-        let block = SemanticBlock::Paragraph {
-            text: "hello".to_string(),
-            layout: None,
-            region: SemanticRegion::Main,
-        };
-        let encoded = serde_json::to_string(&block).expect("serialize block");
-        assert!(encoded.contains("Paragraph"));
-    }
-
-    #[test]
-    fn reader_links_are_numbered() {
+    fn sanitizes_nested_text() {
         let page = SemanticPage {
-            url: String::new(),
-            title: String::new(),
-            blocks: vec![SemanticBlock::Link {
-                action_id: None,
-                text: "Example".to_string(),
-                url: "https://example.com".to_string(),
-                layout: None,
-                region: SemanticRegion::Main,
-            }],
-            layout_tree: None,
-            viewport: None,
-            scroll_y_px: 0,
+            title: "t\u{1b}".to_string(),
+            blocks: vec![
+                Block::new(
+                    BlockId(1),
+                    BlockKind::Paragraph {
+                        runs: vec![TextRun::link("x\u{7}", "https://e/\u{1b}")],
+                    },
+                )
+                .in_containers(vec![Container::ListItem {
+                    item: BlockId(9),
+                    marker: "\u{1b}1.".to_string(),
+                }]),
+                Block::new(
+                    BlockId(2),
+                    BlockKind::Table(Table {
+                        caption: vec![TextRun::plain("c\u{1b}")],
+                        rows: vec![TableRow {
+                            header: false,
+                            cells: vec![TableCell {
+                                runs: vec![TextRun::plain("v\u{1b}")],
+                                ..TableCell::default()
+                            }],
+                        }],
+                    }),
+                ),
+            ],
+            ..SemanticPage::default()
         };
+        let clean = sanitize_page(&page);
+        let json = serde_json::to_string(&clean).unwrap();
+        assert!(
+            !json.contains("\\u001b") && !json.contains("\\u0007"),
+            "{json}"
+        );
+    }
 
-        let links = reader_links(&page);
-        assert_eq!(links[0].id, 1);
-        assert_eq!(links[0].url, "https://example.com");
+    #[test]
+    fn page_round_trips_through_json() {
+        let page = SemanticPage {
+            url: "https://example.com".to_string(),
+            blocks: vec![
+                Block::new(BlockId(1), BlockKind::heading(1, "Title"))
+                    .in_region(SemanticRegion::Main),
+                Block::new(
+                    BlockId(2),
+                    BlockKind::Paragraph {
+                        runs: vec![
+                            TextRun::styled("bold", TextStyle::STRONG.with(TextStyle::EMPHASIS)),
+                            TextRun::link(" link", "https://example.com/a"),
+                        ],
+                    },
+                ),
+            ],
+            ..SemanticPage::default()
+        };
+        let json = serde_json::to_string(&page).unwrap();
+        assert_eq!(serde_json::from_str::<SemanticPage>(&json).unwrap(), page);
+    }
+
+    #[test]
+    fn links_and_controls_are_numbered_in_document_order() {
+        let page = SemanticPage {
+            blocks: vec![
+                Block::new(
+                    BlockId(1),
+                    BlockKind::Paragraph {
+                        runs: vec![
+                            TextRun::link("one", "https://e/1"),
+                            TextRun::plain(" and "),
+                            TextRun::link("two", "https://e/2"),
+                        ],
+                    },
+                )
+                .in_region(SemanticRegion::Navigation),
+                Block::new(
+                    BlockId(2),
+                    BlockKind::Control(Control {
+                        kind: ControlKind::TextInput,
+                        label: "Search".to_string(),
+                        ..Control::default()
+                    }),
+                ),
+                Block::new(
+                    BlockId(3),
+                    BlockKind::Paragraph {
+                        runs: vec![TextRun::link("three", "https://e/3")],
+                    },
+                ),
+            ],
+            ..SemanticPage::default()
+        };
+        let links = page.links();
+        assert_eq!(
+            links
+                .iter()
+                .map(|link| (link.id, link.text.as_str(), link.run_index))
+                .collect::<Vec<_>>(),
+            [
+                (1, "one", Some(0)),
+                (2, "two", Some(2)),
+                (3, "three", Some(0))
+            ]
+        );
+        let controls = page.controls();
+        assert_eq!(controls.len(), 1);
+        assert_eq!((controls[0].id, controls[0].block), (1, BlockId(2)));
+    }
+
+    #[test]
+    fn one_link_element_split_across_blocks_keeps_one_number() {
+        let card = |text: &str| TextRun {
+            text: text.to_string(),
+            style: TextStyle::NORMAL,
+            link: Some(super::Link {
+                url: "https://e/card".to_string(),
+                action_id: Some(trowser_session_models::ActionId::new("a-1")),
+            }),
+        };
+        let page = SemanticPage {
+            blocks: vec![
+                Block::new(
+                    BlockId(1),
+                    BlockKind::Paragraph {
+                        runs: vec![card("Title")],
+                    },
+                ),
+                Block::new(
+                    BlockId(2),
+                    BlockKind::Paragraph {
+                        runs: vec![card("Text")],
+                    },
+                ),
+                Block::new(
+                    BlockId(3),
+                    BlockKind::Paragraph {
+                        runs: vec![TextRun::link("Other", "https://e/o")],
+                    },
+                ),
+            ],
+            ..SemanticPage::default()
+        };
+        let (links, occurrences) = page.link_occurrences();
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].text, "Title Text");
+        assert_eq!(
+            occurrences,
+            [
+                ((BlockId(1), Some(0)), 1),
+                ((BlockId(2), Some(0)), 1),
+                ((BlockId(3), Some(0)), 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn style_flags_combine() {
+        let style = TextStyle::STRONG.with(TextStyle::CODE);
+        assert!(style.contains(TextStyle::STRONG));
+        assert!(style.contains(TextStyle::CODE));
+        assert!(!style.contains(TextStyle::EMPHASIS));
     }
 }

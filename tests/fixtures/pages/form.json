@@ -1,0 +1,287 @@
+{
+  "url": "https://fixtures.test/form.html",
+  "title": "Sign up - Fixture Forms",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": {
+        "Heading": {
+          "level": 1,
+          "runs": [
+            {
+              "text": "Create an account",
+              "style": 1,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 21.4375,
+        "width": 884.0,
+        "height": 37.0
+      }
+    },
+    {
+      "id": 2,
+      "kind": {
+        "Control": {
+          "action_id": "a-1",
+          "kind": "TextInput",
+          "label": "Name",
+          "value": "Ada",
+          "placeholder": "",
+          "checked": null,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 50.203125,
+        "y": 79.875,
+        "width": 185.0,
+        "height": 21.0
+      }
+    },
+    {
+      "id": 3,
+      "kind": {
+        "Control": {
+          "action_id": "a-2",
+          "kind": "TextInput",
+          "label": "Email",
+          "value": "",
+          "placeholder": "you@example.com",
+          "checked": null,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 50.21875,
+        "y": 116.875,
+        "width": 185.0,
+        "height": 21.0
+      }
+    },
+    {
+      "id": 4,
+      "kind": {
+        "Control": {
+          "action_id": "a-3",
+          "kind": "Password",
+          "label": "Password",
+          "value": "",
+          "placeholder": "",
+          "checked": null,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 73.34375,
+        "y": 153.875,
+        "width": 185.0,
+        "height": 21.0
+      }
+    },
+    {
+      "id": 5,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Plan",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 26.0,
+        "y": 190.875,
+        "width": 28.453125,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 6,
+      "kind": {
+        "Control": {
+          "action_id": "a-4",
+          "kind": "Radio",
+          "label": "Free",
+          "value": "",
+          "placeholder": "",
+          "checked": true,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 29.0,
+        "y": 217.46875,
+        "width": 13.0,
+        "height": 13.0
+      }
+    },
+    {
+      "id": 7,
+      "kind": {
+        "Control": {
+          "action_id": "a-5",
+          "kind": "Radio",
+          "label": "Pro",
+          "value": "",
+          "placeholder": "",
+          "checked": false,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 86.4375,
+        "y": 217.46875,
+        "width": 13.0,
+        "height": 13.0
+      }
+    },
+    {
+      "id": 8,
+      "kind": {
+        "Control": {
+          "action_id": "a-6",
+          "kind": "Select",
+          "label": "Country",
+          "value": "Norway",
+          "placeholder": "",
+          "checked": null,
+          "options": [
+            "Canada",
+            "Norway",
+            "Japan"
+          ],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 64.453125,
+        "y": 262.46875,
+        "width": 69.0,
+        "height": 19.0
+      }
+    },
+    {
+      "id": 9,
+      "kind": {
+        "Control": {
+          "action_id": "a-7",
+          "kind": "TextArea",
+          "label": "About you",
+          "value": "",
+          "placeholder": "A few words",
+          "checked": null,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 315.46875,
+        "width": 182.0,
+        "height": 36.0
+      }
+    },
+    {
+      "id": 10,
+      "kind": {
+        "Control": {
+          "action_id": "a-8",
+          "kind": "Checkbox",
+          "label": "I accept the terms",
+          "value": "",
+          "placeholder": "",
+          "checked": false,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 12.0,
+        "y": 374.46875,
+        "width": 13.0,
+        "height": 13.0
+      }
+    },
+    {
+      "id": 11,
+      "kind": {
+        "Control": {
+          "action_id": "a-9",
+          "kind": "Button",
+          "label": "Sign up",
+          "value": "",
+          "placeholder": "",
+          "checked": null,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 8.0,
+        "y": 407.46875,
+        "width": 61.21875,
+        "height": 21.0
+      }
+    },
+    {
+      "id": 12,
+      "kind": {
+        "Control": {
+          "action_id": "a-10",
+          "kind": "Button",
+          "label": "Clear",
+          "value": "",
+          "placeholder": "",
+          "checked": null,
+          "options": [],
+          "disabled": false
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 73.21875,
+        "y": 407.46875,
+        "width": 47.859375,
+        "height": 21.0
+      }
+    }
+  ],
+  "viewport": null,
+  "scroll_y_px": 0
+}

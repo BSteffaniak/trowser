@@ -1,0 +1,770 @@
+{
+  "url": "https://fixtures.test/docs.html",
+  "title": "Widget Guide - Fixture Docs",
+  "blocks": [
+    {
+      "id": 1,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Docs home",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/",
+                "action_id": "a-1"
+              }
+            },
+            {
+              "text": " ·  ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "Guide",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/guide",
+                "action_id": "a-2"
+              }
+            },
+            {
+              "text": " ·  ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "API",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/api",
+                "action_id": "a-3"
+              }
+            },
+            {
+              "text": " ·  ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "Blog",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/blog",
+                "action_id": "a-4"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Navigation",
+      "containers": [],
+      "layout": {
+        "x": 0.0,
+        "y": 0.0,
+        "width": 900.0,
+        "height": 31.0
+      }
+    },
+    {
+      "id": 3,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Install",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/guide/install",
+                "action_id": "a-5"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Aside",
+      "containers": [
+        {
+          "ListItem": {
+            "item": 2,
+            "marker": ""
+          }
+        }
+      ],
+      "layout": {
+        "x": 8.0,
+        "y": 47.0,
+        "width": 41.796875,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 5,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Widgets",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/guide/widgets",
+                "action_id": "a-6"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Aside",
+      "containers": [
+        {
+          "ListItem": {
+            "item": 4,
+            "marker": ""
+          }
+        }
+      ],
+      "layout": {
+        "x": 8.0,
+        "y": 65.0,
+        "width": 57.796875,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 7,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Themes",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/guide/themes",
+                "action_id": "a-7"
+              }
+            }
+          ]
+        }
+      },
+      "region": "Aside",
+      "containers": [
+        {
+          "ListItem": {
+            "item": 6,
+            "marker": ""
+          }
+        }
+      ],
+      "layout": {
+        "x": 8.0,
+        "y": 83.0,
+        "width": 57.796875,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 8,
+      "kind": {
+        "Heading": {
+          "level": 1,
+          "runs": [
+            {
+              "text": "Widget guide",
+              "style": 1,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 52.4375,
+        "width": 700.0,
+        "height": 37.0
+      }
+    },
+    {
+      "id": 9,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Widgets are drawn from ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "retained layout",
+              "style": 1,
+              "link": null
+            },
+            {
+              "text": "; see ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "layout",
+              "style": 0,
+              "link": {
+                "url": "https://fixtures.test/guide/layout",
+                "action_id": "a-8"
+              }
+            },
+            {
+              "text": " first.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 211.0,
+        "y": 110.875,
+        "width": 404.609375,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 10,
+      "kind": {
+        "Heading": {
+          "level": 2,
+          "runs": [
+            {
+              "text": "Quick start",
+              "style": 1,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 148.78125,
+        "width": 700.0,
+        "height": 28.0
+      }
+    },
+    {
+      "id": 12,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Add the crate with ",
+              "style": 0,
+              "link": null
+            },
+            {
+              "text": "cargo add widgets",
+              "style": 36,
+              "link": null
+            },
+            {
+              "text": ".",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [
+        {
+          "ListItem": {
+            "item": 11,
+            "marker": "1."
+          }
+        }
+      ],
+      "layout": {
+        "x": 240.0,
+        "y": 196.6875,
+        "width": 270.03125,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 14,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Create a widget:",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [
+        {
+          "ListItem": {
+            "item": 13,
+            "marker": "2."
+          }
+        }
+      ],
+      "layout": {
+        "x": 240.0,
+        "y": 214.6875,
+        "width": 116.515625,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 15,
+      "kind": {
+        "Code": {
+          "text": "let widget = Widget::new(\"hello\");\nwidget.render(&mut frame);",
+          "language": "rust"
+        }
+      },
+      "region": "Main",
+      "containers": [
+        {
+          "ListItem": {
+            "item": 13,
+            "marker": "2."
+          }
+        }
+      ],
+      "layout": {
+        "x": 240.0,
+        "y": 245.6875,
+        "width": 660.0,
+        "height": 30.0
+      }
+    },
+    {
+      "id": 17,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Run it.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [
+        {
+          "ListItem": {
+            "item": 16,
+            "marker": "3."
+          }
+        }
+      ],
+      "layout": {
+        "x": 240.0,
+        "y": 288.6875,
+        "width": 46.25,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 18,
+      "kind": {
+        "Heading": {
+          "level": 2,
+          "runs": [
+            {
+              "text": "Options",
+              "style": 1,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 326.59375,
+        "width": 700.0,
+        "height": 28.0
+      }
+    },
+    {
+      "id": 19,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "width",
+              "style": 1,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 374.5,
+        "width": 700.0,
+        "height": 18.0
+      }
+    },
+    {
+      "id": 20,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Columns the widget may use. Defaults to the frame width.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [
+        "Indent"
+      ],
+      "layout": {
+        "x": 240.0,
+        "y": 392.5,
+        "width": 409.078125,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 21,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "wrap",
+              "style": 1,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 410.5,
+        "width": 700.0,
+        "height": 18.0
+      }
+    },
+    {
+      "id": 22,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Whether long words break.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [
+        "Indent"
+      ],
+      "layout": {
+        "x": 240.0,
+        "y": 428.5,
+        "width": 191.203125,
+        "height": 17.0
+      }
+    },
+    {
+      "id": 23,
+      "kind": {
+        "Heading": {
+          "level": 2,
+          "runs": [
+            {
+              "text": "Performance",
+              "style": 1,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 466.40625,
+        "width": 700.0,
+        "height": 28.0
+      }
+    },
+    {
+      "id": 24,
+      "kind": {
+        "Table": {
+          "caption": [],
+          "rows": [
+            {
+              "header": true,
+              "cells": [
+                {
+                  "runs": [
+                    {
+                      "text": "Widget",
+                      "style": 1,
+                      "link": null
+                    }
+                  ],
+                  "header": true,
+                  "colspan": 1,
+                  "numeric": false
+                },
+                {
+                  "runs": [
+                    {
+                      "text": "Frames",
+                      "style": 1,
+                      "link": null
+                    }
+                  ],
+                  "header": true,
+                  "colspan": 1,
+                  "numeric": false
+                },
+                {
+                  "runs": [
+                    {
+                      "text": "Bytes per frame",
+                      "style": 1,
+                      "link": null
+                    }
+                  ],
+                  "header": true,
+                  "colspan": 1,
+                  "numeric": false
+                }
+              ]
+            },
+            {
+              "header": false,
+              "cells": [
+                {
+                  "runs": [
+                    {
+                      "text": "Label",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": false
+                },
+                {
+                  "runs": [
+                    {
+                      "text": "1200",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": true
+                },
+                {
+                  "runs": [
+                    {
+                      "text": "64",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": true
+                }
+              ]
+            },
+            {
+              "header": false,
+              "cells": [
+                {
+                  "runs": [
+                    {
+                      "text": "Paragraph with wrapping text that is long",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": false
+                },
+                {
+                  "runs": [
+                    {
+                      "text": "900",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": true
+                },
+                {
+                  "runs": [
+                    {
+                      "text": "1,536",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": true
+                }
+              ]
+            },
+            {
+              "header": false,
+              "cells": [
+                {
+                  "runs": [
+                    {
+                      "text": "Table",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": false
+                },
+                {
+                  "runs": [
+                    {
+                      "text": "310",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": true
+                },
+                {
+                  "runs": [
+                    {
+                      "text": "12,288",
+                      "style": 0,
+                      "link": null
+                    }
+                  ],
+                  "header": false,
+                  "colspan": 1,
+                  "numeric": true
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 514.3125,
+        "width": 480.9375,
+        "height": 90.0
+      }
+    },
+    {
+      "id": 25,
+      "kind": {
+        "Disclosure": {
+          "runs": [
+            {
+              "text": "Why retained layout?",
+              "style": 0,
+              "link": null
+            }
+          ],
+          "open": false,
+          "action_id": "a-9"
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 604.3125,
+        "width": 700.0,
+        "height": 18.0
+      }
+    },
+    {
+      "id": 26,
+      "kind": {
+        "Disclosure": {
+          "runs": [
+            {
+              "text": "Known limits",
+              "style": 0,
+              "link": null
+            }
+          ],
+          "open": true,
+          "action_id": "a-10"
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 622.3125,
+        "width": 700.0,
+        "height": 18.0
+      }
+    },
+    {
+      "id": 27,
+      "kind": {
+        "Paragraph": {
+          "runs": [
+            {
+              "text": "Very long single words are broken at the column edge.",
+              "style": 0,
+              "link": null
+            }
+          ]
+        }
+      },
+      "region": "Main",
+      "containers": [],
+      "layout": {
+        "x": 200.0,
+        "y": 656.3125,
+        "width": 700.0,
+        "height": 18.0
+      }
+    }
+  ],
+  "viewport": null,
+  "scroll_y_px": 0
+}

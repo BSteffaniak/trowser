@@ -20,7 +20,6 @@ use trowser_terminal::layout::document_width;
 use trowser_terminal::runtime::{
     BrowserAction, BrowserEffect, BrowserMessage, BrowserProgram, SCROLL_SYNC_DELAY,
 };
-use trowser_terminal::{RenderMode, TerminalRenderOptions, render_document_mode};
 
 use crate::{
     activate_or_click_control, activate_or_follow_link, navigation_and_snapshot, snapshot_tab,
@@ -42,14 +41,7 @@ pub async fn run(
     }
     // Validate key bindings before taking over the terminal.
     let keymap = Keymap::with_overrides(&config.keys)?;
-    let document = render_document_mode(
-        &initial_page,
-        &TerminalRenderOptions {
-            width: document_width(size.width),
-        },
-        RenderMode::default(),
-    );
-    let mut program = BrowserProgram::new(initial_page, document, size);
+    let mut program = BrowserProgram::new(initial_page, size);
     program.set_keymap(keymap);
     program.set_effect(effect_factory(client.clone()));
     let startup =
@@ -57,6 +49,7 @@ pub async fn run(
 
     let mut guard = TerminalGuard::enter(stdout())?;
     let capabilities = bmux_image::host_caps::detect_from_env();
+    program.graphics = config.render.images && capabilities.any_supported();
     let writer = guard
         .writer_mut()
         .ok_or_else(|| anyhow::anyhow!("terminal writer unavailable"))?;
@@ -144,10 +137,10 @@ fn show_cursor() -> std::io::Result<()> {
 }
 
 fn effect_factory(client: TrowserClient) -> BrowserEffect {
-    Arc::new(move |action, generation, size, mode| {
+    Arc::new(move |action, generation, size| {
         let client = client.clone();
         if let BrowserAction::ScrollTo(y_px) = action {
-            return scroll_sync_command(client, y_px, generation, size, mode);
+            return scroll_sync_command(client, y_px, generation, size);
         }
         bmux_tui_runtime::Command::replace(
             bmux_tui_runtime::CommandKey::new("browser.navigation"),
@@ -156,16 +149,8 @@ fn effect_factory(client: TrowserClient) -> BrowserEffect {
                 Some(match result {
                     Ok(page) => {
                         let tabs = list_tabs(&client).await.unwrap_or_default();
-                        let document = render_document_mode(
-                            &page,
-                            &TerminalRenderOptions {
-                                width: document_width(size.width),
-                            },
-                            mode,
-                        );
                         BrowserMessage::PageLoaded {
                             page: Box::new(page),
-                            document: Box::new(document),
                             tabs,
                             generation,
                         }
@@ -190,7 +175,6 @@ fn scroll_sync_command(
     y_px: u32,
     generation: u64,
     size: bmux_tui::geometry::Size,
-    mode: RenderMode,
 ) -> bmux_tui_runtime::Command<BrowserMessage> {
     bmux_tui_runtime::Command::replace(
         bmux_tui_runtime::CommandKey::new("browser.scroll-sync"),
@@ -200,16 +184,8 @@ fn scroll_sync_command(
             let page = navigation_and_snapshot(&client, Request::ScrollTo { y_px, viewport })
                 .await
                 .ok()?;
-            let document = render_document_mode(
-                &page,
-                &TerminalRenderOptions {
-                    width: document_width(size.width),
-                },
-                mode,
-            );
             Some(BrowserMessage::ScrollSynced {
                 page: Box::new(page),
-                document: Box::new(document),
                 generation,
             })
         },
@@ -238,7 +214,6 @@ async fn execute_action(
             };
             snapshot_tab(client, tab_id).await
         }
-        BrowserAction::Search(_query) => active_snapshot_for(client, viewport).await,
         BrowserAction::Back => navigation_and_snapshot(client, Request::Back { viewport }).await,
         BrowserAction::Forward => {
             navigation_and_snapshot(client, Request::Forward { viewport }).await
@@ -272,9 +247,15 @@ async fn execute_action(
             crate::close_all_tabs(client).await?;
             Ok(crate::empty_page("Press o to open a URL."))
         }
-        BrowserAction::Activate(target) => {
-            let _ = target;
-            active_snapshot_for(client, viewport).await
+        BrowserAction::ActivateAction(action_id) => {
+            navigation_and_snapshot(
+                client,
+                Request::ActivateAction {
+                    action_id,
+                    viewport,
+                },
+            )
+            .await
         }
     }
 }

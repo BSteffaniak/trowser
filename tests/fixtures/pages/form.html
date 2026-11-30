@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sign up - Fixture Forms</title>
+</head>
+<body>
+<main>
+  <h1>Create an account</h1>
+  <form action="/signup" method="post">
+    <p><label for="name">Name</label> <input id="name" name="name" value="Ada"></p>
+    <p><label>Email <input type="email" name="email" placeholder="you@example.com"></label></p>
+    <p><label for="pw">Password</label> <input id="pw" type="password" name="password" value="hunter2"></p>
+    <fieldset>
+      <legend>Plan</legend>
+      <label><input type="radio" name="plan" value="free" checked> Free</label>
+      <label><input type="radio" name="plan" value="pro"> Pro</label>
+    </fieldset>
+    <p><label for="country">Country</label>
+      <select id="country" name="country">
+        <option>Canada</option>
+        <option selected>Norway</option>
+        <option>Japan</option>
+      </select></p>
+    <p><label for="bio">About you</label><br><textarea id="bio" name="bio" placeholder="A few words"></textarea></p>
+    <p><label><input type="checkbox" name="terms"> I accept the terms</label></p>
+    <p><button type="submit">Sign up</button> <input type="reset" value="Clear"></p>
+  </form>
+</main>
+</body>
+</html>

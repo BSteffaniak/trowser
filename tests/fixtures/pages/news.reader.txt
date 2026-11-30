@@ -1,0 +1,27 @@
+Fixture News [1] new [2] | past [3] | ask [4] | submit [5] login [6]
+1. How terminals draw text [7] (example.org)
+128 points by ada 2 hours ago | 42 comments [8]
+
+2. The VT100, forty years on [9] (example.net)
+97 points by grace 5 hours ago | 17 comments [10]
+
+3. Ask FN: What terminal do you use? [11]
+64 points by linus 1 hour ago | 88 comments [12]
+Guidelines [13] | FAQ [14] | Contact [15]
+
+Links:
+[1] https://fixtures.test/news
+[2] https://fixtures.test/newest
+[3] https://fixtures.test/past
+[4] https://fixtures.test/ask
+[5] https://fixtures.test/submit
+[6] https://fixtures.test/login
+[7] https://example.org/terminals
+[8] https://fixtures.test/item?id=1
+[9] https://example.net/vt100
+[10] https://fixtures.test/item?id=2
+[11] https://fixtures.test/item?id=3
+[12] https://fixtures.test/item?id=3
+[13] https://fixtures.test/guidelines
+[14] https://fixtures.test/faq
+[15] https://fixtures.test/contact

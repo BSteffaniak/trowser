@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Teletype terminal - Fixture Encyclopedia</title>
+<style>
+  body { font-family: sans-serif; margin: 0; }
+  header { display: flex; gap: 1em; padding: 4px; background: #eee; }
+  .layout { display: flex; }
+  nav.side { width: 180px; }
+  main { flex: 1; }
+  .infobox { float: right; border: 1px solid #aaa; }
+  .skip { position: absolute; left: -9999px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<a class="skip" href="#content">Jump to content</a>
+<header>
+  <a href="/">Fixture Encyclopedia</a>
+  <form role="search"><input type="search" name="q" placeholder="Search the encyclopedia" aria-label="Search"></form>
+  <a href="/login">Log in</a>
+</header>
+<div class="layout">
+  <nav class="side" aria-label="Site">
+    <ul>
+      <li><a href="/">Main page</a></li>
+      <li><a href="/contents">Contents</a></li>
+      <li><a href="/random">Random article</a></li>
+      <li><a href="/about">About</a></li>
+    </ul>
+  </nav>
+  <main id="content">
+    <h1>Teletype terminal</h1>
+    <p><i>From the Fixture Encyclopedia</i></p>
+    <table class="infobox">
+      <caption>Teletype terminal</caption>
+      <tr><th>Type</th><td>Electromechanical</td></tr>
+      <tr><th>Introduced</th><td>1908</td></tr>
+      <tr><th>Speed</th><td>10 characters per second</td></tr>
+    </table>
+    <p>A <b>teletype terminal</b>, or <b>teleprinter</b>, is an electromechanical device that sends and receives typed messages over a <a href="/wiki/Serial_line">serial line</a>. Later <a href="/wiki/Video_terminal">video terminals</a> replaced the printed page with a screen, but kept its model of a stream of characters.<sup><a href="#note1">[1]</a></sup></p>
+    <figure>
+      <img src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='160'%3E%3Crect width='320' height='160' fill='%23336'/%3E%3Ctext x='20' y='90' font-size='28' fill='white'%3ETeleprinter%3C/text%3E%3C/svg%3E" width="320" height="160" alt="A teleprinter keyboard and paper roll">
+      <figcaption>A teleprinter of the kind used with early computers.</figcaption>
+    </figure>
+    <h2>History</h2>
+    <p>Teleprinters connected to computers through <code>RS-232</code> lines. Programs written for them assumed:</p>
+    <ul>
+      <li>output that only moves forward,</li>
+      <li>no way to redraw a line, and
+        <ul>
+          <li>a fixed width of 72 or 80 columns,</li>
+          <li>upper-case letters only on early models.</li>
+        </ul>
+      </li>
+      <li>a bell to call the operator.</li>
+    </ul>
+    <h3>Escape sequences</h3>
+    <p>Video terminals added control sequences so programs could move the cursor:</p>
+    <pre><code class="language-text">ESC [ 2 J      clear the screen
+ESC [ H        move the cursor home</code></pre>
+    <blockquote>
+      <p>The terminal is a window onto a stream of characters.</p>
+      <p>— an old manual</p>
+    </blockquote>
+    <h2>See also</h2>
+    <ol>
+      <li><a href="/wiki/Terminal_emulator">Terminal emulator</a></li>
+      <li><a href="/wiki/Line_printer">Line printer</a></li>
+    </ol>
+    <p id="note1"><span class="sr-only">Note:</span>1. A fixture footnote.</p>
+  </main>
+</div>
+<footer>
+  <p>Text is available under a fixture license. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
+</footer>
+</body>
+</html>

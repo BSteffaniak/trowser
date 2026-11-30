@@ -18,9 +18,7 @@ use trowser_ipc::{
     ClientHello, PROTOCOL_VERSION, ProtocolCapabilities, Request, Response, ServerHello,
     ServerStatus, ViewportHint,
 };
-use trowser_render::{
-    SemanticBlock, SemanticPage, SemanticRegion, SemanticViewport, reader_blocks, reader_links,
-};
+use trowser_render::{Block, BlockId, BlockKind, SemanticPage, SemanticRegion, SemanticViewport};
 use trowser_session_models::{ActionId, SessionSnapshot, TabId, TabSummary};
 
 /// Daemon errors.
@@ -414,9 +412,7 @@ impl TrowserServer {
         let tab_id = state.active_tab.clone()?;
         let page = state.tabs.get(&tab_id)?.cached_page.clone()?;
         drop(state);
-        let target = reader_links(&page)
-            .into_iter()
-            .find(|link| link.id == link_id)?;
+        let target = page.links().into_iter().find(|link| link.id == link_id)?;
         Some((tab_id, target.action_id, target.url))
     }
 
@@ -425,15 +421,10 @@ impl TrowserServer {
         let tab_id = state.active_tab.clone()?;
         let page = state.tabs.get(&tab_id)?.cached_page.clone()?;
         drop(state);
-        reader_blocks(&page.blocks)
+        page.controls()
             .into_iter()
-            .filter_map(|block| {
-                let SemanticBlock::FormControl { action_id, .. } = block else {
-                    return None;
-                };
-                action_id.clone()
-            })
-            .nth(usize::try_from(control_id.saturating_sub(1)).ok()?)
+            .find(|control| control.id == control_id)?
+            .action_id
     }
 
     async fn handle_switch_tab(&self, tab_id: TabId) -> Response {
@@ -1218,35 +1209,20 @@ async fn write_ready_file_if_requested(socket_path: &Path) -> ServerResult<()> {
 }
 
 fn error_page(url: &str, error: &str) -> SemanticPage {
+    let block = |id, kind| Block::new(BlockId(id), kind).in_region(SemanticRegion::Main);
     SemanticPage {
         url: url.to_string(),
         title: format!("Failed to load: {url}"),
         blocks: vec![
-            SemanticBlock::Heading {
-                level: 1,
-                text: "Could not load page".to_string(),
-                layout: None,
-                region: SemanticRegion::Main,
-            },
-            SemanticBlock::Paragraph {
-                text: format!("URL: {url}"),
-                layout: None,
-                region: SemanticRegion::Main,
-            },
-            SemanticBlock::Paragraph {
-                text: format!("Reason: {error}"),
-                layout: None,
-                region: SemanticRegion::Main,
-            },
-            SemanticBlock::Paragraph {
-                text: "Try: r reload · b back · o open a different URL".to_string(),
-                layout: None,
-                region: SemanticRegion::Main,
-            },
+            block(1, BlockKind::heading(1, "Could not load page")),
+            block(2, BlockKind::paragraph(format!("URL: {url}"))),
+            block(3, BlockKind::paragraph(format!("Reason: {error}"))),
+            block(
+                4,
+                BlockKind::paragraph("Try: r reload · b back · o open a different URL"),
+            ),
         ],
-        layout_tree: None,
-        viewport: None,
-        scroll_y_px: 0,
+        ..SemanticPage::default()
     }
 }
 

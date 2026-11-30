@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Widget Guide - Fixture Docs</title>
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  .topbar { display: flex; gap: 16px; padding: 6px; border-bottom: 1px solid #ddd; }
+  .wrap { display: grid; grid-template-columns: 200px 1fr; }
+  aside ul { list-style: none; padding-left: 8px; }
+  .note { border-left: 3px solid #39f; padding-left: 8px; }
+</style>
+</head>
+<body>
+<div class="topbar" role="navigation">
+  <a href="/">Docs home</a><a href="/guide">Guide</a><a href="/api">API</a><a href="/blog">Blog</a>
+</div>
+<div class="wrap">
+  <aside>
+    <ul>
+      <li><a href="/guide/install">Install</a></li>
+      <li><a href="/guide/widgets">Widgets</a></li>
+      <li><a href="/guide/themes">Themes</a></li>
+    </ul>
+  </aside>
+  <article>
+    <h1>Widget guide</h1>
+    <div class="note">Widgets are drawn from <strong>retained layout</strong>; see <a href="/guide/layout">layout</a> first.</div>
+    <h2>Quick start</h2>
+    <ol>
+      <li>Add the crate with <code>cargo add widgets</code>.</li>
+      <li>Create a widget:
+        <pre><code class="language-rust">let widget = Widget::new("hello");
+widget.render(&amp;mut frame);</code></pre>
+      </li>
+      <li>Run it.</li>
+    </ol>
+    <h2>Options</h2>
+    <dl>
+      <dt>width</dt><dd>Columns the widget may use. Defaults to the frame width.</dd>
+      <dt>wrap</dt><dd>Whether long words break.</dd>
+    </dl>
+    <h2>Performance</h2>
+    <table>
+      <thead><tr><th>Widget</th><th>Frames</th><th>Bytes per frame</th></tr></thead>
+      <tbody>
+        <tr><td>Label</td><td>1200</td><td>64</td></tr>
+        <tr><td>Paragraph with wrapping text that is long</td><td>900</td><td>1,536</td></tr>
+        <tr><td>Table</td><td>310</td><td>12,288</td></tr>
+      </tbody>
+    </table>
+    <details>
+      <summary>Why retained layout?</summary>
+      <p>Measuring once and reusing the result keeps scrolling cheap.</p>
+    </details>
+    <details open>
+      <summary>Known limits</summary>
+      <p>Very long single words are broken at the column edge.</p>
+    </details>
+  </article>
+</div>
+</body>
+</html>

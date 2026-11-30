@@ -22,6 +22,7 @@ bmux_tui_components = { workspace = true, features = [
     "status-bar",
     "tab-bar",
     "text-input-box",
+    "virtual-list",
 ] }
 bmux_tui_runtime = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
@@ -29,7 +30,8 @@ trowser_render = { workspace = true }
 trowser_session_models = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+serde_json = { workspace = true, features = ["std"] }
+tokio      = { workspace = true, features = ["macros", "rt"] }
 
 [features]
 default = []

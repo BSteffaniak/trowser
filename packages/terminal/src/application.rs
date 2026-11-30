@@ -12,24 +12,22 @@ use bmux_tui::text_width::display_width;
 use bmux_tui_components::dialog::{Dialog, DialogComponent};
 use bmux_tui_components::key_hint_bar::{KeyHint, KeyHintBarComponent, KeyHintBarPolicy};
 use bmux_tui_components::modal_frame::{ModalSizing, ModalTheme};
-use bmux_tui_components::scrollbar::{Scrollbar, ScrollbarPolicy};
 use bmux_tui_components::status_bar::{
     StatusBarComponent, StatusBarPolicy, StatusBarStyles, StatusSegment, StatusSeverity,
 };
 use bmux_tui_components::tab_bar::{TabBarComponent, TabBarPolicy, TabBarState, TabItem};
 use bmux_tui_components::text_input_box::{TextInputBoxComponent, TextInputBoxPolicy};
 
-use crate::bmux::{DocumentScrollTracker, render_document_frame};
 use crate::layout::BrowserLayout;
 use crate::runtime::{
     BrowserProgram, CONFIRM_DIALOG_ID, PROMPT_POLICY, PromptState, confirm_close_all_actions,
 };
+use crate::theme::DocumentTheme;
 
 /// Retained component state used while rendering the interactive application.
 #[derive(Default)]
 pub struct BrowserApplicationRenderer {
     tabs: TabBarState,
-    scroll: DocumentScrollTracker,
 }
 
 impl BrowserApplicationRenderer {
@@ -41,14 +39,7 @@ impl BrowserApplicationRenderer {
 
     /// Render one application frame.
     pub fn render(&mut self, program: &BrowserProgram, frame: &mut PaintCx<'_, '_>) {
-        if let Some(layout) = render_browser_frame(program, &mut self.tabs, frame) {
-            self.scroll.hint(
-                frame,
-                program.painted_document(),
-                program.offset,
-                layout.body,
-            );
-        }
+        render_browser_frame(program, &mut self.tabs, frame);
     }
 
     /// Commit the exact interaction scene after successful presentation.
@@ -59,10 +50,10 @@ impl BrowserApplicationRenderer {
 
 /// Paint the complete interactive trowser surface into one BMUX frame.
 ///
-/// The application surface has a one-row header, an optional tab row, a
-/// responsive browser-content viewport with a scrollbar, an optional key hint
-/// row, and a one-row status/prompt surface (see [`BrowserLayout`]). Browser
-/// document content and images are delegated to the semantic painter.
+/// The application surface has a one-row header, a tab row when several
+/// tabs are open, the document (a BMUX virtual list with its own
+/// scrollbar), an optional key hint row, and a one-row status/prompt line
+/// (see [`BrowserLayout`]).
 ///
 /// Returns the layout painted, or `None` when the frame has no area.
 pub fn render_browser_frame(
@@ -76,27 +67,8 @@ pub fn render_browser_frame(
         return None;
     }
 
-    let layout = BrowserLayout::new(area, !program.tabs.is_empty(), program.show_help);
-    let header = layout.header;
-
-    let title = if program.page.title.is_empty() {
-        program.page.url.as_str()
-    } else {
-        program.page.title.as_str()
-    };
-    frame.write_line_with_fallback_style(
-        LocalRect::terminal(header),
-        &Line::from_spans([
-            Span::styled(" trowser ", Style::new().add_modifier(Modifier::BOLD)),
-            Span::raw(format!("{title} · {:?}", program.render_mode)),
-        ]),
-        Style::new().fg(Color::Black).bg(Color::Cyan),
-    );
-    frame.push_hit(
-        HitRegion::new("chrome.header", header)
-            .role(HitRole::Background)
-            .pointer_events(false),
-    );
+    let layout = BrowserLayout::new(area, program.tabs.len() > 1, program.show_help);
+    render_header(program, layout.header, frame);
 
     if let Some(tabs_area) = layout.tabs {
         let items = program
@@ -122,13 +94,8 @@ pub fn render_browser_frame(
         *tab_state = state.into_inner();
     }
 
-    render_document_frame(
-        frame,
-        program.painted_document(),
-        program.offset,
-        layout.body,
-    );
-    render_scrollbar(program, layout, frame);
+    program.paint_document(frame, layout.body);
+    render_hint_labels(program, layout.body, frame);
     if let Some(hints) = layout.hints {
         render_key_hints(program, hints, frame);
     }
@@ -141,17 +108,73 @@ pub fn render_browser_frame(
     Some(layout)
 }
 
-/// Paint the scrollbar only when the document is taller than its viewport.
-fn render_scrollbar(program: &BrowserProgram, layout: BrowserLayout, frame: &mut PaintCx<'_, '_>) {
-    let mut state = program.scrollbar_state();
-    state.viewport_len = layout.body.height;
-    if layout.scrollbar.is_empty() || state.max_offset() == 0 {
-        return;
+/// Title on the left; host and render mode on the right.
+fn render_header(program: &BrowserProgram, header: Rect, frame: &mut PaintCx<'_, '_>) {
+    let base = Style::new().fg(Color::Black).bg(Color::Cyan);
+    let title = if program.page.title.is_empty() {
+        program.page.url.as_str()
+    } else {
+        program.page.title.as_str()
+    };
+    let right = format!(
+        " {} · {} ",
+        host_of(&program.page.url),
+        program.render_mode.label()
+    );
+    frame.write_line_with_fallback_style(
+        LocalRect::terminal(header),
+        &Line::from_spans([Span::styled(
+            format!(" {title}"),
+            Style::new().add_modifier(Modifier::BOLD),
+        )]),
+        base,
+    );
+    let right_width = u16::try_from(display_width(&right)).unwrap_or(u16::MAX);
+    let title_width = u16::try_from(display_width(title)).unwrap_or(u16::MAX);
+    if header.width > right_width.saturating_add(title_width).saturating_add(2) {
+        frame.write_line_with_fallback_style(
+            LocalRect::terminal(Rect::new(
+                header.right().saturating_sub(right_width),
+                header.y,
+                right_width,
+                1,
+            )),
+            &Line::raw(right),
+            base,
+        );
     }
-    state.normalize();
-    Scrollbar::new()
-        .policy(ScrollbarPolicy::vertical())
-        .paint(layout.scrollbar, &state, frame);
+    frame.push_hit(
+        HitRegion::new("chrome.header", header)
+            .role(HitRole::Background)
+            .pointer_events(false),
+    );
+}
+
+fn host_of(url: &str) -> &str {
+    if url.starts_with("file://") {
+        return "local file";
+    }
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
+/// Draw each link-hint label over the start of its target.
+fn render_hint_labels(program: &BrowserProgram, body: Rect, frame: &mut PaintCx<'_, '_>) {
+    let Some(hints) = &program.hints else {
+        return;
+    };
+    let style = DocumentTheme::terminal().hint_label;
+    for hint in &hints.hints {
+        if !hint.label.starts_with(&hints.typed) || !body.contains(hint.at) {
+            continue;
+        }
+        let width = u16::try_from(hint.label.len()).unwrap_or(u16::MAX);
+        frame.write_line_with_fallback_style(
+            LocalRect::terminal(Rect::new(hint.at.x, hint.at.y, width, 1)),
+            &Line::raw(hint.label.to_uppercase()),
+            style,
+        );
+    }
 }
 
 fn render_key_hints(program: &BrowserProgram, area: Rect, frame: &mut PaintCx<'_, '_>) {
@@ -251,8 +274,14 @@ fn paint_component(component: &impl Component, area: Rect, frame: &mut PaintCx<'
     );
 }
 
+/// Loading spinner and status, or the focused link's URL when idle.
 fn status_text<'a>(program: &'a BrowserProgram, loading_text: &'a mut String) -> &'a str {
     if !program.loading {
+        if program.status.is_empty()
+            && let Some(url) = program.focused_url()
+        {
+            return url;
+        }
         return program.status.as_str();
     }
     let label = if program.status.is_empty() {
@@ -269,193 +298,103 @@ fn status_text<'a>(program: &'a BrowserProgram, loading_text: &'a mut String) ->
 mod tests {
     use bmux_tui::buffer::Buffer;
     use bmux_tui::frame::Frame;
-    use bmux_tui::geometry::{Rect, Size};
+    use bmux_tui::geometry::{Point, Rect, Size};
     use bmux_tui::paint::PaintCx;
+    use trowser_render::{Block, BlockId, BlockKind, SemanticPage, TextRun};
 
-    use super::{BrowserApplicationRenderer, render_browser_frame};
+    use super::{BrowserApplicationRenderer, host_of};
     use crate::runtime::{BrowserProgram, PromptState};
-    use crate::{RenderedDocument, RenderedLine};
 
-    #[test]
-    fn renderer_commit_publishes_only_presented_hits() {
-        let mut program = BrowserProgram::new(
-            trowser_render::SemanticPage::default(),
-            RenderedDocument::default(),
-            Size::new(20, 3),
-        );
-        let mut hits = bmux_tui::hit::HitMap::new();
-        hits.push(bmux_tui::hit::HitRegion::new(
-            "browser.link.1",
-            Rect::new(0, 1, 3, 1),
-        ));
-
-        BrowserApplicationRenderer::commit(&mut program, &hits);
-
-        assert!(program.focused.is_none());
+    fn page() -> SemanticPage {
+        SemanticPage {
+            url: "https://example.com/docs".to_string(),
+            title: "Docs".to_string(),
+            blocks: vec![Block::new(
+                BlockId(1),
+                BlockKind::Paragraph {
+                    runs: vec![
+                        TextRun::plain("Read "),
+                        TextRun::link("more", "https://e/m"),
+                    ],
+                },
+            )],
+            ..SemanticPage::default()
+        }
     }
 
-    fn render_rows(program: &BrowserProgram, size: Size) -> Vec<String> {
-        let area = Rect::new(0, 0, size.width, size.height);
-        let mut buffer = Buffer::empty(area);
-        let mut frame = Frame::new(&mut buffer);
-        let mut tab_state = bmux_tui_components::tab_bar::TabBarState::default();
-        render_browser_frame(program, &mut tab_state, &mut PaintCx::new(&mut frame));
-        drop(frame);
-        (0..size.height)
+    fn render(program: &mut BrowserProgram) -> (Vec<String>, bmux_tui::hit::HitMap) {
+        let size = program.terminal_size;
+        let mut buffer = Buffer::empty(Rect::new(0, 0, size.width, size.height));
+        let hits = {
+            let mut frame = Frame::new(&mut buffer);
+            {
+                let mut cx = PaintCx::new(&mut frame);
+                BrowserApplicationRenderer::new().render(program, &mut cx);
+            }
+            frame.hits().clone()
+        };
+        BrowserApplicationRenderer::commit(program, &hits);
+        // Rows without the last column, where the document's scrollbar sits.
+        let rows = (0..size.height)
             .map(|y| {
-                (0..size.width)
-                    .filter_map(|x| buffer.get(bmux_tui::geometry::Point::new(x, y)))
+                (0..size.width - 1)
+                    .filter_map(|x| buffer.get(Point::new(x, y)))
                     .map(|cell| cell.symbol.as_str())
                     .collect::<String>()
+                    .trim_end()
+                    .to_string()
             })
-            .collect()
+            .collect();
+        (rows, hits)
     }
 
     #[test]
-    fn narrow_and_short_layouts_preserve_useful_content() {
-        let program = BrowserProgram::new(
-            trowser_render::SemanticPage {
-                title: "A long example title".to_string(),
-                ..trowser_render::SemanticPage::default()
-            },
-            RenderedDocument {
-                lines: vec![RenderedLine {
-                    text: "semantic body".to_string(),
-                    ..RenderedLine::default()
-                }],
-            },
-            Size::new(12, 3),
-        );
-
-        let narrow = render_rows(&program, Size::new(12, 3));
-        assert!(narrow[0].contains("trowser"));
-        // One column is reserved for the scrollbar.
-        assert!(narrow[1].starts_with("semantic bo"));
-
-        let short = render_rows(&program, Size::new(20, 2));
-        assert!(short[0].contains("trowser"));
-        assert!(short[1].contains("semantic body") || short[1].trim().is_empty());
-    }
-
-    #[test]
-    fn composes_header_body_status_and_prompt_hits() {
-        let mut program = BrowserProgram::new(
-            trowser_render::SemanticPage {
-                title: "Example".to_string(),
-                ..trowser_render::SemanticPage::default()
-            },
-            RenderedDocument {
-                lines: vec![RenderedLine {
-                    text: "body".to_string(),
-                    ..RenderedLine::default()
-                }],
-            },
-            Size::new(40, 5),
-        );
-        program.prompt = Some(PromptState::Search);
-        *program.prompt_input.get_mut() = bmux_tui_components::text_input::TextInputState::new(
-            bmux_text_edit::TextEditBuffer::from_text("term"),
-        );
-        let area = Rect::new(0, 0, 40, 5);
-        let mut buffer = Buffer::empty(area);
-        let mut frame = Frame::new(&mut buffer);
-        let mut tab_state = bmux_tui_components::tab_bar::TabBarState::default();
-
-        render_browser_frame(&program, &mut tab_state, &mut PaintCx::new(&mut frame));
-
-        assert_eq!(frame.hits().regions()[0].id.as_str(), "chrome.header");
-        assert_eq!(frame.hits().regions()[1].id.as_str(), "chrome.status.input");
-        assert!(frame.hits().regions()[1].focusable);
-        drop(frame);
-        let rows = (0..5)
-            .map(|y| {
-                (0..40)
-                    .filter_map(|x| buffer.get(bmux_tui::geometry::Point::new(x, y)))
-                    .map(|cell| cell.symbol.as_str())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>();
-        assert!(rows[0].contains("trowser"));
-        assert!(rows[1].starts_with("body"));
-        assert!(rows[4].starts_with("Search: term"));
-    }
-
-    fn long_program(size: Size) -> BrowserProgram {
-        BrowserProgram::new(
-            trowser_render::SemanticPage::default(),
-            RenderedDocument {
-                lines: (0..40)
-                    .map(|index| RenderedLine {
-                        text: format!("line {index}"),
-                        ..RenderedLine::default()
-                    })
-                    .collect(),
-            },
-            size,
-        )
-    }
-
-    #[test]
-    fn draws_scrollbar_only_for_scrollable_documents() {
-        let size = Size::new(30, 10);
-        let rows = render_rows(&long_program(size), size);
-        assert!(rows[1].ends_with('█'), "thumb at the top: {:?}", rows[1]);
-
-        let short = BrowserProgram::new(
-            trowser_render::SemanticPage::default(),
-            RenderedDocument {
-                lines: vec![RenderedLine {
-                    text: "short".to_string(),
-                    ..RenderedLine::default()
-                }],
-            },
-            size,
-        );
-        let rows = render_rows(&short, size);
-        assert!(rows.iter().all(|row| !row.contains('█')));
-    }
-
-    #[test]
-    fn help_toggle_shows_key_hints_from_the_keymap() {
-        let size = Size::new(60, 10);
-        let mut program = long_program(size);
-        program.show_help = true;
-
-        let rows = render_rows(&program, size);
-
-        assert!(rows[8].contains("open"), "hint row: {:?}", rows[8]);
-        assert!(rows[8].contains('?'));
-    }
-
-    #[test]
-    fn close_all_confirmation_renders_as_dialog_with_button_hits() {
-        let size = Size::new(60, 16);
-        let mut program = long_program(size);
-        program.prompt = Some(PromptState::ConfirmCloseAll);
-        let area = Rect::new(0, 0, size.width, size.height);
-        let mut buffer = Buffer::empty(area);
-        let mut frame = Frame::new(&mut buffer);
-        let mut tab_state = bmux_tui_components::tab_bar::TabBarState::default();
-
-        render_browser_frame(&program, &mut tab_state, &mut PaintCx::new(&mut frame));
-
-        let ids = frame
-            .hits()
+    fn composes_header_document_and_status() {
+        let mut program = BrowserProgram::new(page(), Size::new(40, 5));
+        let (rows, hits) = render(&mut program);
+        assert!(rows[0].starts_with(" Docs"), "{rows:?}");
+        assert!(rows[0].ends_with("example.com · reader"), "{rows:?}");
+        assert!(rows[0].contains("Docs"), "{rows:?}");
+        assert_eq!(rows[1], "Read more");
+        let ids = hits
             .regions()
             .iter()
             .map(|region| region.id.as_str().to_owned())
             .collect::<Vec<_>>();
-        assert!(
-            ids.iter()
-                .any(|id| id == "chrome.confirm.actions.close-all")
+        assert!(ids.contains(&"browser.link.1".to_string()), "{ids:?}");
+        assert!(ids.contains(&"chrome.status".to_string()), "{ids:?}");
+    }
+
+    #[test]
+    fn hint_mode_draws_labels_over_targets() {
+        let mut program = BrowserProgram::new(page(), Size::new(40, 5));
+        render(&mut program);
+        bmux_tui_runtime::Program::update(
+            &mut program,
+            bmux_tui_runtime::RuntimeEvent::Terminal(bmux_tui::event::Event::Key(
+                bmux_keyboard::KeyStroke::simple(bmux_keyboard::KeyCode::Char('f')),
+            )),
+        )
+        .unwrap();
+        let (rows, _) = render(&mut program);
+        assert_eq!(rows[1], "Read Aore");
+    }
+
+    #[test]
+    fn prompt_replaces_status_line() {
+        let mut program = BrowserProgram::new(page(), Size::new(40, 5));
+        program.prompt = Some(PromptState::Search);
+        let (rows, _) = render(&mut program);
+        assert!(rows[4].starts_with("Search:"), "{rows:?}");
+    }
+
+    #[test]
+    fn host_of_strips_scheme_and_path() {
+        assert_eq!(
+            host_of("https://en.wikipedia.org/wiki/X"),
+            "en.wikipedia.org"
         );
-        assert!(ids.iter().any(|id| id == "chrome.confirm.actions.cancel"));
-        drop(frame);
-        let text = (0..size.height)
-            .flat_map(|y| (0..size.width).map(move |x| (x, y)).collect::<Vec<_>>())
-            .filter_map(|(x, y)| buffer.get(bmux_tui::geometry::Point::new(x, y)))
-            .map(|cell| cell.symbol.as_str())
-            .collect::<String>();
-        assert!(text.contains("Close every open tab?"));
+        assert_eq!(host_of("about:blank"), "about:blank");
+        assert_eq!(host_of("file:///tmp/a.html"), "local file");
     }
 }
