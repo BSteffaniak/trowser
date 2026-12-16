@@ -162,7 +162,7 @@ Additional style rules:
 
 Run these commands after any non-doc code change:
 
-1. `cargo fmt`
+1. `clippier fmt`
 2. `cargo clippy --all-targets -- -D warnings`
 3. `cargo test`
 4. `cargo machete --with-metadata` when available
@@ -193,7 +193,7 @@ Treat failures as blocking unless the user explicitly asks for a checkpoint befo
 
 When finishing a task, report validation exactly like this:
 
-- `cargo fmt` - PASS/FAIL/SKIPPED
+- `clippier fmt` - PASS/FAIL/SKIPPED
 - `cargo clippy --all-targets -- -D warnings` - PASS/FAIL/SKIPPED
 - `cargo test` - PASS/FAIL/SKIPPED
 - `cargo machete --with-metadata` - PASS/FAIL/SKIPPED

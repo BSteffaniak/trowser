@@ -69,7 +69,7 @@ Default keys (override them in the `[keys]` table of the config file):
 ## Development
 
 ```bash
-cargo fmt
+clippier fmt
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
