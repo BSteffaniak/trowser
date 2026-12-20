@@ -7,7 +7,8 @@ The goal is a daemon-backed terminal browser that uses real browser engines for 
 ## MVP direction
 
 - Daemon + terminal client architecture.
-- Chromium/CDP backend first.
+- trowser's own native engine (`bmux_html`) by default, with Chromium/CDP as
+  the fallback and an explicit choice.
 - Backend-agnostic shared browser model.
 - Semantic/accessibility rendering before pixel rendering.
 - Kitty/Sixel/iTerm2 images as optional enhancements with text fallback.
@@ -15,7 +16,7 @@ The goal is a daemon-backed terminal browser that uses real browser engines for 
 
 ## Current status
 
-Initial workspace scaffold plus a daemon/client IPC vertical slice, Chromium/CDP semantic extraction, and a BMUX-backed interactive terminal client:
+A daemon/client IPC vertical slice, the native engine and Chromium/CDP as backends with semantic extraction from both, and a BMUX-backed interactive terminal client:
 
 ```bash
 # Open the interactive browser (the daemon is started automatically when needed)
@@ -42,20 +43,31 @@ cargo run -p trowser_cli -- --json open --non-interactive ./page.html
 
 ### Native backend
 
-Besides Chromium, tabs can run on trowser's own engine (`bmux_html`, see
-[`docs/engine-plan.md`](docs/engine-plan.md)), hosted in the daemon without a
-browser process. It is behind the `native` feature (`native-scripts` adds page
-scripts, `native-images` images and inline SVG) and selected per command with
-`--backend native|cdp|auto` or in the config file (`auto` uses it for local
-files; the default stays `cdp`):
+Tabs run on trowser's own engine by default: `bmux_html`'s owned native engine
+(`HtmlEngine::native()`: `bmux_html_parser`, `bmux_dom`, `bmux_css`,
+`bmux_text`, `bmux_layout`; see [`docs/engine-plan.md`](docs/engine-plan.md)),
+hosted in the daemon without a browser process. The CLI builds it by default
+(features `native` and `native-scripts` for page scripts on QuickJS;
+`native-images` adds SVG images and inline SVG). The backend is chosen per
+command with `--backend auto|native|cdp` or in the config file:
+
+- `auto` (default): local files always use the native engine; `http(s)` pages
+  use it unless `[browser.sites]` sends the site to Chromium. When the native
+  engine fails to load a page, times out, or finds no content in it (a page that
+  needs features it lacks), the tab reopens on Chromium (`native_fallback`).
+  Builds without the native engine use Chromium for everything but local files.
+- `native` and `cdp` force a backend and never fall back.
+
+URLs typed without a scheme (`example.com/docs`) get `https://`.
 
 ```bash
-cargo run -p trowser_cli --features native -- --backend native open --non-interactive ./page.html
+cargo run -p trowser_cli -- --backend native open --non-interactive ./page.html
 ```
 
 ```toml
 [browser]
-backend = "auto"       # cdp (default), native, or auto
+backend = "auto"       # auto (default), native, or cdp
+native_fallback = true # auto: reopen on Chromium when the native engine fails
 isolation = "thread"   # native tabs: one document worker thread per tab
 native_scripts = true
 
@@ -66,12 +78,22 @@ connect_timeout_secs = 10
 max_response_bytes = 16777216
 ```
 
+Per-site overrides for `auto` (a host also matches its subdomains; the most
+specific entry wins):
+
+```toml
+[browser.sites]
+"app.example.com" = "cdp"     # needs features the native engine lacks
+"docs.example.com" = "native"
+```
+
 The interactive client uses `bmux_tui_runtime` for input, command scheduling, redraw, resize, and shutdown. Pages are extracted as keyed blocks (headings, paragraphs with inline links, lists, quotes, code, tables, images, media, form controls, disclosures) and shown in a BMUX `VirtualListComponent`: text wraps in BMUX `TextBlock`s, headings pin as sticky section headers, and the view keeps its place across resizes and background re-extraction. BMUX owns terminal capability detection, Kitty/Sixel/iTerm2 encoding, image reconciliation, cleanup, and the terminal lifecycle. Hosts without graphics get a one-line image label instead.
 
-Two render modes, cycled with `m`:
+Three render modes, cycled with `m`:
 
 - **reader** (default): the main content, without navigation, header, footer and sidebars;
-- **page**: everything, with each run of page chrome collapsed into one line that `Enter` or a click expands.
+- **page**: everything, with each run of page chrome collapsed into one line that `Enter` or a click expands;
+- **visual** (native tabs): the page as the native engine lays it out on the terminal grid (boxes, borders, tables, form controls, colors), painted from its cell layout with `bmux_html_view`. The daemon owns the document and sends the layout as band-level deltas (only row bands that paint differently are resent). Scrolling and `/` search are local; `Tab`/`Shift-Tab` move through the page's focus targets, `Enter` activates, a focused text field takes keys and pastes until `Esc`, and clicks go to the document (links, buttons, checkboxes, disclosures, GET forms, script handlers). Leaving visual mode refreshes the reader view with the edited document. CDP tabs stay in reader mode.
 
 Default keys (override them in the `[keys]` table of the config file):
 
@@ -86,7 +108,7 @@ Default keys (override them in the `[keys]` table of the config file):
 | `b`/`←`, `Shift-F`/`→`, `r` | back, forward, reload |
 | `K`/`J` or `]`/`[` | next/previous tab |
 | `x`, `X` | close the tab, close all tabs |
-| `m` | switch render mode |
+| `m` | switch render mode (reader, page, visual) |
 | `?` | show key hints |
 | `q` | quit |
 
@@ -104,7 +126,7 @@ Rendering is checked two ways:
 
 - `packages/terminal/tests/fixtures.rs` renders the page models in `tests/fixtures/pages/*.json` (captured from the HTML fixtures beside them) and compares them with the `*.reader.txt`/`*.page.txt` snapshots. `TROWSER_UPDATE_SNAPSHOTS=1 cargo test -p trowser_terminal --test fixtures` accepts new output.
 - `packages/cli/tests/native_fixtures.rs` loads the HTML fixtures into the native backend and checks the same snapshots; where the engines legitimately differ (cell-rounded spacing, no shadow DOM) it checks `*.native.reader.txt`/`*.native.page.txt` instead. `packages/browser-native/tests/extraction.rs` compares block outlines with the CDP captures the same way (`*.native.outline.txt`).
-- `tests/drive/*.drive` drive the real interactive browser with [`bmux drive`](https://github.com/BSteffaniak/bmux/blob/master/docs/agent-driving.md) and fail on wrong screens or a terminal left in a bad state. After `cargo build --release`, from the repository root: `rm -rf /tmp/trowser-drive && bmux drive run tests/drive/article.drive --size 100x30,60x20` (the scripts share an isolated profile in `/tmp/trowser-drive`; clearing it keeps tabs from earlier runs out of the way).
+- `tests/drive/*.drive` drive the real interactive browser with [`bmux drive`](https://github.com/BSteffaniak/bmux/blob/master/docs/agent-driving.md) and fail on wrong screens or a terminal left in a bad state. After `cargo build --release`, from the repository root: `rm -rf /tmp/trowser-drive && bmux drive run tests/drive/article.drive --size 100x30,60x20` (the scripts share an isolated profile in `/tmp/trowser-drive`; clearing it keeps tabs from earlier runs out of the way). Local files open on the native engine under the default `auto` backend, so these scripts exercise it; `native.drive` covers visual mode.
 
 The native engine is also measured against Chromium with the differential harness in `packages/differential`. It loads each page through both backends and compares the DOM after scripts, computed styles, border-box geometry at 1024x768 (±1 px) and the extracted semantic blocks, matching elements by tag, `nth-of-type` and id path:
 
