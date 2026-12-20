@@ -19,6 +19,8 @@ pub enum BrowserBackendKind {
     WebDriverBidi,
     /// Custom backend implementation.
     Custom,
+    /// trowser's own engine (`bmux_html`) hosted in the daemon.
+    Native,
 }
 
 /// Capabilities exposed by a browser backend.

@@ -1,0 +1,441 @@
+#![cfg_attr(feature = "fail-on-warnings", deny(warnings))]
+#![warn(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo)]
+#![allow(clippy::multiple_crate_versions)]
+
+//! Native browser backend for trowser, on `bmux_html`.
+//!
+//! Instead of driving Chromium, this backend hosts one `bmux_html` document
+//! per tab inside the daemon and builds the [`SemanticPage`] straight from the
+//! engine's DOM (see [`extract`]). Documents are fetched by [`fetch`]
+//! (`http(s)://` over `switchy_http`, `file://` and local paths from disk)
+//! under the daemon's redirect, timeout and size limits, and hosted behind
+//! the [`TabHost`] interface so the isolation mode is replaceable (only
+//! [`IsolationMode::Thread`] exists today).
+//!
+//! # Features
+//!
+//! * `blitz`: the Blitz engine (html5ever, Stylo, Taffy) that loads
+//!   documents. Without it, `NativeBrowser::new` is unavailable and hosts
+//!   must pass an engine to [`NativeBrowser::with_engine`].
+//! * `quickjs`: page scripts on `QuickJS`.
+//! * `resvg`: inline SVG and images drawn for raster islands.
+//!
+//! # Memory
+//!
+//! A native tab costs one document worker thread plus its DOM, style and
+//! layout data (and a `QuickJS` heap, bounded by `ResourceLimits`, when
+//! scripts run), far less than a Chromium renderer process. No browser
+//! process is started.
+
+use std::collections::BTreeMap;
+
+use bmux_html::HtmlEngine;
+use bmux_html::models::{NetworkPolicy, PagePolicy, ResourceLimits, ScriptPolicy};
+use switchy_thread::sync::{Mutex, PoisonError};
+use thiserror::Error;
+use trowser_browser::{
+    BrowserBackend, BrowserBackendKind, BrowserCapabilities, BrowserError, BrowserResult,
+    ExtractedPage, NavigateRequest,
+};
+use trowser_render::{SemanticPage, SemanticViewport};
+use trowser_session_models::{ActionId, TabId};
+
+mod assets;
+pub mod extract;
+pub mod fetch;
+pub mod host;
+
+pub use assets::{NativeAssets, SubresourcePolicy};
+pub use extract::{ActionTarget, CellSize, TabIds, extract_page};
+pub use fetch::{
+    ContentKind, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
+    path_to_file_url,
+};
+pub use host::{DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, host_for};
+
+/// Native backend errors.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum NativeError {
+    /// The URL scheme is not one the native backend loads.
+    #[error("the native backend cannot load {0}")]
+    UnsupportedUrl(String),
+    /// The response is not a document (an image, a download, ...).
+    #[error("unsupported content: {0}")]
+    UnsupportedContent(String),
+    /// Fetching failed.
+    #[error("fetch failed: {0}")]
+    Fetch(String),
+    /// The HTML engine failed.
+    #[error("HTML engine: {0}")]
+    Engine(String),
+    /// The tab has no document.
+    #[error("unknown tab {0}")]
+    UnknownTab(String),
+    /// The action id is not known in the tab's document.
+    #[error("unknown action {0}")]
+    UnknownAction(String),
+    /// The operation is not supported by the native backend yet.
+    #[error("{0}")]
+    Unsupported(String),
+}
+
+impl From<NativeError> for BrowserError {
+    fn from(error: NativeError) -> Self {
+        Self::Backend(error.to_string())
+    }
+}
+
+/// Native backend configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeBackendConfig {
+    /// Fetch bounds.
+    pub limits: FetchLimits,
+    /// How tabs are isolated.
+    pub isolation: IsolationMode,
+    /// Whether page scripts run (when built with `quickjs`).
+    pub scripts: bool,
+    /// Which subresources pages may load.
+    pub subresources: SubresourcePolicy,
+}
+
+impl Default for NativeBackendConfig {
+    fn default() -> Self {
+        Self {
+            limits: FetchLimits::default(),
+            isolation: IsolationMode::Thread,
+            scripts: true,
+            subresources: SubresourcePolicy::default(),
+        }
+    }
+}
+
+/// How a committed document changes the tab's history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryMode {
+    /// A new navigation: drop forward entries and append.
+    Push,
+    /// A reload: replace the current entry.
+    Replace,
+    /// Back or forward to an existing entry.
+    Traverse(usize),
+}
+
+/// What activating an action did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activation {
+    /// A link: the caller navigates the tab to this URL.
+    Navigate(String),
+    /// The document changed in place; extract it again.
+    Changed,
+}
+
+#[derive(Debug, Clone, Default)]
+struct History {
+    entries: Vec<String>,
+    index: usize,
+}
+
+/// The native browser: one hosted `bmux_html` document per tab.
+///
+/// It is `Send + Sync`; methods take `&self`. Fetching is async
+/// ([`Self::fetch`]); committing and extracting block on the tab's document
+/// worker, so async callers should run them on a blocking thread.
+pub struct NativeBrowser {
+    fetcher: Fetcher,
+    host: Box<dyn TabHost>,
+    history: Mutex<BTreeMap<TabId, History>>,
+}
+
+impl std::fmt::Debug for NativeBrowser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeBrowser")
+            .field("isolation", &self.host.isolation())
+            .field("tabs", &self.host.tabs())
+            .finish_non_exhaustive()
+    }
+}
+
+impl NativeBrowser {
+    /// A native browser on the Blitz engine.
+    ///
+    /// # Errors
+    ///
+    /// * The configured isolation mode is not implemented.
+    #[cfg(feature = "blitz")]
+    pub fn new(config: &NativeBackendConfig) -> Result<Self, NativeError> {
+        Self::with_engine(HtmlEngine::blitz(), config)
+    }
+
+    /// A native browser loading documents with `engine` (its asset resolver
+    /// is replaced by one applying `config`).
+    ///
+    /// # Errors
+    ///
+    /// * The configured isolation mode is not implemented.
+    pub fn with_engine(
+        engine: HtmlEngine,
+        config: &NativeBackendConfig,
+    ) -> Result<Self, NativeError> {
+        let fetcher = Fetcher::new(config.limits.clone());
+        let resolver = NativeAssets::new(fetcher.clone(), config.subresources);
+        let engine = engine.with_resolver(std::sync::Arc::new(resolver));
+        let policy = PagePolicy {
+            script: if config.scripts {
+                ScriptPolicy::On
+            } else {
+                ScriptPolicy::Off
+            },
+            network: if config.subresources.network {
+                NetworkPolicy::Allow {
+                    hosts: std::collections::BTreeSet::new(),
+                }
+            } else {
+                NetworkPolicy::Deny
+            },
+            limits: ResourceLimits {
+                max_asset_bytes: config.limits.max_bytes,
+                ..ResourceLimits::default()
+            },
+        };
+        Ok(Self {
+            fetcher,
+            host: host_for(config.isolation, engine, policy)?,
+            history: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    /// Whether this build includes an engine that loads documents.
+    #[must_use]
+    pub const fn engine_available() -> bool {
+        cfg!(feature = "blitz")
+    }
+
+    /// The isolation the tab host provides.
+    #[must_use]
+    pub fn isolation(&self) -> IsolationMode {
+        self.host.isolation()
+    }
+
+    /// Fetch a document under the configured limits.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Fetcher::fetch`].
+    pub async fn fetch(&self, url: &str) -> Result<FetchedDocument, NativeError> {
+        profiling::scope!("native_fetch");
+        self.fetcher.fetch(url).await
+    }
+
+    /// Host `document` in `tab`, update its history, and extract the page.
+    /// Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot load or lay the document out.
+    pub fn commit(
+        &self,
+        tab: &TabId,
+        document: &FetchedDocument,
+        history: HistoryMode,
+        viewport: Option<SemanticViewport>,
+    ) -> Result<SemanticPage, NativeError> {
+        self.load(tab, document, history)?;
+        self.extract(tab, viewport)
+    }
+
+    fn load(
+        &self,
+        tab: &TabId,
+        document: &FetchedDocument,
+        history: HistoryMode,
+    ) -> Result<(), NativeError> {
+        self.host.load(
+            tab,
+            LoadRequest {
+                url: document.url.clone(),
+                html: document.html(),
+            },
+        )?;
+        self.record(tab, &document.url, history);
+        Ok(())
+    }
+
+    /// Extract `tab`'s current page. Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine fails.
+    pub fn extract(
+        &self,
+        tab: &TabId,
+        viewport: Option<SemanticViewport>,
+    ) -> Result<SemanticPage, NativeError> {
+        self.host.extract(tab, viewport)
+    }
+
+    /// Fetch, commit and extract `url` in `tab` from synchronous code.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Fetcher::fetch_blocking`] and [`Self::commit`].
+    pub fn open_blocking(
+        &self,
+        tab: &TabId,
+        url: &str,
+        viewport: Option<SemanticViewport>,
+    ) -> Result<SemanticPage, NativeError> {
+        let document = self.fetcher.fetch_blocking(url)?;
+        self.commit(tab, &document, HistoryMode::Push, viewport)
+    }
+
+    /// The current URL of `tab`.
+    #[must_use]
+    pub fn current_url(&self, tab: &TabId) -> Option<String> {
+        self.history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(tab)
+            .and_then(|entry| entry.entries.get(entry.index).cloned())
+    }
+
+    /// The history entry `delta` steps from `tab`'s current one (negative is
+    /// back), with its index for [`HistoryMode::Traverse`].
+    #[must_use]
+    pub fn history_entry(&self, tab: &TabId, delta: isize) -> Option<(usize, String)> {
+        self.history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(tab)
+            .and_then(|entry| {
+                let index = entry.index.checked_add_signed(delta)?;
+                entry.entries.get(index).map(|url| (index, url.clone()))
+            })
+    }
+
+    fn record(&self, tab: &TabId, url: &str, mode: HistoryMode) {
+        let mut history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = history.entry(tab.clone()).or_default();
+        record_entry(entry, url, mode);
+        drop(history);
+    }
+}
+
+fn record_entry(entry: &mut History, url: &str, mode: HistoryMode) {
+    {
+        match mode {
+            HistoryMode::Push => {
+                if !entry.entries.is_empty() {
+                    entry.entries.truncate(entry.index + 1);
+                }
+                entry.entries.push(url.to_string());
+                entry.index = entry.entries.len() - 1;
+            }
+            HistoryMode::Replace => {
+                if let Some(current) = entry.entries.get_mut(entry.index) {
+                    *current = url.to_string();
+                } else {
+                    entry.entries.push(url.to_string());
+                    entry.index = entry.entries.len() - 1;
+                }
+            }
+            HistoryMode::Traverse(index) if index < entry.entries.len() => {
+                entry.entries[index] = url.to_string();
+                entry.index = index;
+            }
+            HistoryMode::Traverse(_) => {}
+        }
+    }
+}
+
+impl NativeBrowser {
+    /// Activate `action` in `tab`: a link reports where to navigate; a
+    /// disclosure, checkbox or radio button changes the document in place.
+    /// Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab or action is unknown, or the target cannot be activated by
+    ///   the native backend yet (form submission, media playback).
+    pub fn activate(&self, tab: &TabId, action: &ActionId) -> Result<Activation, NativeError> {
+        let target = self
+            .host
+            .action_target(tab, action)?
+            .ok_or_else(|| NativeError::UnknownAction(action.as_str().to_string()))?;
+        if let ActionTarget::Link { url, .. } = target {
+            return Ok(Activation::Navigate(url));
+        }
+        self.host.edit(tab, DomEdit::Activate(target))?;
+        Ok(Activation::Changed)
+    }
+
+    /// Replace the value of the text control `action` targets in `tab`.
+    /// Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab or action is unknown, or the target is not a text control.
+    pub fn input_text(
+        &self,
+        tab: &TabId,
+        action: &ActionId,
+        text: &str,
+    ) -> Result<(), NativeError> {
+        let target = self
+            .host
+            .action_target(tab, action)?
+            .ok_or_else(|| NativeError::UnknownAction(action.as_str().to_string()))?;
+        self.host.edit(
+            tab,
+            DomEdit::Input {
+                target,
+                text: text.to_string(),
+            },
+        )
+    }
+
+    /// Drop `tab`'s document and history. Returns whether it had a document.
+    pub fn close_tab(&self, tab: &TabId) -> bool {
+        self.history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(tab);
+        self.host.close(tab)
+    }
+
+    /// Whether `tab` holds a document.
+    #[must_use]
+    pub fn has_tab(&self, tab: &TabId) -> bool {
+        self.host.tabs().contains(tab)
+    }
+}
+
+/// The capabilities of the native backend.
+#[must_use]
+pub const fn native_capabilities() -> BrowserCapabilities {
+    BrowserCapabilities {
+        kind: BrowserBackendKind::Native,
+        accessibility_tree: false,
+        dom_snapshot: true,
+        screenshot: false,
+    }
+}
+
+impl BrowserBackend for NativeBrowser {
+    fn capabilities(&self) -> BrowserCapabilities {
+        native_capabilities()
+    }
+
+    fn navigate(&mut self, request: NavigateRequest) -> BrowserResult<()> {
+        let document = self.fetcher.fetch_blocking(&request.url)?;
+        self.load(&request.tab_id, &document, HistoryMode::Push)?;
+        Ok(())
+    }
+
+    fn extract_page(&mut self, tab_id: &TabId) -> BrowserResult<ExtractedPage> {
+        let page = self.extract(tab_id, None)?;
+        Ok(ExtractedPage {
+            tab_id: tab_id.clone(),
+            page,
+        })
+    }
+}

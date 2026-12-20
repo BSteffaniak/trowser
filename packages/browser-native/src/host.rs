@@ -1,0 +1,379 @@
+//! Tab hosting: where each tab's `bmux_html` document lives.
+//!
+//! The daemon reaches documents only through [`TabHost`], so the isolation
+//! strategy is replaceable. [`ThreadTabHost`] keeps every tab's document in
+//! the daemon process, each on its own worker thread (the `bmux_html`
+//! document worker). A process-per-site host can implement the same trait
+//! later; its requests are plain data ([`LoadRequest`], [`DomEdit`]) so they
+//! can cross a process boundary.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bmux_html::models::{ErrorKind, NodeId, PagePolicy, Viewport};
+use bmux_html::{Document, HtmlEngine, Page};
+use switchy_thread::sync::{Mutex, PoisonError};
+use trowser_render::{SemanticPage, SemanticViewport};
+use trowser_session_models::{ActionId, TabId};
+
+use crate::NativeError;
+use crate::extract::{ActionTarget, CellSize, TabIds, extract_page};
+
+/// How tabs are isolated from each other and from the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IsolationMode {
+    /// Every tab's document runs on its own thread inside the daemon.
+    #[default]
+    Thread,
+    /// Documents of one site share a separate process (not implemented yet).
+    Process,
+}
+
+/// A document to host in a tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadRequest {
+    /// The document URL; relative references resolve against it.
+    pub url: String,
+    /// The HTML source.
+    pub html: String,
+}
+
+/// A change made to a hosted document on the user's behalf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DomEdit {
+    /// Activate what an action targets: toggle a disclosure, check a box or
+    /// a radio button.
+    Activate(ActionTarget),
+    /// Replace the value of a text control.
+    Input {
+        /// The control.
+        target: ActionTarget,
+        /// Its new value.
+        text: String,
+    },
+}
+
+/// Hosts one document per tab.
+pub trait TabHost: Send + Sync {
+    /// The isolation this host provides.
+    fn isolation(&self) -> IsolationMode;
+
+    /// Load `request` into `tab`, replacing any document it had.
+    ///
+    /// # Errors
+    ///
+    /// * The engine cannot load the document.
+    fn load(&self, tab: &TabId, request: LoadRequest) -> Result<(), NativeError>;
+
+    /// Lay `tab`'s document out for `viewport` and extract its semantic page.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine fails or has crashed.
+    fn extract(
+        &self,
+        tab: &TabId,
+        viewport: Option<SemanticViewport>,
+    ) -> Result<SemanticPage, NativeError>;
+
+    /// What `action` targets in `tab`'s document.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document.
+    fn action_target(
+        &self,
+        tab: &TabId,
+        action: &ActionId,
+    ) -> Result<Option<ActionTarget>, NativeError>;
+
+    /// Apply `edit` to `tab`'s document.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, the engine fails, or the target does not
+    ///   support the edit.
+    fn edit(&self, tab: &TabId, edit: DomEdit) -> Result<(), NativeError>;
+
+    /// Drop `tab`'s document. Returns whether it had one.
+    fn close(&self, tab: &TabId) -> bool;
+
+    /// The tabs that currently hold a document.
+    fn tabs(&self) -> Vec<TabId>;
+}
+
+/// The host for an isolation mode.
+///
+/// # Errors
+///
+/// * [`IsolationMode::Process`] is not implemented yet.
+pub fn host_for(
+    mode: IsolationMode,
+    engine: HtmlEngine,
+    policy: PagePolicy,
+) -> Result<Box<dyn TabHost>, NativeError> {
+    match mode {
+        IsolationMode::Thread => Ok(Box::new(ThreadTabHost::new(engine, policy))),
+        IsolationMode::Process => Err(NativeError::Unsupported(
+            "process isolation is not implemented yet; use thread isolation".to_string(),
+        )),
+    }
+}
+
+/// One tab's document.
+struct HostedTab {
+    document: Document,
+    ids: Mutex<TabIds>,
+}
+
+/// Hosts each tab's document on its own worker thread inside the daemon.
+pub struct ThreadTabHost {
+    engine: HtmlEngine,
+    policy: PagePolicy,
+    tabs: Mutex<BTreeMap<TabId, Arc<HostedTab>>>,
+}
+
+impl std::fmt::Debug for ThreadTabHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThreadTabHost")
+            .field("tabs", &self.tabs())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ThreadTabHost {
+    /// A host loading documents with `engine` under `policy`.
+    #[must_use]
+    pub const fn new(engine: HtmlEngine, policy: PagePolicy) -> Self {
+        Self {
+            engine,
+            policy,
+            tabs: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn tab(&self, tab: &TabId) -> Result<Arc<HostedTab>, NativeError> {
+        self.tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(tab)
+            .cloned()
+            .ok_or_else(|| NativeError::UnknownTab(tab.as_str().to_string()))
+    }
+}
+
+/// The cell grid a semantic viewport (CSS pixels at trowser's 9x18 cell
+/// estimate) is laid out on.
+fn engine_viewport(viewport: Option<SemanticViewport>) -> Viewport {
+    viewport.map_or_else(
+        || Viewport::new(100, 40),
+        |viewport| {
+            let cells = |px: u32, cell: u32| u16::try_from((px / cell).max(1)).unwrap_or(u16::MAX);
+            Viewport::new(cells(viewport.width_px, 9), cells(viewport.height_px, 18))
+        },
+    )
+}
+
+fn engine_error(error: &bmux_html::models::HtmlError) -> NativeError {
+    match error.kind {
+        ErrorKind::Crashed => {
+            NativeError::Engine(format!("the HTML engine crashed: {}", error.message))
+        }
+        _ => NativeError::Engine(error.message.clone()),
+    }
+}
+
+impl TabHost for ThreadTabHost {
+    fn isolation(&self) -> IsolationMode {
+        IsolationMode::Thread
+    }
+
+    fn load(&self, tab: &TabId, request: LoadRequest) -> Result<(), NativeError> {
+        profiling::scope!("native_load");
+        let document = self
+            .engine
+            .load(&request.html, Some(&request.url), self.policy.clone())
+            .map_err(|error| engine_error(&error))?;
+        let hosted = Arc::new(HostedTab {
+            document,
+            ids: Mutex::new(TabIds::default()),
+        });
+        // The previous document (and its worker) is dropped here.
+        self.tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(tab.clone(), hosted);
+        Ok(())
+    }
+
+    fn extract(
+        &self,
+        tab: &TabId,
+        viewport: Option<SemanticViewport>,
+    ) -> Result<SemanticPage, NativeError> {
+        let hosted = self.tab(tab)?;
+        let engine_viewport = engine_viewport(viewport);
+        let snapshot = hosted.document.layout(engine_viewport);
+        if let Some(error) = &snapshot.error {
+            return Err(engine_error(error));
+        }
+        let cell = CellSize {
+            width: f64::from(engine_viewport.cell_px.width),
+            height: f64::from(engine_viewport.cell_px.height),
+        };
+        let ids = std::mem::take(&mut *hosted.ids.lock().unwrap_or_else(PoisonError::into_inner));
+        let (mut page, ids) = hosted
+            .document
+            .with_page(move |hosted| {
+                let mut ids = ids;
+                let assets = hosted.assets.clone();
+                let resolve = move |href: &str| assets.resolve_href(href);
+                let mut page = hosted.page.borrow_mut();
+                let page = extract_page(&mut *page, &resolve, &mut ids, cell);
+                (page, ids)
+            })
+            .map_err(|error| engine_error(&error))?;
+        *hosted.ids.lock().unwrap_or_else(PoisonError::into_inner) = ids;
+        page.viewport = viewport;
+        Ok(page)
+    }
+
+    fn action_target(
+        &self,
+        tab: &TabId,
+        action: &ActionId,
+    ) -> Result<Option<ActionTarget>, NativeError> {
+        let hosted = self.tab(tab)?;
+        let ids = hosted.ids.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(ids.target(action).cloned())
+    }
+
+    fn edit(&self, tab: &TabId, edit: DomEdit) -> Result<(), NativeError> {
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .with_page(move |hosted| {
+                let mut page = hosted.page.borrow_mut();
+                apply_edit(&mut *page, &edit)
+            })
+            .map_err(|error| engine_error(&error))?
+    }
+
+    fn close(&self, tab: &TabId) -> bool {
+        self.tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(tab)
+            .is_some()
+    }
+
+    fn tabs(&self) -> Vec<TabId> {
+        self.tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
+/// Carry out `edit` on a document.
+///
+/// # Errors
+///
+/// * The target does not support the edit, or the DOM rejects it.
+pub fn apply_edit(page: &mut dyn Page, edit: &DomEdit) -> Result<(), NativeError> {
+    let dom_error = |error: bmux_html::models::HtmlError| NativeError::Engine(error.message);
+    match edit {
+        DomEdit::Activate(ActionTarget::Disclosure { details }) => {
+            if page.attribute(*details, "open").is_some() {
+                page.remove_attribute(*details, "open").map_err(dom_error)
+            } else {
+                page.set_attribute(*details, "open", "").map_err(dom_error)
+            }
+        }
+        DomEdit::Activate(ActionTarget::Control(node)) => {
+            match control_type(page, *node).as_str() {
+                "checkbox" => {
+                    if page.attribute(*node, "checked").is_some() {
+                        page.remove_attribute(*node, "checked").map_err(dom_error)
+                    } else {
+                        page.set_attribute(*node, "checked", "").map_err(dom_error)
+                    }
+                }
+                "radio" => {
+                    if let Some(name) = page.attribute(*node, "name") {
+                        let group = page
+                            .query_selector_all("input[type=radio i]")
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|&other| {
+                                page.attribute(other, "name").as_deref() == Some(&name)
+                            })
+                            .collect::<Vec<_>>();
+                        for other in group {
+                            page.remove_attribute(other, "checked").map_err(dom_error)?;
+                        }
+                    }
+                    page.set_attribute(*node, "checked", "").map_err(dom_error)
+                }
+                kind => Err(NativeError::Unsupported(format!(
+                    "activating a {kind} control is not supported by the native backend yet"
+                ))),
+            }
+        }
+        DomEdit::Activate(ActionTarget::Media(_)) => Err(NativeError::Unsupported(
+            "media playback is not supported by the native backend".to_string(),
+        )),
+        DomEdit::Activate(ActionTarget::Link { url, .. }) => Err(NativeError::Unsupported(
+            format!("links navigate rather than edit the document: {url}"),
+        )),
+        DomEdit::Input {
+            target: ActionTarget::Control(node),
+            text,
+        } => match control_type(page, *node).as_str() {
+            "textarea" => page.set_text_content(*node, text).map_err(dom_error),
+            "text" | "search" | "email" | "url" | "tel" | "password" | "number" => {
+                page.set_attribute(*node, "value", text).map_err(dom_error)
+            }
+            kind => Err(NativeError::Unsupported(format!(
+                "cannot type into a {kind} control"
+            ))),
+        },
+        DomEdit::Input { .. } => Err(NativeError::Unsupported(
+            "only text controls accept input".to_string(),
+        )),
+    }
+}
+
+/// `checkbox`, `radio`, `textarea`, `select`, `button`, or an input type.
+fn control_type(page: &dyn Page, node: NodeId) -> String {
+    match page.tag_name(node).as_deref() {
+        Some("input") => page
+            .attribute(node, "type")
+            .map_or_else(|| "text".to_string(), |kind| kind.to_ascii_lowercase()),
+        Some(tag) => {
+            let role = page.attribute(node, "role").unwrap_or_default();
+            match role.as_str() {
+                "checkbox" | "switch" | "radio" | "textbox" | "searchbox" => role,
+                _ => tag.to_string(),
+            }
+        }
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use trowser_render::SemanticViewport;
+
+    use super::engine_viewport;
+
+    #[test]
+    fn viewports_map_onto_cells() {
+        let viewport = engine_viewport(Some(SemanticViewport::from_terminal_cells(80, 24)));
+        assert_eq!((viewport.cols, viewport.rows), (80, 24));
+        let default = engine_viewport(None);
+        assert_eq!((default.cols, default.rows), (100, 40));
+    }
+}
