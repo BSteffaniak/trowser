@@ -54,6 +54,7 @@ pub mod inspect;
 pub mod visual;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
+pub use bmux_html::FindMatch;
 pub use extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page, page_is_empty};
 pub use fetch::{
     ContentKind, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
@@ -61,7 +62,7 @@ pub use fetch::{
 };
 pub use form::{FormBody, FormEnctype, FormMethod, FormSubmission, get_submission_url};
 pub use host::{DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, host_for};
-pub use visual::sanitize_snapshot;
+pub use visual::{find_in_layout, sanitize_snapshot};
 
 /// Native backend errors.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

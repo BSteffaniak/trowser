@@ -5,6 +5,7 @@
 //! Every page-controlled string is masked first, so nothing a page writes
 //! reaches the terminal raw.
 
+use bmux_html::FindMatch;
 use bmux_html::models::{IslandSource, LayoutSnapshot};
 use trowser_render::{mask_terminal_controls, sanitize_terminal_text};
 
@@ -18,6 +19,14 @@ fn strip(text: &mut String) {
     if text.chars().any(char::is_control) {
         *text = sanitize_terminal_text(text).replace(['\n', '\t'], " ");
     }
+}
+
+/// The matches of `query` (ASCII case-insensitive) in a visual layout, in
+/// document order, found by the engine's text search over the layout's
+/// runs (matches may span runs and wrapped lines of one block).
+#[must_use]
+pub fn find_in_layout(snapshot: &LayoutSnapshot, query: &str) -> Vec<FindMatch> {
+    bmux_html::snapshot::find(snapshot, query)
 }
 
 /// Remove terminal control characters from every page-controlled string in

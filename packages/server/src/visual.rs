@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use trowser_browser_native::{FormSubmission, HistoryMode};
+use trowser_browser_native::{FormSubmission, HistoryMode, find_in_layout};
 use trowser_ipc::layout::{Activation, CellRect, InputEvent, LayoutSnapshot, NodeId};
-use trowser_ipc::{Response, ViewportHint, VisualFrame, VisualUpdate};
+use trowser_ipc::{Response, ViewportHint, VisualFrame, VisualMatch, VisualUpdate};
 use trowser_session_models::TabId;
 
 use crate::{TabEngine, TabError, TabResult, TrowserServer, run_blocking};
@@ -26,6 +26,8 @@ pub struct VisualBase {
 /// What visual input led to, besides a new layout.
 #[derive(Debug, Default)]
 struct InputResult {
+    /// The find query whose matches the frame carries.
+    find: Option<String>,
     navigated: bool,
     notice: Option<String>,
     reveal: Option<CellRect>,
@@ -68,11 +70,15 @@ impl TrowserServer {
         &self,
         viewport: ViewportHint,
         base: Option<u64>,
+        find: Option<String>,
     ) -> Response {
         let result = async {
             let tab_id = self.active_native_tab().await?;
-            self.visual_update(&tab_id, viewport, base, InputResult::default())
-                .await
+            let result = InputResult {
+                find,
+                ..InputResult::default()
+            };
+            self.visual_update(&tab_id, viewport, base, result).await
         }
         .await;
         visual_response(result)
@@ -83,11 +89,15 @@ impl TrowserServer {
         events: Vec<InputEvent>,
         viewport: ViewportHint,
         base: Option<u64>,
+        find: Option<String>,
     ) -> Response {
         let result = async {
             let tab_id = self.active_native_tab().await?;
             let native = self.native_awake(&tab_id, None).await?;
-            let mut result = InputResult::default();
+            let mut result = InputResult {
+                find,
+                ..InputResult::default()
+            };
             let current = native.current_url(&tab_id).unwrap_or_default();
             let mut target = None;
             let mut changed = false;
@@ -239,6 +249,20 @@ impl TrowserServer {
             let (cols, rows) = (viewport.width_cells, viewport.height_cells);
             Arc::new(run_blocking(move || native.visual_layout(&tab, cols, rows)).await?)
         };
+        let matches = result
+            .find
+            .as_deref()
+            .filter(|query| !query.is_empty())
+            .map_or_else(Vec::new, |query| {
+                find_in_layout(&snapshot, query)
+                    .into_iter()
+                    .map(|found| VisualMatch {
+                        context: found.context,
+                        source: found.source,
+                        rects: found.rects,
+                    })
+                    .collect()
+            });
         let mut state = self.state.lock().await;
         state.next_visual_generation = state.next_visual_generation.saturating_add(1);
         let generation = state.next_visual_generation;
@@ -279,6 +303,7 @@ impl TrowserServer {
             navigated: result.navigated,
             notice: result.notice,
             reveal: result.reveal,
+            matches,
         })
     }
 
@@ -357,40 +382,22 @@ mod native_tests {
 
     #[tokio::test]
     async fn visual_frames_follow_input_on_a_native_tab() {
-        let dir = std::env::temp_dir().join(format!("trowser-visual-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
         let filler = "<p>Filler paragraph.</p>".repeat(80);
-        std::fs::write(
-            dir.join("index.html"),
-            format!(
+        let (server, dir) = native_server(
+            "visual",
+            &format!(
                 "<title>Index</title><h1>Home</h1><p><a href=\"next.html\">Next</a></p>\
                  <form><input name=\"q\"></form>{filler}"
             ),
         )
-        .unwrap();
-        std::fs::write(dir.join("next.html"), "<title>Next</title><h1>Second</h1>").unwrap();
-        let mut config = TrowserConfig::default();
-        config.browser.backend = BackendSelection::Cdp;
-        config.browser.native_scripts = false;
-        // Open through the internals: the request handlers persist the
-        // session in the user's state directory.
-        let server = TrowserServer::new(ConfigPaths::resolve(), config);
-        let tab = TabId::new("tab-0");
-        let url = path_to_file_url(&dir.join("index.html"));
-        let page = server
-            .open_engine_tab(TabEngine::Native, tab.clone(), &url, None)
-            .await
-            .expect("open");
-        server
-            .store_page_state_with(tab, page, Some(TabEngine::Native))
-            .await;
-
+        .await;
         let viewport = ViewportHint::from_terminal_cells(60, 20);
         let first = visual(
             &server,
             Request::VisualSnapshot {
                 viewport,
                 base: None,
+                find: None,
             },
         )
         .await;
@@ -410,6 +417,7 @@ mod native_tests {
                 events: vec![InputEvent::Focus { node: Some(input) }],
                 viewport,
                 base: Some(first.frame.generation),
+                find: None,
             },
         )
         .await;
@@ -427,6 +435,7 @@ mod native_tests {
                 }],
                 viewport,
                 base: Some(base.0),
+                find: None,
             },
         )
         .await;
@@ -453,6 +462,7 @@ mod native_tests {
                 }],
                 viewport,
                 base: Some(base.0),
+                find: None,
             },
         )
         .await;
@@ -464,7 +474,8 @@ mod native_tests {
     }
 
     /// Open `index` (with `next.html` beside it) in a native tab through the
-    /// daemon internals.
+    /// daemon internals: the request handlers persist the session in the
+    /// user's state directory.
     async fn native_server(name: &str, index: &str) -> (TrowserServer, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("trowser-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -500,6 +511,7 @@ mod native_tests {
             Request::VisualSnapshot {
                 viewport,
                 base: None,
+                find: None,
             },
         )
         .await;
@@ -516,12 +528,62 @@ mod native_tests {
                 events: vec![InputEvent::Activate { node: button }],
                 viewport,
                 base: Some(first.frame.generation),
+                find: None,
             },
         )
         .await;
         assert_eq!(submitted.notice, None);
         assert!(submitted.navigated);
         assert_eq!(submitted.title, "Next");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn frames_carry_the_engines_find_matches() {
+        let (server, dir) = native_server(
+            "visual-find",
+            "<title>Find</title><h1>Searching</h1><p>One needle here.</p>\
+             <p>Two NEEDLE words: needle.</p>",
+        )
+        .await;
+        let viewport = ViewportHint::from_terminal_cells(60, 20);
+        let found = visual(
+            &server,
+            Request::VisualSnapshot {
+                viewport,
+                base: None,
+                find: Some("needle".to_string()),
+            },
+        )
+        .await;
+        let snapshot = found.frame.apply(None).expect("whole frame");
+        assert_eq!(found.matches.len(), 3, "{:?}", found.matches);
+        for found in &found.matches {
+            let rect = found.rects[0];
+            let run = snapshot
+                .runs
+                .iter()
+                .find(|run| {
+                    run.origin.row == rect.row && run.text.to_lowercase().contains("needle")
+                })
+                .expect("a run on the match's row");
+            let start = usize::try_from(rect.col - run.origin.col).unwrap();
+            assert!(
+                run.text[start..].to_lowercase().starts_with("needle"),
+                "{:?} at {rect:?}",
+                run.text
+            );
+        }
+        let without = visual(
+            &server,
+            Request::VisualSnapshot {
+                viewport,
+                base: Some(found.frame.generation),
+                find: None,
+            },
+        )
+        .await;
+        assert_eq!(without.matches, Vec::new());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -73,12 +73,11 @@ impl TabEngine {
         native_available: bool,
     ) -> Option<(Self, bool)> {
         match tab.backend? {
-            TabBackend::Cdp => Some((Self::Cdp, false)),
             TabBackend::Native if native_available || !tab.backend_fallback => Some((
                 Self::Native,
                 tab.backend_fallback && browser.native_fallback,
             )),
-            TabBackend::Native => Some((Self::Cdp, false)),
+            TabBackend::Cdp | TabBackend::Native => Some((Self::Cdp, false)),
         }
     }
 
@@ -466,14 +465,17 @@ impl TrowserServer {
                 self.shutdown.notify_waiters();
                 Response::Ok
             }
-            Request::VisualSnapshot { viewport, base } => {
-                self.handle_visual_snapshot(viewport, base).await
-            }
+            Request::VisualSnapshot {
+                viewport,
+                base,
+                find,
+            } => self.handle_visual_snapshot(viewport, base, find).await,
             Request::VisualInput {
                 events,
                 viewport,
                 base,
-            } => self.handle_visual_input(events, viewport, base).await,
+                find,
+            } => self.handle_visual_input(events, viewport, base, find).await,
         }
     }
 

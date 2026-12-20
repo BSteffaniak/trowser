@@ -40,7 +40,9 @@ use crate::items::{DocumentSource, Focus, ItemContext};
 use crate::keymap::{KeyAction, Keymap};
 use crate::layout::BrowserLayout;
 use crate::theme::DocumentTheme;
-use crate::visual::{VisualBase, VisualLoaded, VisualPage, VisualRequest, VisualSync, dom_key};
+use crate::visual::{
+    VisualBase, VisualLoaded, VisualPage, VisualRequest, VisualSync, content_area, dom_key,
+};
 
 /// Hit-id prefix of the close-all confirmation dialog's buttons.
 pub const CONFIRM_DIALOG_ID: &str = "chrome.confirm";
@@ -204,6 +206,8 @@ pub enum BrowserAction {
         rows: u16,
         /// The frame the client holds.
         base: Option<VisualBase>,
+        /// The search query whose matches the frame should carry.
+        find: Option<String>,
     },
 }
 
@@ -483,7 +487,7 @@ impl BrowserProgram {
         if self.render_mode == RenderMode::Visual
             && let Some(visual) = &self.visual
         {
-            visual.paint(cx, body);
+            visual.paint(cx, body, &self.theme);
             return;
         }
         let source = self.source();
@@ -759,6 +763,9 @@ impl BrowserProgram {
             }
             if self.focus.take().is_some() || !self.search_query.is_empty() {
                 self.search_query.clear();
+                if let Some(visual) = self.visual.as_mut() {
+                    visual.clear_matches();
+                }
                 self.refresh_search_marks();
                 return Update::redraw();
             }
@@ -1196,9 +1203,13 @@ impl BrowserProgram {
                     return Update::redraw();
                 }
                 if self.visual_active() {
-                    return self
-                        .visual_key_action(KeyAction::SearchNext)
-                        .unwrap_or_else(Update::redraw);
+                    // The next frame carries the engine's matches; jump to the
+                    // first one below the view when it arrives.
+                    if let Some(visual) = self.visual.as_mut() {
+                        visual.clear_matches();
+                    }
+                    self.sync.find_jump = Some(self.search_query.clone());
+                    return self.visual_request(VisualRequest::Snapshot);
                 }
                 self.search(false, true)
             }
@@ -1293,12 +1304,15 @@ impl BrowserProgram {
             }
             return Update::redraw();
         }
-        let body = self.layout().body;
+        let content = content_area(self.layout().body);
+        let find = (!self.search_query.is_empty()).then(|| self.search_query.clone());
+        self.sync.in_flight_find.clone_from(&find);
         let action = BrowserAction::Visual {
             request,
-            cols: body.width.max(1),
-            rows: body.height.max(1),
+            cols: content.width.max(1),
+            rows: content.height.max(1),
             base: self.visual.as_ref().map(|visual| visual.base.clone()),
+            find,
         };
         self.pending_action = Some(action.clone());
         let Some(effect) = self.effect.clone() else {
@@ -1321,6 +1335,12 @@ impl BrowserProgram {
             .visual
             .get_or_insert_with(|| VisualPage::new(loaded.base.clone()));
         visual.update(&loaded, rows);
+        let find = self.sync.in_flight_find.take();
+        if find.is_some() && self.sync.find_jump == find {
+            self.sync.find_jump = None;
+            let found = visual.select_match(rows, false, true);
+            self.status = match_status(found, visual.matches.len(), &self.search_query);
+        }
         if !loaded.tabs.is_empty() {
             self.set_tabs(loaded.tabs);
         }
@@ -1476,12 +1496,10 @@ impl BrowserProgram {
             KeyAction::SearchNext | KeyAction::SearchPrevious => {
                 if self.search_query.is_empty() {
                     self.status = "no search query".to_string();
-                } else if !visual.find(
-                    &self.search_query,
-                    rows,
-                    action == KeyAction::SearchPrevious,
-                ) {
-                    self.status = format!("not found: {}", self.search_query);
+                } else {
+                    let found =
+                        visual.select_match(rows, action == KeyAction::SearchPrevious, false);
+                    self.status = match_status(found, visual.matches.len(), &self.search_query);
                 }
                 Update::redraw()
             }
@@ -1568,6 +1586,14 @@ const fn scroll_rows(rows: i64) -> VirtualListAction<ItemKey> {
         rows,
         source: ScrollInputSource::Key,
     }
+}
+
+/// The status line after selecting search match `found` of `count`.
+fn match_status(found: Option<usize>, count: usize, query: &str) -> String {
+    found.map_or_else(
+        || format!("not found: {query}"),
+        |index| format!("match {} of {count}: {query}", index + 1),
+    )
 }
 
 /// `count` distinct hint labels, all the same length so none is a prefix
@@ -2038,6 +2064,15 @@ mod tests {
         snapshot: bmux_html_models::LayoutSnapshot,
         frame: u64,
     ) {
+        load_visual_with(program, snapshot, frame, Vec::new());
+    }
+
+    fn load_visual_with(
+        program: &mut BrowserProgram,
+        snapshot: bmux_html_models::LayoutSnapshot,
+        frame: u64,
+        matches: Vec<crate::visual::PageMatch>,
+    ) {
         let generation = program.sync.generation;
         program
             .update(RuntimeEvent::Message(BrowserMessage::VisualLoaded {
@@ -2052,6 +2087,7 @@ mod tests {
                     navigated: false,
                     notice: None,
                     reveal: None,
+                    matches,
                     tabs: Vec::new(),
                 }),
                 generation,
@@ -2132,5 +2168,74 @@ mod tests {
             .unwrap();
         assert_eq!(program.render_mode, crate::RenderMode::Reader);
         assert!(program.status.contains("native backend"));
+    }
+
+    #[test]
+    fn visual_search_uses_the_engines_matches() {
+        use bmux_html_models::CellRect;
+        use bmux_tui::style::Color;
+
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        load_visual(&mut program, visual_snapshot(40), 1);
+
+        key(&mut program, KeyCode::Char('/'));
+        for ch in "Row 1".chars() {
+            key(&mut program, KeyCode::Char(ch));
+        }
+        key(&mut program, KeyCode::Enter);
+        let find = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|action| match action {
+                BrowserAction::Visual { find, .. } => Some(find.clone()),
+                _ => None,
+            });
+        assert_eq!(find, Some(Some("row 1".to_string())));
+
+        // "visual row 1", "visual row 10", ... as the daemon finds them.
+        let matches = [1, 10, 11, 12]
+            .into_iter()
+            .map(|row| crate::visual::PageMatch {
+                rects: vec![CellRect::new(7, row, 5, 1)],
+            })
+            .collect();
+        load_visual_with(&mut program, visual_snapshot(40), 2, matches);
+        assert_eq!(program.status, "match 1 of 4: row 1");
+        let body = program.layout().body;
+        let buffer = paint(&mut program);
+        let bg = |buffer: &Buffer, x: u16, y: u16| {
+            buffer
+                .get(bmux_tui::geometry::Point::new(x, y))
+                .unwrap()
+                .style
+                .bg
+        };
+        assert_eq!(bg(&buffer, 7, body.y + 1), Some(Color::Yellow));
+        assert_eq!(bg(&buffer, 6, body.y + 1), None);
+
+        // n selects the next match and scrolls it into view; the scrollbar
+        // in the last column marks match rows.
+        key(&mut program, KeyCode::Char('n'));
+        assert_eq!(program.status, "match 2 of 4: row 1");
+        let buffer = paint(&mut program);
+        let top = program.visual.as_ref().unwrap().state.scroll_row;
+        assert!(top <= 10 && 10 < top + u32::from(body.height), "top {top}");
+        let row = body.y + u16::try_from(10 - top).unwrap();
+        assert_eq!(bg(&buffer, 7, row), Some(Color::Yellow));
+        let gutter = body.right() - 1;
+        assert!(
+            (body.y..body.bottom()).any(|y| bg(&buffer, gutter, y) == Some(Color::Magenta)),
+            "no scrollbar marks"
+        );
+        key(&mut program, KeyCode::Char('N'));
+        assert_eq!(program.status, "match 1 of 4: row 1");
+
+        // Escape clears the search.
+        key(&mut program, KeyCode::Escape);
+        assert_eq!(program.visual.as_ref().unwrap().matches, Vec::new());
     }
 }

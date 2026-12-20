@@ -20,7 +20,7 @@ use trowser_terminal::layout::document_width;
 use trowser_terminal::runtime::{
     BrowserAction, BrowserEffect, BrowserMessage, BrowserProgram, SCROLL_SYNC_DELAY,
 };
-use trowser_terminal::visual::{VisualBase, VisualLoaded, VisualRequest};
+use trowser_terminal::visual::{PageMatch, VisualBase, VisualLoaded, VisualRequest};
 
 use crate::{
     activate_or_click_control, activate_or_follow_link, navigation_and_snapshot, snapshot_tab,
@@ -149,9 +149,10 @@ fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> 
             cols,
             rows,
             base,
+            find,
         } = action
         {
-            return visual_command(client, request, (cols, rows), base, generation);
+            return visual_command(client, request, (cols, rows), base, find, generation);
         }
         bmux_tui_runtime::Command::replace(
             bmux_tui_runtime::CommandKey::new("browser.navigation"),
@@ -210,13 +211,14 @@ fn visual_command(
     request: VisualRequest,
     (cols, rows): (u16, u16),
     base: Option<VisualBase>,
+    find: Option<String>,
     generation: u64,
 ) -> bmux_tui_runtime::Command<BrowserMessage> {
     bmux_tui_runtime::Command::replace(
         bmux_tui_runtime::CommandKey::new("browser.visual"),
         async move {
             Some(
-                match visual_request(&client, request, (cols, rows), base).await {
+                match visual_request(&client, request, (cols, rows), base, find).await {
                     Ok(loaded) => BrowserMessage::VisualLoaded {
                         loaded: Box::new(loaded),
                         generation,
@@ -236,6 +238,7 @@ async fn visual_request(
     request: VisualRequest,
     (cols, rows): (u16, u16),
     base: Option<VisualBase>,
+    find: Option<String>,
 ) -> Result<VisualLoaded> {
     let viewport = ViewportHint::from_terminal_cells(cols, rows);
     let base_frame = base.as_ref().map(|base| base.frame);
@@ -243,11 +246,13 @@ async fn visual_request(
         VisualRequest::Snapshot => Request::VisualSnapshot {
             viewport,
             base: base_frame,
+            find,
         },
         VisualRequest::Input(events) => Request::VisualInput {
             events,
             viewport,
             base: base_frame,
+            find,
         },
     };
     let update = match client.send(&request).await? {
@@ -276,6 +281,11 @@ async fn visual_request(
         navigated: update.navigated,
         notice: update.notice,
         reveal: update.reveal,
+        matches: update
+            .matches
+            .into_iter()
+            .map(|found| PageMatch { rects: found.rects })
+            .collect(),
         tabs,
     })
 }

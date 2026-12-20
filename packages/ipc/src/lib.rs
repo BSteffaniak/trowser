@@ -12,7 +12,8 @@ use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, SessionSnapshot, TabId};
 
 pub use visual::{
-    BandContent, BandUpdate, VisualFrame, VisualFrameError, VisualHeader, VisualUpdate, layout,
+    BandContent, BandUpdate, VisualFrame, VisualFrameError, VisualHeader, VisualMatch,
+    VisualUpdate, layout,
 };
 
 /// Current trowser IPC protocol version.
@@ -197,19 +198,23 @@ pub enum Request {
     Shutdown,
     /// Lays the active (native) tab out on `viewport`'s cells and returns its
     /// visual frame, as a delta against frame `base` when the daemon still
-    /// has it.
+    /// has it. With `find`, the frame carries the query's matches in it
+    /// ([`VisualUpdate::matches`]).
     VisualSnapshot {
         viewport: ViewportHint,
         base: Option<u64>,
+        find: Option<String>,
     },
     /// Dispatches `events` in order (in document cells of the visual layout)
     /// to the active native tab's document, follows what they activate
-    /// (links, GET form submissions, script navigation; events after a
-    /// navigation are dropped) and returns the new frame.
+    /// (links, form submissions, script navigation; events after a
+    /// navigation are dropped) and returns the new frame, with `find`'s
+    /// matches as in [`Request::VisualSnapshot`].
     VisualInput {
         events: Vec<InputEvent>,
         viewport: ViewportHint,
         base: Option<u64>,
+        find: Option<String>,
     },
 }
 
@@ -344,10 +349,12 @@ mod tests {
             Request::VisualSnapshot {
                 viewport,
                 base: None,
+                find: None,
             },
             Request::VisualSnapshot {
                 viewport,
                 base: Some(7),
+                find: Some("lovelace".to_string()),
             },
             Request::VisualInput {
                 events: vec![InputEvent::Click {
@@ -355,6 +362,7 @@ mod tests {
                 }],
                 viewport,
                 base: Some(8),
+                find: None,
             },
             Request::VisualInput {
                 events: vec![InputEvent::Key {
@@ -363,6 +371,7 @@ mod tests {
                 }],
                 viewport,
                 base: None,
+                find: None,
             },
             Request::VisualInput {
                 events: vec![
@@ -375,6 +384,7 @@ mod tests {
                 ],
                 viewport,
                 base: None,
+                find: Some("typed".to_string()),
             },
         ] {
             let encoded = encode_request(&request).expect("encode request");
@@ -400,6 +410,11 @@ mod tests {
                 navigated: false,
                 notice: Some("form posts are not supported yet".to_string()),
                 reveal: None,
+                matches: vec![crate::VisualMatch {
+                    context: bmux_html_models::NodeId(3),
+                    source: 0..6,
+                    rects: vec![bmux_html_models::CellRect::new(0, 2, 6, 1)],
+                }],
             }));
             let encoded = encode_response(&response).expect("encode response");
             let decoded = decode_response(&encoded).expect("decode response");

@@ -275,6 +275,46 @@ pub struct VisualUpdate {
     pub notice: Option<String>,
     /// Cells to scroll into view (a same-document fragment link).
     pub reveal: Option<CellRect>,
+    /// Matches of the request's `find` query in this frame, in document
+    /// order (empty without a query).
+    pub matches: Vec<VisualMatch>,
+}
+
+/// One match of a find query in a frame, found by the engine in the laid
+/// out text (ASCII case-insensitive; matches may wrap across lines of one
+/// block).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualMatch {
+    /// The block whose text matched.
+    pub context: NodeId,
+    /// Byte range of the match in the block's text.
+    pub source: Range<u32>,
+    /// The cells the match covers, one rectangle per row, in document cells.
+    pub rects: Vec<CellRect>,
+}
+
+impl VisualMatch {
+    /// The first row the match covers.
+    #[must_use]
+    pub fn row(&self) -> u32 {
+        self.rects.iter().map(|rect| rect.row).min().unwrap_or(0)
+    }
+
+    /// The smallest rectangle covering the match.
+    #[must_use]
+    pub fn bounds(&self) -> CellRect {
+        self.rects
+            .iter()
+            .copied()
+            .reduce(|a, b| {
+                let col = a.col.min(b.col);
+                let row = a.row.min(b.row);
+                let right = (a.col + a.width).max(b.col + b.width);
+                let bottom = (a.row + a.height).max(b.row + b.height);
+                CellRect::new(col, row, right - col, bottom - row)
+            })
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

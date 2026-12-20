@@ -50,6 +50,8 @@ pub struct DocumentTheme {
     pub mark: Style,
     /// Search matches.
     pub search_match: Style,
+    /// The current search match.
+    pub search_current: Style,
     /// Hint labels shown in link-hint mode.
     pub hint_label: Style,
     /// Collapsed page-chrome summaries.
@@ -91,6 +93,10 @@ impl DocumentTheme {
             search_match: Style::new()
                 .fg(Color::Black)
                 .bg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+            search_current: Style::new()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
             hint_label: Style::new()
                 .fg(Color::Black)

@@ -13,6 +13,9 @@ use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_tui::component::{Component, Constraints, LayoutCx};
 use bmux_tui::geometry::{Point, Rect, Size};
 use bmux_tui::paint::{LocalRect, PaintCx};
+use bmux_tui_components::scrollbar::{Scrollbar, ScrollbarPolicy, ScrollbarState, ScrollbarStyles};
+
+use crate::theme::DocumentTheme;
 
 /// Hit-id and image-key prefix of the visual view.
 pub const VISUAL_VIEW_KEY: &str = "visual";
@@ -36,6 +39,21 @@ pub enum VisualRequest {
     Input(Vec<InputEvent>),
 }
 
+/// One match of the search query in the visual page, found by the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PageMatch {
+    /// The cells it covers, one rectangle per row, in document cells.
+    pub rects: Vec<CellRect>,
+}
+
+impl PageMatch {
+    /// The first row it covers.
+    #[must_use]
+    pub fn row(&self) -> u32 {
+        self.rects.iter().map(|rect| rect.row).min().unwrap_or(0)
+    }
+}
+
 /// A visual frame the daemon answered with, already applied to its base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualLoaded {
@@ -53,6 +71,8 @@ pub struct VisualLoaded {
     pub notice: Option<String>,
     /// Cells to scroll into view.
     pub reveal: Option<CellRect>,
+    /// Matches of the search query sent with the request.
+    pub matches: Vec<PageMatch>,
     /// Daemon tab summaries after the request.
     pub tabs: Vec<trowser_session_models::TabSummary>,
 }
@@ -72,6 +92,11 @@ pub struct VisualSync {
     /// Visual-mode input may have changed the document since the semantic
     /// page was extracted.
     pub semantic_stale: bool,
+    /// A query to jump to the first match of (below the view) once a frame
+    /// carrying its matches arrives.
+    pub find_jump: Option<String>,
+    /// The find query the in-flight request carries.
+    pub in_flight_find: Option<String>,
 }
 
 /// The client's visual page.
@@ -83,6 +108,10 @@ pub struct VisualPage {
     pub state: HtmlViewState,
     /// Whether keys go to the focused text control.
     pub typing: bool,
+    /// Matches of the search query, in document order.
+    pub matches: Vec<PageMatch>,
+    /// The current match.
+    pub current_match: Option<usize>,
     options: HtmlViewOptions,
 }
 
@@ -94,6 +123,8 @@ impl VisualPage {
             base,
             state: HtmlViewState::default(),
             typing: false,
+            matches: Vec::new(),
+            current_match: None,
             options: HtmlViewOptions::new(VISUAL_VIEW_KEY),
         }
     }
@@ -121,24 +152,102 @@ impl VisualPage {
                 self.typing = false;
             }
         }
+        if loaded.navigated {
+            self.current_match = None;
+        }
+        self.set_matches(loaded.matches.clone());
         if let Some(rect) = loaded.reveal {
             self.state.scroll_to(&self.base.snapshot, view_rows, rect);
         }
     }
 
-    /// Paint the page into `body`.
-    pub fn paint(&self, cx: &mut PaintCx<'_, '_>, body: Rect) {
+    /// Paint the page into `body`: the page in [`content_area`], and a
+    /// scrollbar with the search matches marked in the column right of it.
+    pub fn paint(&self, cx: &mut PaintCx<'_, '_>, body: Rect, theme: &DocumentTheme) {
+        let content = content_area(body);
         let view = HtmlView::new(&self.base.snapshot, &self.state, &self.options);
         let layout = view.layout(
-            Constraints::tight(Size::new(body.width, body.height)),
+            Constraints::tight(Size::new(content.width, content.height)),
             &mut LayoutCx::new(),
         );
         cx.with_child(
-            i32::from(body.x),
-            i64::from(body.y),
-            LocalRect::new(0, 0, body.width, body.height),
-            |cx| view.paint(&layout, cx),
+            i32::from(content.x),
+            i64::from(content.y),
+            LocalRect::new(0, 0, content.width, content.height),
+            |cx| {
+                view.paint(&layout, cx);
+                self.paint_matches(cx, content, theme);
+            },
         );
+        if content.width < body.width {
+            let gutter = Rect::new(content.right(), body.y, 1, body.height);
+            self.paint_scrollbar(cx, gutter, theme);
+        }
+    }
+
+    /// Restyle the visible match cells (view-local coordinates).
+    fn paint_matches(&self, cx: &mut PaintCx<'_, '_>, content: Rect, theme: &DocumentTheme) {
+        let top = self.state.scroll_row;
+        let bottom = top.saturating_add(u32::from(content.height));
+        for (index, found) in self.matches.iter().enumerate() {
+            let style = if Some(index) == self.current_match {
+                theme.search_current
+            } else {
+                theme.search_match
+            };
+            for rect in &found.rects {
+                if rect.row < top || rect.row >= bottom || rect.width == 0 {
+                    continue;
+                }
+                cx.restyle(
+                    LocalRect::new(
+                        i32::try_from(rect.col).unwrap_or(i32::MAX),
+                        i64::from(rect.row - top),
+                        u16::try_from(rect.width).unwrap_or(u16::MAX),
+                        1,
+                    ),
+                    style,
+                );
+            }
+        }
+    }
+
+    /// The scrollbar in `gutter` (terminal cells), with a mark per match row.
+    fn paint_scrollbar(&self, cx: &mut PaintCx<'_, '_>, gutter: Rect, theme: &DocumentTheme) {
+        let snapshot = &self.base.snapshot;
+        let view_rows = u32::from(gutter.height);
+        if snapshot.rows <= view_rows || gutter.height == 0 {
+            return;
+        }
+        // The scrollbar model counts in u16; scale tall documents down.
+        let scale = snapshot.rows.div_ceil(u32::from(u16::MAX)).max(1);
+        let cells = |rows: u32| u16::try_from(rows / scale).unwrap_or(u16::MAX);
+        let mut state = ScrollbarState::new(cells(snapshot.rows), cells(view_rows).max(1))
+            .offset(cells(self.state.scroll_row));
+        state.normalize();
+        Scrollbar::new()
+            .policy(ScrollbarPolicy::bare())
+            .styles(ScrollbarStyles::new())
+            .paint(gutter, &state, cx);
+        let track = u64::from(gutter.height);
+        let total = u64::from(snapshot.rows);
+        for (index, found) in self.matches.iter().enumerate() {
+            let cell = (u64::from(found.row()) * track / total).min(track - 1);
+            let style = if Some(index) == self.current_match {
+                theme.search_current
+            } else {
+                theme.search_match
+            };
+            cx.restyle(
+                LocalRect::new(
+                    i32::from(gutter.x),
+                    i64::from(gutter.y) + i64::try_from(cell).unwrap_or(0),
+                    1,
+                    1,
+                ),
+                style,
+            );
+        }
     }
 
     /// Scroll by `rows` (negative is up).
@@ -180,6 +289,7 @@ impl VisualPage {
     /// The document input for a click at terminal cell `at` inside `body`.
     #[must_use]
     pub fn click_at(&self, body: Rect, at: Point) -> Option<InputEvent> {
+        let body = content_area(body);
         if !body.contains(at) {
             return None;
         }
@@ -192,6 +302,7 @@ impl VisualPage {
     /// The href of the link under terminal cell `at`, if any.
     #[must_use]
     pub fn link_at(&self, body: Rect, at: Point) -> Option<&str> {
+        let body = content_area(body);
         if !body.contains(at) {
             return None;
         }
@@ -211,33 +322,76 @@ impl VisualPage {
             .map(|link| link.href.as_str())
     }
 
-    /// Scroll to the next (or previous) row after the view's top containing
-    /// `query` (lower-case), wrapping around. Returns whether it was found.
-    pub fn find(&mut self, query: &str, view_rows: u32, backwards: bool) -> bool {
-        let mut rows = self
-            .base
-            .snapshot
-            .runs
-            .iter()
-            .filter(|run| run.text.to_lowercase().contains(query))
-            .map(|run| run.origin.row)
-            .collect::<Vec<_>>();
-        rows.sort_unstable();
-        rows.dedup();
-        let top = self.state.scroll_row;
-        let target = if backwards {
-            rows.iter()
-                .rev()
-                .find(|&&row| row < top)
-                .or_else(|| rows.last())
-        } else {
-            rows.iter().find(|&&row| row > top).or_else(|| rows.first())
+    /// Take the matches of a new frame. The current match is kept when it
+    /// still exists.
+    pub fn set_matches(&mut self, matches: Vec<PageMatch>) {
+        if self
+            .current_match
+            .is_some_and(|index| index >= matches.len())
+        {
+            self.current_match = None;
+        }
+        self.matches = matches;
+    }
+
+    /// Forget the search.
+    pub fn clear_matches(&mut self) {
+        self.matches.clear();
+        self.current_match = None;
+    }
+
+    /// Select the next (or previous) match and scroll it into view, wrapping
+    /// around. Without a current match the search starts at the view's top
+    /// (`from_view`: a match on the top row counts). Returns the selected
+    /// match's index.
+    pub fn select_match(
+        &mut self,
+        view_rows: u32,
+        backwards: bool,
+        from_view: bool,
+    ) -> Option<usize> {
+        let count = self.matches.len();
+        if count == 0 {
+            self.current_match = None;
+            return None;
+        }
+        let index = match self.current_match {
+            Some(index) if backwards => (index + count - 1) % count,
+            Some(index) => (index + 1) % count,
+            None => {
+                let top = self.state.scroll_row;
+                if backwards {
+                    self.matches
+                        .iter()
+                        .rposition(|found| found.row() < top)
+                        .unwrap_or(count - 1)
+                } else {
+                    self.matches
+                        .iter()
+                        .position(|found| {
+                            let row = found.row();
+                            row > top || (from_view && row == top)
+                        })
+                        .unwrap_or(0)
+                }
+            }
         };
-        let Some(&row) = target else {
-            return false;
-        };
-        self.state.scroll_row = row.min(HtmlViewState::max_scroll(&self.base.snapshot, view_rows));
-        true
+        self.current_match = Some(index);
+        if let Some(rect) = self.matches[index].rects.first().copied() {
+            self.state.scroll_to(&self.base.snapshot, view_rows, rect);
+        }
+        Some(index)
+    }
+}
+
+/// The part of the visual body the page is painted in: all but the
+/// rightmost column, which holds the scrollbar.
+#[must_use]
+pub const fn content_area(body: Rect) -> Rect {
+    if body.width > 1 {
+        Rect::new(body.x, body.y, body.width - 1, body.height)
+    } else {
+        body
     }
 }
 
