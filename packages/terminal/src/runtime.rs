@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use bmux_html_models::InputEvent;
+use bmux_html_models::{InputEvent, NodeId};
 use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_text_edit::TextEditBuffer;
 use bmux_tui::component::{Component, Constraints, EventCx, LayoutCx, LayoutNode};
@@ -250,13 +250,22 @@ impl PromptState {
     }
 }
 
+/// What a link hint activates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintTarget {
+    /// A link or control of the reader or page view.
+    Page(Focus),
+    /// A link or focus target of the visual page (a document node).
+    Visual(NodeId),
+}
+
 /// One labelled target of link-hint mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hint {
     /// Keys that select the target.
     pub label: String,
     /// The target.
-    pub target: Focus,
+    pub target: HintTarget,
     /// Where its label is drawn, in terminal cells.
     pub at: Point,
 }
@@ -903,6 +912,9 @@ impl BrowserProgram {
     }
 
     fn start_hints(&mut self) -> Update<BrowserMessage> {
+        if self.visual_active() {
+            return self.start_visual_hints();
+        }
         if self.visible_targets.is_empty() {
             self.status = "no links or controls in view".to_string();
             return Update::redraw();
@@ -915,7 +927,7 @@ impl BrowserProgram {
                 .zip(labels)
                 .map(|((target, at), label)| Hint {
                     label,
-                    target: *target,
+                    target: HintTarget::Page(*target),
                     at: *at,
                 })
                 .collect(),
@@ -949,8 +961,13 @@ impl BrowserProgram {
             let target = hint.target;
             self.hints = None;
             self.status.clear();
-            self.focus = Some(target);
-            return self.activate(target);
+            return match target {
+                HintTarget::Page(target) => {
+                    self.focus = Some(target);
+                    self.activate(target)
+                }
+                HintTarget::Visual(node) => self.activate_visual_hint(node),
+            };
         }
         if !hints
             .hints
@@ -1409,6 +1426,55 @@ impl BrowserProgram {
         }
     }
 
+    /// Label the visual page's links and focus targets in view.
+    fn start_visual_hints(&mut self) -> Update<BrowserMessage> {
+        let body = self.layout().body;
+        let targets = self
+            .visual
+            .as_ref()
+            .map_or_else(Vec::new, |visual| visual.hint_targets(body));
+        if targets.is_empty() {
+            self.status = "no links or controls in view".to_string();
+            return Update::redraw();
+        }
+        let labels = hint_labels(targets.len());
+        self.hints = Some(HintState {
+            hints: targets
+                .into_iter()
+                .zip(labels)
+                .map(|((node, at), label)| Hint {
+                    label,
+                    target: HintTarget::Visual(node),
+                    at,
+                })
+                .collect(),
+            typed: String::new(),
+        });
+        self.status = "follow: type a hint, Esc to cancel".to_string();
+        Update::redraw()
+    }
+
+    /// Activate a visual hint: a text field takes focus and keys; anything
+    /// else is focused and activated in the document.
+    fn activate_visual_hint(&mut self, node: NodeId) -> Update<BrowserMessage> {
+        let Some(visual) = self.visual.as_mut() else {
+            return Update::none();
+        };
+        visual.state.focus = Some(node);
+        if visual.focused_role() == Some(bmux_html_models::FocusRole::Input) {
+            visual.typing = true;
+            self.status = "typing: Esc to stop, Tab for the next field".to_string();
+            return self.visual_input(InputEvent::Focus { node: Some(node) });
+        }
+        if let Some(href) = visual.link_href(node) {
+            self.status = href.to_string();
+        }
+        self.visual_request(VisualRequest::Input(vec![
+            InputEvent::Focus { node: Some(node) },
+            InputEvent::Activate { node },
+        ]))
+    }
+
     /// Keys while a text control has focus go to the document; Escape stops
     /// typing and Tab moves on.
     fn handle_visual_typing(&mut self, stroke: KeyStroke) -> Update<BrowserMessage> {
@@ -1487,11 +1553,6 @@ impl BrowserProgram {
                     return Some(Update::redraw());
                 }
                 self.visual_input(InputEvent::Activate { node: focus })
-            }
-            KeyAction::FollowHint => {
-                self.status =
-                    "link hints are reader and page mode only; use Tab or click".to_string();
-                Update::redraw()
             }
             KeyAction::SearchNext | KeyAction::SearchPrevious => {
                 if self.search_query.is_empty() {
@@ -2237,5 +2298,70 @@ mod tests {
         // Escape clears the search.
         key(&mut program, KeyCode::Escape);
         assert_eq!(program.visual.as_ref().unwrap().matches, Vec::new());
+    }
+
+    #[test]
+    fn visual_hints_label_links_and_focus_targets_in_view() {
+        use crate::visual::VisualRequest;
+        use bmux_html_models::{CellRect, InputEvent, LinkRegion, NodeId};
+
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        let mut snapshot = visual_snapshot(40);
+        snapshot.links = vec![
+            LinkRegion {
+                node: NodeId(50),
+                href: "https://example.com/next".to_string(),
+                rects: vec![CellRect::new(3, 4, 6, 1)],
+            },
+            // Below the view: no label.
+            LinkRegion {
+                node: NodeId(51),
+                href: "https://example.com/far".to_string(),
+                rects: vec![CellRect::new(0, 30, 6, 1)],
+            },
+        ];
+        load_visual(&mut program, snapshot, 1);
+        key(&mut program, KeyCode::Char('f'));
+        let hints = program.hints.clone().expect("hint mode");
+        let body = program.layout().body;
+        assert_eq!(
+            hints
+                .hints
+                .iter()
+                .map(|hint| (hint.label.as_str(), hint.target, hint.at))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "a",
+                    super::HintTarget::Visual(NodeId(99)),
+                    bmux_tui::geometry::Point::new(body.x, body.y + 2)
+                ),
+                (
+                    "s",
+                    super::HintTarget::Visual(NodeId(50)),
+                    bmux_tui::geometry::Point::new(body.x + 3, body.y + 4)
+                ),
+            ]
+        );
+        key(&mut program, KeyCode::Char('s'));
+        assert!(program.hints.is_none());
+        assert_eq!(program.status, "https://example.com/next");
+        assert_eq!(
+            last_visual(&recorded),
+            Some(VisualRequest::Input(vec![
+                InputEvent::Focus {
+                    node: Some(NodeId(50))
+                },
+                InputEvent::Activate { node: NodeId(50) },
+            ]))
+        );
+
+        // A text field takes keys after its hint.
+        load_visual(&mut program, visual_snapshot(40), 2);
+        key(&mut program, KeyCode::Char('f'));
+        key(&mut program, KeyCode::Char('a'));
+        assert!(program.visual.as_ref().unwrap().typing);
     }
 }

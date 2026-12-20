@@ -299,6 +299,60 @@ impl VisualPage {
         })
     }
 
+    /// The links and focus targets visible in `body`, each with the
+    /// terminal cell its hint label goes on (its first visible cell), top
+    /// to bottom. Links are taken from the snapshot's link regions as well,
+    /// for links that are not focus targets.
+    #[must_use]
+    pub fn hint_targets(&self, body: Rect) -> Vec<(NodeId, Point)> {
+        let content = content_area(body);
+        let snapshot = &self.base.snapshot;
+        let top = self.state.scroll_row;
+        let bottom = top.saturating_add(u32::from(content.height));
+        let visible = |rect: &CellRect| -> Option<Point> {
+            if rect.width == 0 || rect.bottom() <= top || rect.row >= bottom {
+                return None;
+            }
+            let col = u16::try_from(rect.col).ok()?;
+            if col >= content.width {
+                return None;
+            }
+            let row = u16::try_from(rect.row.max(top) - top).ok()?;
+            Some(Point::new(content.x + col, content.y + row))
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut targets = Vec::new();
+        for focusable in &snapshot.focusables {
+            if let Some(at) = visible(&focusable.rect)
+                && seen.insert(focusable.node)
+            {
+                targets.push((focusable.node, at));
+            }
+        }
+        for link in &snapshot.links {
+            if seen.contains(&link.node) {
+                continue;
+            }
+            if let Some(at) = link.rects.iter().find_map(&visible) {
+                seen.insert(link.node);
+                targets.push((link.node, at));
+            }
+        }
+        targets.sort_by_key(|(_, at)| (at.y, at.x));
+        targets
+    }
+
+    /// The href of the link element `node`, when it is one.
+    #[must_use]
+    pub fn link_href(&self, node: NodeId) -> Option<&str> {
+        self.base
+            .snapshot
+            .links
+            .iter()
+            .find(|link| link.node == node)
+            .map(|link| link.href.as_str())
+    }
+
     /// The href of the link under terminal cell `at`, if any.
     #[must_use]
     pub fn link_at(&self, body: Rect, at: Point) -> Option<&str> {
