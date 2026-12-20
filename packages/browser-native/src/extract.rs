@@ -371,8 +371,7 @@ impl Walker<'_> {
             .query_selector_all("title")
             .ok()
             .and_then(|titles| titles.first().copied())
-            .map(|title| collapse(&self.page.text_content(title)))
-            .unwrap_or_default()
+            .map_or_default(|title| collapse(&self.page.text_content(title)))
     }
 
     fn href(&self, value: &str) -> String {
@@ -704,8 +703,7 @@ impl Walker<'_> {
         }
         self.descendants(node, "svg[aria-label]")
             .first()
-            .map(|svg| collapse(&self.attr(*svg, "aria-label").unwrap_or_default()))
-            .unwrap_or_default()
+            .map_or_default(|svg| collapse(&self.attr(*svg, "aria-label").unwrap_or_default()))
     }
 
     // ---- regions -----------------------------------------------------------
@@ -1058,7 +1056,7 @@ impl Walker<'_> {
                 .filter(|&value| value > 0)
         };
         let (width, height) = (dimension("width"), dimension("height"));
-        let url = src.map(|src| self.href(&src)).unwrap_or_default();
+        let url = src.map_or_default(|src| self.href(&src));
         let layout = self.layout_of(img);
         Block {
             id: self.ids.block(img),
@@ -1149,8 +1147,7 @@ impl Walker<'_> {
         );
         let poster = if tag == "video" {
             self.attr(node, "poster")
-                .map(|poster| self.href(&collapse(&poster)))
-                .unwrap_or_default()
+                .map_or_default(|poster| self.href(&collapse(&poster)))
         } else {
             String::new()
         };
@@ -1161,10 +1158,7 @@ impl Walker<'_> {
                 action_id,
                 kind,
                 label,
-                source_url: sources
-                    .first()
-                    .map(|source| source.url.clone())
-                    .unwrap_or_default(),
+                source_url: sources.first().map_or_default(|source| source.url.clone()),
                 poster_url: poster,
                 sources,
                 width,
@@ -1377,9 +1371,7 @@ impl Walker<'_> {
                     .then(|| all.first().copied())
                     .flatten()
             });
-        let value = selected
-            .map(|option| self.option_text(option))
-            .unwrap_or_default();
+        let value = selected.map_or_default(|option| self.option_text(option));
         (options, value)
     }
 
@@ -1739,8 +1731,7 @@ impl Walker<'_> {
             .element_children(node)
             .into_iter()
             .find(|&child| self.tag(child) == "caption")
-            .map(|caption| self.inline_runs(caption, ctx, 0).0)
-            .unwrap_or_default();
+            .map_or_default(|caption| self.inline_runs(caption, ctx, 0).0);
         let id = self.ids.block(node);
         let layout = self.layout_of(node);
         self.emit(id, BlockKind::Table(Table { caption, rows }), ctx, layout);

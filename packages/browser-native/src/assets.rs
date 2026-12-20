@@ -58,8 +58,7 @@ impl NativeAssets {
         let path = url.split(['?', '#']).next().unwrap_or_default();
         let extension = path
             .rsplit_once('.')
-            .map(|(_, extension)| extension.to_ascii_lowercase())
-            .unwrap_or_default();
+            .map_or_default(|(_, extension)| extension.to_ascii_lowercase());
         (self.policy.block_images && IMAGE_EXTENSIONS.contains(&extension.as_str()))
             || (self.policy.block_fonts && FONT_EXTENSIONS.contains(&extension.as_str()))
     }

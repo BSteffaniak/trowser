@@ -370,8 +370,7 @@ fn read_local(path: &Path, max_bytes: u64) -> Result<FetchedDocument, NativeErro
     let bytes = read_bytes(&path, max_bytes)?;
     let extension = path
         .extension()
-        .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|extension| extension.to_string_lossy().to_ascii_lowercase());
     let kind = match extension.as_str() {
         "html" | "htm" | "xhtml" | "svg" => ContentKind::Html,
         _ if std::str::from_utf8(&bytes).is_ok() => ContentKind::Text,
@@ -412,20 +411,18 @@ pub fn read_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, NativeError> {
 
 /// A directory shown as a page of links to its entries.
 fn directory_listing(path: &Path) -> FetchedDocument {
-    let mut entries = std::fs::read_dir(path)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| {
-                    let mut name = entry.file_name().to_string_lossy().into_owned();
-                    if entry.path().is_dir() {
-                        name.push('/');
-                    }
-                    name
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let mut entries = std::fs::read_dir(path).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| {
+                let mut name = entry.file_name().to_string_lossy().into_owned();
+                if entry.path().is_dir() {
+                    name.push('/');
+                }
+                name
+            })
+            .collect::<Vec<_>>()
+    });
     entries.sort();
     let title = escape_html(&path.to_string_lossy());
     let mut html = format!(
