@@ -303,6 +303,18 @@ impl NativeBrowser {
         })
     }
 
+    /// Fetch and host `url` in `tab` from synchronous code, without
+    /// extracting it.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Fetcher::fetch_blocking`], or the engine cannot load the
+    ///   document.
+    pub fn load_blocking(&self, tab: &TabId, url: &str) -> Result<(), NativeError> {
+        let document = self.fetcher.fetch_blocking(url)?;
+        self.load(tab, &document, HistoryMode::Push)
+    }
+
     /// Fetch, commit and extract `url` in `tab` from synchronous code.
     ///
     /// # Errors

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flex layout</title>
+<style>
+  body { margin: 0; font: 16px/20px sans-serif; color: #222; }
+  header { display: flex; justify-content: space-between; align-items: center; height: 48px; padding: 0 16px; background: #1d3557; color: white; }
+  header nav { display: flex; gap: 12px; }
+  .row { display: flex; padding: 8px; }
+  .row > div { height: 40px; background: #a8dadc; margin: 4px; }
+  .grow-1 { flex-grow: 1; }
+  .grow-2 { flex-grow: 2; }
+  .fixed { flex: 0 0 120px; }
+  .column { display: flex; flex-direction: column; width: 200px; height: 200px; justify-content: space-around; background: #f1faee; }
+  .column > span { display: block; height: 24px; background: #e63946; }
+  .wrap { display: flex; flex-wrap: wrap; width: 320px; }
+  .wrap > div { flex: 0 0 100px; height: 30px; margin: 5px; background: #457b9d; }
+  .center { display: flex; align-items: center; justify-content: center; height: 100px; background: #eee; }
+  .center p { margin: 0; width: 150px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1 style="margin: 0; font-size: 20px;">Flex</h1>
+    <nav><a href="#a">Alpha</a><a href="#b">Beta</a><a href="#c">Gamma</a></nav>
+  </header>
+  <main id="content">
+    <div class="row">
+      <div class="grow-1">one</div>
+      <div class="grow-2">two</div>
+      <div class="fixed">fixed</div>
+    </div>
+    <div class="column">
+      <span>first</span>
+      <span>second</span>
+      <span>third</span>
+    </div>
+    <div class="wrap">
+      <div>1</div><div>2</div><div>3</div><div>4</div><div>5</div>
+    </div>
+    <div class="center"><p>Centered paragraph inside a flex container.</p></div>
+  </main>
+</body>
+</html>

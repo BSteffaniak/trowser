@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Script-built page</title>
+<style>
+  body { margin: 8px; font: 16px/20px sans-serif; }
+  .item { padding: 4px; border-bottom: 1px solid #ccc; }
+  .done { color: gray; text-decoration: line-through; }
+</style>
+</head>
+<body>
+  <h1 id="title">Loading</h1>
+  <ul id="list"></ul>
+  <p id="count"></p>
+  <script>
+    const items = ['Write the parser', 'Lay out boxes', 'Paint cells', 'Ship it'];
+    const list = document.getElementById('list');
+    items.forEach((text, index) => {
+      const li = document.createElement('li');
+      li.className = index % 2 ? 'item done' : 'item';
+      li.setAttribute('data-index', String(index));
+      li.textContent = text;
+      list.appendChild(li);
+    });
+    document.getElementById('title').textContent = 'Todo list';
+    document.getElementById('count').textContent = items.length + ' items';
+    const note = document.createElement('div');
+    note.id = 'note';
+    note.style.width = '240px';
+    note.style.padding = '6px';
+    note.style.backgroundColor = 'rgb(255, 240, 200)';
+    note.innerHTML = '<strong>Note:</strong> built by a script';
+    document.body.appendChild(note);
+  </script>
+</body>
+</html>

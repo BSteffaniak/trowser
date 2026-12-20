@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Floats</title>
+<style>
+  body { margin: 8px; font: 16px/20px serif; width: 600px; }
+  .left { float: left; width: 150px; height: 100px; margin: 0 12px 8px 0; background: #8ecae6; }
+  .right { float: right; width: 120px; height: 140px; margin: 0 0 8px 12px; background: #ffb703; }
+  .clear { clear: both; }
+  .clearfix::after { content: ""; display: block; clear: both; }
+  .box { border: 2px solid #023047; padding: 6px; margin-bottom: 10px; }
+  .thumb { float: left; width: 48px; height: 48px; margin-right: 8px; background: #219ebc; }
+</style>
+</head>
+<body>
+  <h1>Floats</h1>
+  <div class="left"></div>
+  <div class="right"></div>
+  <p>Text flows around a left float and a right float. The quick brown fox jumps over the lazy dog,
+  again and again, until the line boxes run past the bottom of both floats and return to the full
+  width of the containing block.</p>
+  <p>A second paragraph continues beside the taller right float.</p>
+  <div class="clear"></div>
+  <div class="box clearfix"><div class="thumb"></div><p style="margin: 0;">A media object: a floated
+  thumbnail with text beside it, inside a clearfix container.</p></div>
+  <div class="box"><span style="float: right;">right</span>Inline float inside a bordered box.</div>
+</body>
+</html>

@@ -7,6 +7,7 @@ members = [
     "packages/cli-schema",
     "packages/client",
     "packages/config",
+    "packages/differential",
     "packages/ipc",
     "packages/render",
     "packages/server",
@@ -59,6 +60,7 @@ trowser_cli            = { version = "0.0.1-alpha.0", default-features = false, 
 trowser_cli_schema     = { version = "0.0.1-alpha.0", default-features = false, path = "packages/cli-schema" }
 trowser_client         = { version = "0.0.1-alpha.0", default-features = false, path = "packages/client" }
 trowser_config         = { version = "0.0.1-alpha.0", default-features = false, path = "packages/config" }
+trowser_differential   = { version = "0.0.1-alpha.0", default-features = false, path = "packages/differential" }
 trowser_ipc            = { version = "0.0.1-alpha.0", default-features = false, path = "packages/ipc" }
 trowser_render         = { version = "0.0.1-alpha.0", default-features = false, path = "packages/render" }
 trowser_server         = { version = "0.0.1-alpha.0", default-features = false, path = "packages/server" }

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tables</title>
+<style>
+  body { margin: 8px; font: 14px/18px sans-serif; }
+  table { border-collapse: collapse; margin-bottom: 16px; }
+  td, th { border: 1px solid #555; padding: 4px 8px; }
+  .fixed { table-layout: fixed; width: 400px; }
+  .fixed col.narrow { width: 60px; }
+  caption { font-weight: bold; }
+</style>
+</head>
+<body>
+  <h1>Tables</h1>
+  <table>
+    <caption>Population</caption>
+    <thead><tr><th>City</th><th>Country</th><th>Population</th></tr></thead>
+    <tbody>
+      <tr><td>Lisbon</td><td>Portugal</td><td style="text-align: right;">545,000</td></tr>
+      <tr><td>Oslo</td><td>Norway</td><td style="text-align: right;">709,000</td></tr>
+      <tr><td colspan="2">Total</td><td style="text-align: right;">1,254,000</td></tr>
+    </tbody>
+  </table>
+  <table class="fixed">
+    <colgroup><col class="narrow"><col><col></colgroup>
+    <tr><th>#</th><th>Name</th><th>Notes</th></tr>
+    <tr><td>1</td><td rowspan="2">Spanning two rows</td><td>first</td></tr>
+    <tr><td>2</td><td>second, with enough text to wrap inside a fixed column</td></tr>
+  </table>
+  <table>
+    <tr><td><table><tr><td>nested</td><td>table</td></tr></table></td><td>outer</td></tr>
+  </table>
+</body>
+</html>

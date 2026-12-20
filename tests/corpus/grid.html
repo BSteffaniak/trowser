@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Grid layout</title>
+<style>
+  body { margin: 0; font: 16px/20px sans-serif; }
+  .page { display: grid; grid-template-columns: 200px 1fr 160px; grid-template-rows: 60px auto 40px; min-height: 400px; }
+  .page > header { grid-column: 1 / 4; background: #264653; color: white; }
+  .page > nav { grid-row: 2; background: #2a9d8f; }
+  .page > main { grid-row: 2; grid-column: 2; padding: 16px; }
+  .page > aside { grid-row: 2; grid-column: 3; background: #e9c46a; }
+  .page > footer { grid-column: 1 / -1; background: #e76f51; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .cards > div { height: 60px; background: #f4a261; }
+  .cards > .wide { grid-column: span 2; }
+  .areas { display: grid; grid-template-areas: "a b" "c c"; grid-template-columns: 100px 100px; grid-auto-rows: 50px; margin-top: 20px; }
+  .areas > div:nth-child(1) { grid-area: a; background: #ddd; }
+  .areas > div:nth-child(2) { grid-area: b; background: #bbb; }
+  .areas > div:nth-child(3) { grid-area: c; background: #999; }
+</style>
+</head>
+<body>
+  <div class="page">
+    <header><h1 style="margin: 0; font-size: 24px;">Grid</h1></header>
+    <nav><ul><li><a href="#one">One</a></li><li><a href="#two">Two</a></li></ul></nav>
+    <main id="content">
+      <h2 id="one">Cards</h2>
+      <div class="cards">
+        <div>A</div><div class="wide">B (wide)</div><div>C</div><div>D</div><div>E</div>
+      </div>
+      <h2 id="two">Areas</h2>
+      <div class="areas"><div>a</div><div>b</div><div>c</div></div>
+    </main>
+    <aside><p>Sidebar text.</p></aside>
+    <footer>Footer</footer>
+  </div>
+</body>
+</html>

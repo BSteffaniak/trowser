@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Positioned elements</title>
+<style>
+  body { margin: 0; font: 16px/20px sans-serif; }
+  .stage { position: relative; width: 500px; height: 300px; margin: 20px; background: #eee; }
+  .abs-tl { position: absolute; top: 10px; left: 10px; width: 80px; height: 40px; background: #06d6a0; }
+  .abs-br { position: absolute; right: 20px; bottom: 30px; width: 100px; height: 50px; background: #118ab2; }
+  .abs-stretch { position: absolute; top: 100px; left: 150px; right: 150px; height: 30px; background: #ef476f; }
+  .rel { position: relative; top: 15px; left: 25px; width: 120px; height: 30px; background: #ffd166; }
+  .fixed { position: fixed; top: 0; right: 0; width: 140px; height: 32px; background: #073b4c; color: white; }
+  .sticky { position: sticky; top: 0; height: 24px; background: #8338ec; color: white; }
+  .hidden { visibility: hidden; height: 20px; }
+  .none { display: none; }
+  .z { position: absolute; top: 200px; left: 200px; width: 60px; height: 60px; z-index: 2; background: rgba(0, 0, 0, 0.5); }
+</style>
+</head>
+<body>
+  <div class="fixed">Fixed corner</div>
+  <div class="sticky">Sticky bar</div>
+  <h1>Positioned</h1>
+  <div class="stage">
+    <div class="abs-tl">top-left</div>
+    <div class="abs-br">bottom-right</div>
+    <div class="abs-stretch">stretched</div>
+    <div class="rel">relative</div>
+    <div class="z">z</div>
+  </div>
+  <p class="hidden">Invisible but takes space.</p>
+  <p class="none">Not rendered at all.</p>
+  <p>Last paragraph.</p>
+</body>
+</html>

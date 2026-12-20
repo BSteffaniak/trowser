@@ -1,0 +1,130 @@
+{
+  "pages": {
+    "tests/corpus/box-model.html": {
+      "score": 0.7132,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.8529,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/corpus/flex.html": {
+      "score": 0.7378,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.9111,
+        "geometry": 0.04,
+        "semantic": 1.0
+      }
+    },
+    "tests/corpus/floats.html": {
+      "score": 0.7184,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.8738,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/corpus/grid.html": {
+      "score": 0.7258,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.9033,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/corpus/inline-text.html": {
+      "score": 0.7279,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.9118,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/corpus/positioned.html": {
+      "score": 0.7321,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.9284,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/corpus/script-dom.html": {
+      "score": 0.6957,
+      "categories": {
+        "dom": 0.9375,
+        "style": 0.8455,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/corpus/script-events.html": {
+      "score": 0.7154,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.8617,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/corpus/tables.html": {
+      "score": 0.71,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.8401,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/fixtures/pages/article.html": {
+      "score": 0.7273,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.9094,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/fixtures/pages/docs.html": {
+      "score": 0.7265,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.8895,
+        "geometry": 0.0164,
+        "semantic": 1.0
+      }
+    },
+    "tests/fixtures/pages/form.html": {
+      "score": 0.7085,
+      "categories": {
+        "dom": 0.9744,
+        "style": 0.8594,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    },
+    "tests/fixtures/pages/modern.html": {
+      "score": 0.7047,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.919,
+        "geometry": 0.0,
+        "semantic": 0.9
+      }
+    },
+    "tests/fixtures/pages/news.html": {
+      "score": 0.7264,
+      "categories": {
+        "dom": 1.0,
+        "style": 0.9057,
+        "geometry": 0.0,
+        "semantic": 1.0
+      }
+    }
+  }
+}
