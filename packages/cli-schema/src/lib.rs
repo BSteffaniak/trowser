@@ -89,6 +89,58 @@ pub enum Command {
     Paths,
     /// Print terminal capability information.
     Doctor,
+    /// Compare the native engine against Chromium on pages (DOM, computed
+    /// styles, box geometry, semantic blocks). A development tool, built
+    /// only with the CLI's `differential` feature.
+    #[cfg(feature = "diff")]
+    Diff(DiffArgs),
+}
+
+/// Arguments for `trowser diff`.
+#[cfg(feature = "diff")]
+#[derive(Debug, Clone, Args)]
+pub struct DiffArgs {
+    /// Pages to compare: URLs or local HTML files.
+    #[arg(required = true, num_args = 1..)]
+    pub targets: Vec<String>,
+    /// Layout viewport in CSS pixels, as `WIDTHxHEIGHT`.
+    #[arg(long, default_value = "1024x768", value_parser = parse_viewport)]
+    pub viewport: (u32, u32),
+    /// Largest geometry difference that still matches, in CSS pixels.
+    #[arg(long, default_value_t = 1.0)]
+    pub geometry_tolerance: f64,
+    /// Mismatches listed per category per page.
+    #[arg(long, default_value_t = 20)]
+    pub max_mismatches: usize,
+    /// How long timers may run after load before inspecting, in milliseconds.
+    #[arg(long, default_value_t = 100)]
+    pub settle_ms: u32,
+    /// Chromium binary (defaults to the config's `browser.binary`, then `PATH`).
+    #[arg(long)]
+    pub chromium: Option<PathBuf>,
+    /// Do not run page scripts on the native backend.
+    #[arg(long)]
+    pub no_native_scripts: bool,
+}
+
+/// Parse `WIDTHxHEIGHT`.
+///
+/// # Errors
+///
+/// * The value is not two positive integers separated by `x`.
+#[cfg(feature = "diff")]
+pub fn parse_viewport(value: &str) -> Result<(u32, u32), String> {
+    let (width, height) = value
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("expected WIDTHxHEIGHT, got {value:?}"))?;
+    let parse = |part: &str| {
+        part.trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or_else(|| format!("expected WIDTHxHEIGHT, got {value:?}"))
+    };
+    Ok((parse(width)?, parse(height)?))
 }
 
 /// Tabs commands.
@@ -220,6 +272,36 @@ mod tests {
         else {
             panic!("expected tabs close-all command");
         };
+    }
+
+    #[cfg(feature = "diff")]
+    #[test]
+    fn parses_diff_command() {
+        let cli = Cli::try_parse_from([
+            "trowser",
+            "diff",
+            "a.html",
+            "https://example.com/",
+            "--viewport",
+            "800x600",
+            "--json",
+        ])
+        .expect("parse command");
+        assert!(cli.json);
+        let Some(Command::Diff(args)) = cli.command else {
+            panic!("expected diff command");
+        };
+        assert_eq!(args.targets, ["a.html", "https://example.com/"]);
+        assert_eq!(args.viewport, (800, 600));
+        assert!((args.geometry_tolerance - 1.0).abs() < f64::EPSILON);
+        assert!(Cli::try_parse_from(["trowser", "diff"]).is_err());
+        assert!(Cli::try_parse_from(["trowser", "diff", "a.html", "--viewport", "0x5"]).is_err());
+    }
+
+    #[cfg(not(feature = "diff"))]
+    #[test]
+    fn diff_is_absent_by_default() {
+        assert!(Cli::try_parse_from(["trowser", "diff", "a.html"]).is_err());
     }
 
     #[test]

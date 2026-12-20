@@ -51,6 +51,7 @@ trowser_browser_cdp = { workspace = true }
 trowser_cli_schema = { workspace = true }
 trowser_client = { workspace = true }
 trowser_config = { workspace = true }
+trowser_differential = { workspace = true, optional = true }
 trowser_ipc = { workspace = true }
 trowser_render = { workspace = true }
 trowser_server = { workspace = true }
@@ -71,6 +72,7 @@ fail-on-warnings = [
     "trowser_cli_schema/fail-on-warnings",
     "trowser_client/fail-on-warnings",
     "trowser_config/fail-on-warnings",
+    "trowser_differential?/fail-on-warnings",
     "trowser_ipc/fail-on-warnings",
     "trowser_render/fail-on-warnings",
     "trowser_server/fail-on-warnings",
@@ -78,6 +80,9 @@ fail-on-warnings = [
     "trowser_terminal/fail-on-warnings",
 ]
 profile-trace = ["dep:tracing-subscriber"]
+# `trowser diff`: compare the native engine against Chromium (a development
+# tool; it starts a headless Chromium next to native documents).
+differential = ["dep:trowser_differential", "trowser_cli_schema/diff"]
 # Tabs on the native (bmux_html) backend (`--backend native`).
 native = ["trowser_server/native"]
 # Page scripts in native tabs.

@@ -104,6 +104,8 @@ pub async fn run() -> Result<u8> {
         }
         Command::Paths => Ok(run_paths(&paths, cli.json)),
         Command::Doctor => Ok(run_doctor(&config, cli.json)),
+        #[cfg(feature = "differential")]
+        Command::Diff(args) => run_diff(&config, &args, cli.json).await,
     }
 }
 
@@ -1077,6 +1079,45 @@ fn run_doctor(config: &TrowserConfig, json: bool) -> u8 {
         }
     }
     0
+}
+
+/// `trowser diff`: load pages through Chromium and the native backend and
+/// report how far the native engine is from Chromium. Exits 1 when a page
+/// could not be compared.
+#[cfg(feature = "differential")]
+async fn run_diff(
+    config: &TrowserConfig,
+    args: &trowser_cli_schema::DiffArgs,
+    json: bool,
+) -> Result<u8> {
+    use trowser_differential::{CompareOptions, RunConfig};
+
+    let request = trowser_differential::InspectRequest {
+        viewport_width_px: args.viewport.0,
+        viewport_height_px: args.viewport.1,
+        settle_ms: args.settle_ms,
+        ..trowser_differential::InspectRequest::default()
+    };
+    let run_config = RunConfig {
+        chromium: args
+            .chromium
+            .clone()
+            .or_else(|| config.browser.binary.clone()),
+        request,
+        options: CompareOptions {
+            geometry_tolerance_px: args.geometry_tolerance,
+            max_mismatches: args.max_mismatches,
+            ..CompareOptions::default()
+        },
+        native_scripts: !args.no_native_scripts,
+    };
+    let report = trowser_differential::run(&run_config, &args.targets).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.to_text());
+    }
+    Ok(u8::from(!report.failures.is_empty()))
 }
 
 #[cfg(test)]

@@ -22,3 +22,5 @@ clap = { workspace = true, features = [
 [features]
 default          = []
 fail-on-warnings = []
+# The `trowser diff` development subcommand.
+diff = []
