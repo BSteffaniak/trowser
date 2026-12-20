@@ -50,27 +50,77 @@ pub enum ConfigError {
 /// Result alias for config operations.
 pub type ConfigResult<T> = Result<T, ConfigError>;
 
+/// Which browser backend new tabs run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendSelection {
+    /// Chromium over the Chrome `DevTools` Protocol.
+    #[default]
+    #[serde(alias = "chromium-cdp", alias = "chromium_cdp")]
+    Cdp,
+    /// trowser's own engine (`bmux_html`) hosted in the daemon.
+    Native,
+    /// Native for `file://` URLs and local paths, CDP otherwise.
+    Auto,
+}
+
+impl BackendSelection {
+    /// The config and CLI spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cdp => "cdp",
+            Self::Native => "native",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+impl std::fmt::Display for BackendSelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How native-backend tabs are isolated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationConfig {
+    /// One document worker thread per tab inside the daemon.
+    #[default]
+    Thread,
+    /// A process per site (reserved; not implemented yet).
+    Process,
+}
+
 /// Browser backend configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserConfig {
-    /// Backend id. The MVP value is `chromium-cdp`.
-    pub backend: String,
+    /// Backend for new tabs: `cdp` (default), `native`, or `auto`
+    /// (native for local files). `chromium-cdp` is accepted for `cdp`.
+    pub backend: BackendSelection,
     /// Optional browser binary path.
     pub binary: Option<PathBuf>,
     /// Launch backend in headless mode when supported.
     pub headless: bool,
     /// Browser profile mode/name: `default`, `temporary`, `private`, or a custom persistent profile name.
     pub profile: String,
+    /// Isolation of native-backend tabs.
+    pub isolation: IsolationConfig,
+    /// Run page scripts in native-backend tabs (when built with scripts).
+    pub native_scripts: bool,
 }
 
 impl Default for BrowserConfig {
     fn default() -> Self {
         Self {
-            backend: "chromium-cdp".to_string(),
+            backend: BackendSelection::Cdp,
             binary: None,
             headless: true,
             profile: "default".to_string(),
+            isolation: IsolationConfig::Thread,
+            native_scripts: true,
         }
     }
 }
@@ -146,6 +196,35 @@ impl Default for ResourcePolicyConfig {
     }
 }
 
+/// Network limits for backends that fetch pages themselves (the native
+/// backend; Chromium applies its own).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    /// Redirects followed per navigation.
+    pub max_redirects: usize,
+    /// Seconds one navigation may take, redirects and body included.
+    pub timeout_secs: u64,
+    /// Seconds connecting (TCP and TLS) may take.
+    pub connect_timeout_secs: u64,
+    /// Largest response body accepted, in bytes.
+    pub max_response_bytes: u64,
+    /// `User-Agent` header; `None` sends trowser's own.
+    pub user_agent: Option<String>,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            max_redirects: 10,
+            timeout_secs: 30,
+            connect_timeout_secs: 10,
+            max_response_bytes: 16 * 1024 * 1024,
+            user_agent: None,
+        }
+    }
+}
+
 /// Top-level trowser config.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -156,6 +235,8 @@ pub struct TrowserConfig {
     pub render: RenderConfig,
     /// Resource policy configuration.
     pub resources: ResourcePolicyConfig,
+    /// Network limits for the native backend.
+    pub network: NetworkConfig,
     /// Interactive key binding overrides: action name to key strokes such as
     /// `"ctrl+r"` or `"shift+g"`. Listed actions replace their defaults; an
     /// empty list unbinds the action.
@@ -188,7 +269,57 @@ impl TrowserConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderConfig, ResourcePolicyConfig, TrowserConfig};
+    use super::{
+        BackendSelection, IsolationConfig, NetworkConfig, RenderConfig, ResourcePolicyConfig,
+        TrowserConfig,
+    };
+
+    #[test]
+    fn backend_defaults_to_cdp_and_accepts_every_selection() {
+        assert_eq!(
+            TrowserConfig::default().browser.backend,
+            BackendSelection::Cdp
+        );
+        for (text, expected) in [
+            ("cdp", BackendSelection::Cdp),
+            ("chromium-cdp", BackendSelection::Cdp),
+            ("native", BackendSelection::Native),
+            ("auto", BackendSelection::Auto),
+        ] {
+            let config =
+                toml::from_str::<TrowserConfig>(&format!("[browser]\nbackend = \"{text}\"\n"))
+                    .expect("config should parse");
+            assert_eq!(config.browser.backend, expected, "{text}");
+            assert!(
+                config.browser.headless,
+                "unset browser keys keep their defaults"
+            );
+        }
+        assert!(toml::from_str::<TrowserConfig>("[browser]\nbackend = \"gecko\"\n").is_err());
+    }
+
+    #[test]
+    fn native_isolation_and_network_limits_parse_with_defaults() {
+        let defaults = TrowserConfig::default();
+        assert_eq!(defaults.browser.isolation, IsolationConfig::Thread);
+        assert_eq!(defaults.network, NetworkConfig::default());
+        let config = toml::from_str::<TrowserConfig>(
+            "[browser]\nisolation = \"process\"\n[network]\nmax_redirects = 3\ntimeout_secs = 5\n",
+        )
+        .expect("config should parse");
+        assert_eq!(config.browser.isolation, IsolationConfig::Process);
+        assert_eq!(config.network.max_redirects, 3);
+        assert_eq!(config.network.timeout_secs, 5);
+        assert_eq!(
+            config.network.max_response_bytes,
+            NetworkConfig::default().max_response_bytes
+        );
+        let round_trip = toml::to_string(&config).expect("serialize config");
+        assert_eq!(
+            toml::from_str::<TrowserConfig>(&round_trip).unwrap(),
+            config
+        );
+    }
 
     #[test]
     fn resource_policy_defaults_to_unlimited_logical_tabs() {

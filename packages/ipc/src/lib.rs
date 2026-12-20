@@ -9,7 +9,10 @@ use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, SessionSnapshot, TabId};
 
 /// Current trowser IPC protocol version.
-pub const PROTOCOL_VERSION: u16 = 4;
+///
+/// Version 5 added [`BackendPreference`] to `Open` and `Navigate` and the
+/// `native_backend` capability.
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +86,20 @@ pub struct ProtocolCapabilities {
     pub media_elements: bool,
     /// Server can attach captured PNG previews to image/media blocks.
     pub image_previews: bool,
+    /// Server can host tabs on the native (`bmux_html`) backend.
+    pub native_backend: bool,
+}
+
+/// Which browser backend a new tab should run on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BackendPreference {
+    /// Chromium over CDP.
+    #[default]
+    Cdp,
+    /// The native (`bmux_html`) backend.
+    Native,
+    /// Native for `file://` URLs and local paths, CDP otherwise.
+    Auto,
 }
 
 /// Client request sent to the daemon.
@@ -92,16 +109,19 @@ pub enum Request {
     Hello(ClientHello),
     /// Returns daemon status.
     Status,
-    /// Opens a new tab to a URL.
+    /// Opens a new tab to a URL, on `backend` (`None`: the daemon's
+    /// configured default).
     Open {
         url: String,
         viewport: Option<ViewportHint>,
+        backend: Option<BackendPreference>,
     },
     /// Opens a new tab to a URL with a cancellable request id.
     Navigate {
         request_id: String,
         url: String,
         viewport: Option<ViewportHint>,
+        backend: Option<BackendPreference>,
     },
     /// Cancels or marks stale a cancellable request.
     Cancel { request_id: String },
@@ -232,8 +252,8 @@ pub fn decode_response(bytes: &[u8]) -> Result<Response, bmux_codec::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ClientHello, Request, Response, ServerStatus, decode_request, decode_response,
-        encode_request, encode_response,
+        BackendPreference, ClientHello, ProtocolCapabilities, Request, Response, ServerHello,
+        ServerStatus, decode_request, decode_response, encode_request, encode_response,
     };
 
     #[test]
@@ -243,6 +263,28 @@ mod tests {
             Request::ScrollTo {
                 y_px: 720,
                 viewport: Some(super::ViewportHint::from_terminal_cells(100, 40)),
+            },
+            Request::Open {
+                url: "file:///tmp/page.html".to_string(),
+                viewport: None,
+                backend: Some(BackendPreference::Native),
+            },
+            Request::Open {
+                url: "https://example.com/".to_string(),
+                viewport: Some(super::ViewportHint::from_terminal_cells(80, 24)),
+                backend: None,
+            },
+            Request::Navigate {
+                request_id: "r-1".to_string(),
+                url: "https://example.com/".to_string(),
+                viewport: None,
+                backend: Some(BackendPreference::Auto),
+            },
+            Request::Navigate {
+                request_id: "r-2".to_string(),
+                url: "https://example.com/".to_string(),
+                viewport: None,
+                backend: Some(BackendPreference::Cdp),
             },
         ] {
             let encoded = encode_request(&request).expect("encode request");
@@ -260,5 +302,22 @@ mod tests {
         let encoded = encode_response(&response).expect("encode response");
         let decoded = decode_response(&encoded).expect("decode response");
         assert_eq!(decoded, response);
+    }
+
+    #[test]
+    fn hello_with_native_capability_round_trips() {
+        let response = Response::Hello(ServerHello {
+            protocol_version: super::PROTOCOL_VERSION,
+            capabilities: ProtocolCapabilities {
+                semantic_snapshots: true,
+                native_backend: true,
+                ..ProtocolCapabilities::default()
+            },
+        });
+        let encoded = encode_response(&response).expect("encode response");
+        assert_eq!(
+            decode_response(&encoded).expect("decode response"),
+            response
+        );
     }
 }

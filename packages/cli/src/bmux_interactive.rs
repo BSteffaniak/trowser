@@ -13,7 +13,7 @@ use bmux_tui_runtime::{
 };
 use trowser_client::TrowserClient;
 use trowser_config::TrowserConfig;
-use trowser_ipc::{Request, Response, ViewportHint};
+use trowser_ipc::{BackendPreference, Request, Response, ViewportHint};
 use trowser_terminal::application::BrowserApplicationRenderer;
 use trowser_terminal::keymap::Keymap;
 use trowser_terminal::layout::document_width;
@@ -30,6 +30,7 @@ pub async fn run(
     config: &TrowserConfig,
     initial_page: trowser_render::SemanticPage,
     initial_url: Option<String>,
+    backend: Option<BackendPreference>,
 ) -> Result<u8> {
     let size = terminal_size()?;
     if size.width < 2 || size.height < 2 {
@@ -43,7 +44,7 @@ pub async fn run(
     let keymap = Keymap::with_overrides(&config.keys)?;
     let mut program = BrowserProgram::new(initial_page, size);
     program.set_keymap(keymap);
-    program.set_effect(effect_factory(client.clone()));
+    program.set_effect(effect_factory(client.clone(), backend));
     let startup =
         Some(initial_url.map_or(BrowserAction::LoadActiveSnapshot, BrowserAction::OpenUrl));
 
@@ -136,7 +137,7 @@ fn show_cursor() -> std::io::Result<()> {
     out.flush()
 }
 
-fn effect_factory(client: TrowserClient) -> BrowserEffect {
+fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> BrowserEffect {
     Arc::new(move |action, generation, size| {
         let client = client.clone();
         if let BrowserAction::ScrollTo(y_px) = action {
@@ -145,7 +146,7 @@ fn effect_factory(client: TrowserClient) -> BrowserEffect {
         bmux_tui_runtime::Command::replace(
             bmux_tui_runtime::CommandKey::new("browser.navigation"),
             async move {
-                let result = execute_action(&client, action, size).await;
+                let result = execute_action(&client, action, size, backend).await;
                 Some(match result {
                     Ok(page) => {
                         let tabs = list_tabs(&client).await.unwrap_or_default();
@@ -203,12 +204,19 @@ async fn execute_action(
     client: &TrowserClient,
     action: BrowserAction,
     size: bmux_tui::geometry::Size,
+    backend: Option<BackendPreference>,
 ) -> Result<trowser_render::SemanticPage> {
     let viewport = Some(viewport_for(size));
     match action {
         BrowserAction::LoadActiveSnapshot => active_snapshot_for(client, viewport).await,
         BrowserAction::OpenUrl(url) => {
-            let response = client.send(&Request::Open { url, viewport }).await?;
+            let response = client
+                .send(&Request::Open {
+                    url,
+                    viewport,
+                    backend,
+                })
+                .await?;
             let Response::Opened { tab_id } = response else {
                 anyhow::bail!("unexpected open response: {response:?}");
             };

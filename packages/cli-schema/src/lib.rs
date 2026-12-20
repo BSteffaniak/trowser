@@ -21,6 +21,11 @@ pub struct Cli {
     /// Output machine-readable JSON when supported.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Browser backend for tabs this command opens: `cdp`, `native`, or
+    /// `auto` (native for local files). Defaults to the config's
+    /// `browser.backend`.
+    #[arg(long, global = true, value_enum)]
+    pub backend: Option<BackendArg>,
     /// Command to run. With no command, trowser opens interactive terminal browser mode.
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -144,16 +149,39 @@ pub enum ServerCommand {
 
 /// Browser backend selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum BrowserBackendArg {
+pub enum BackendArg {
     /// Chromium via Chrome `DevTools` Protocol.
-    ChromiumCdp,
+    #[value(alias = "chromium-cdp")]
+    Cdp,
+    /// trowser's own engine (`bmux_html`) in the daemon.
+    Native,
+    /// Native for `file://` URLs and local paths, CDP otherwise.
+    Auto,
 }
 
 #[cfg(test)]
 mod tests {
     use clap::Parser;
 
-    use super::{Cli, Command, TabsCommand};
+    use super::{BackendArg, Cli, Command, TabsCommand};
+
+    #[test]
+    fn parses_backend_flag_anywhere() {
+        let cli = Cli::try_parse_from(["trowser", "--backend", "native", "open", "x.html"])
+            .expect("parse command");
+        assert_eq!(cli.backend, Some(BackendArg::Native));
+        let cli = Cli::try_parse_from(["trowser", "open", "x.html", "--backend", "auto"])
+            .expect("parse command");
+        assert_eq!(cli.backend, Some(BackendArg::Auto));
+        let cli = Cli::try_parse_from(["trowser", "--backend", "chromium-cdp", "status"])
+            .expect("parse command");
+        assert_eq!(cli.backend, Some(BackendArg::Cdp));
+        assert!(Cli::try_parse_from(["trowser", "--backend", "gecko", "status"]).is_err());
+        assert_eq!(
+            Cli::try_parse_from(["trowser", "status"]).unwrap().backend,
+            None
+        );
+    }
 
     #[test]
     fn parses_tabs_list_command() {

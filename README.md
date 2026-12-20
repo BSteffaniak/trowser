@@ -40,6 +40,32 @@ cargo run -p trowser_cli -- open --non-interactive https://example.com
 cargo run -p trowser_cli -- --json open --non-interactive ./page.html
 ```
 
+### Native backend
+
+Besides Chromium, tabs can run on trowser's own engine (`bmux_html`, see
+[`docs/engine-plan.md`](docs/engine-plan.md)), hosted in the daemon without a
+browser process. It is behind the `native` feature (`native-scripts` adds page
+scripts, `native-images` images and inline SVG) and selected per command with
+`--backend native|cdp|auto` or in the config file (`auto` uses it for local
+files; the default stays `cdp`):
+
+```bash
+cargo run -p trowser_cli --features native -- --backend native open --non-interactive ./page.html
+```
+
+```toml
+[browser]
+backend = "auto"       # cdp (default), native, or auto
+isolation = "thread"   # native tabs: one document worker thread per tab
+native_scripts = true
+
+[network]              # limits for native-backend fetches
+max_redirects = 10
+timeout_secs = 30
+connect_timeout_secs = 10
+max_response_bytes = 16777216
+```
+
 The interactive client uses `bmux_tui_runtime` for input, command scheduling, redraw, resize, and shutdown. Pages are extracted as keyed blocks (headings, paragraphs with inline links, lists, quotes, code, tables, images, media, form controls, disclosures) and shown in a BMUX `VirtualListComponent`: text wraps in BMUX `TextBlock`s, headings pin as sticky section headers, and the view keeps its place across resizes and background re-extraction. BMUX owns terminal capability detection, Kitty/Sixel/iTerm2 encoding, image reconciliation, cleanup, and the terminal lifecycle. Hosts without graphics get a one-line image label instead.
 
 Two render modes, cycled with `m`:
@@ -77,6 +103,7 @@ cargo test
 Rendering is checked two ways:
 
 - `packages/terminal/tests/fixtures.rs` renders the page models in `tests/fixtures/pages/*.json` (captured from the HTML fixtures beside them) and compares them with the `*.reader.txt`/`*.page.txt` snapshots. `TROWSER_UPDATE_SNAPSHOTS=1 cargo test -p trowser_terminal --test fixtures` accepts new output.
+- `packages/cli/tests/native_fixtures.rs` loads the HTML fixtures into the native backend and checks the same snapshots; where the engines legitimately differ (cell-rounded spacing, no shadow DOM) it checks `*.native.reader.txt`/`*.native.page.txt` instead. `packages/browser-native/tests/extraction.rs` compares block outlines with the CDP captures the same way (`*.native.outline.txt`).
 - `tests/drive/*.drive` drive the real interactive browser with [`bmux drive`](https://github.com/BSteffaniak/bmux/blob/master/docs/agent-driving.md) and fail on wrong screens or a terminal left in a bad state. After `cargo build --release`, from the repository root: `rm -rf /tmp/trowser-drive && bmux drive run tests/drive/article.drive --size 100x30,60x20` (the scripts share an isolated profile in `/tmp/trowser-drive`; clearing it keeps tabs from earlier runs out of the way).
 
 See `AGENTS.md` for architecture and validation rules.

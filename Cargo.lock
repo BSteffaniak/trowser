@@ -3499,6 +3499,7 @@ version = "0.0.1-alpha.0"
 dependencies = [
  "trowser_browser",
  "trowser_browser_cdp",
+ "trowser_browser_native",
  "trowser_cli",
  "trowser_client",
  "trowser_config",
@@ -3567,6 +3568,7 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "trowser_browser_cdp",
+ "trowser_browser_native",
  "trowser_cli_schema",
  "trowser_client",
  "trowser_config",
@@ -3635,6 +3637,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "trowser_browser_cdp",
+ "trowser_browser_native",
  "trowser_config",
  "trowser_ipc",
  "trowser_render",

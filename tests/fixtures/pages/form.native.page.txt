@@ -1,0 +1,23 @@
+Create an account
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Name [Ada_____________]
+
+Email [you@example.com_]
+
+Password [________________]
+
+Plan
+(•) Free
+
+( ) Pro
+
+Country [Norway ▾]
+
+About you [A few words_____]
+
+[ ] I accept the terms
+
+[ Sign up ]
+
+[ Clear ]

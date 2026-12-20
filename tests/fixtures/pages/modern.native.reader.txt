@@ -1,0 +1,21 @@
+Text sits directly in divs here.
+Second line, with nested inline spans, and a comma, right after.
+
+Card one [1]
+
+Whole cards are links. [1]
+
+Card two [2]
+
+Each with a title and text. [2]
+
+Inside display: contents.
+
+Hidden from sight.
+
+Share this page [3] Icon link with a label.
+
+Links:
+[1] https://fixtures.test/one
+[2] https://fixtures.test/two
+[3] https://fixtures.test/share

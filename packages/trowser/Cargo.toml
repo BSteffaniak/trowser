@@ -13,6 +13,7 @@ version     = { workspace = true }
 [dependencies]
 trowser_browser        = { workspace = true, optional = true }
 trowser_browser_cdp    = { workspace = true, optional = true }
+trowser_browser_native = { workspace = true, optional = true }
 trowser_cli            = { workspace = true, optional = true }
 trowser_client         = { workspace = true, optional = true }
 trowser_config         = { workspace = true, optional = true }
@@ -26,6 +27,7 @@ trowser_terminal       = { workspace = true, optional = true }
 all = [
     "browser",
     "browser-cdp",
+    "browser-native",
     "cli",
     "client",
     "config",
@@ -37,6 +39,7 @@ all = [
 ]
 browser = ["dep:trowser_browser"]
 browser-cdp = ["browser", "dep:trowser_browser_cdp"]
+browser-native = ["browser", "dep:trowser_browser_native"]
 cli = ["dep:trowser_cli"]
 client = ["config", "dep:trowser_client", "ipc"]
 config = ["dep:trowser_config"]
@@ -44,6 +47,7 @@ default = []
 fail-on-warnings = [
     "trowser_browser?/fail-on-warnings",
     "trowser_browser_cdp?/fail-on-warnings",
+    "trowser_browser_native?/fail-on-warnings",
     "trowser_cli?/fail-on-warnings",
     "trowser_client?/fail-on-warnings",
     "trowser_config?/fail-on-warnings",
@@ -54,6 +58,8 @@ fail-on-warnings = [
     "trowser_terminal?/fail-on-warnings",
 ]
 ipc = ["dep:trowser_ipc", "render", "session-models"]
+# The native (bmux_html) engine in the CLI and daemon (`--backend native`).
+native = ["browser-native", "trowser_browser_native?/blitz", "trowser_cli?/native", "trowser_server?/native"]
 render = ["dep:trowser_render"]
 server = ["config", "dep:trowser_server", "ipc"]
 session-models = ["dep:trowser_session_models"]

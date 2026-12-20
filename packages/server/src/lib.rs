@@ -12,11 +12,17 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, Notify};
-use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpResourcePolicy};
-use trowser_config::{ConfigPaths, TROWSER_DAEMON_READY_FILE_ENV, TrowserConfig};
+use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpError, CdpResourcePolicy};
+use trowser_browser_native::{
+    Activation, FetchLimits, HistoryMode, IsolationMode, NativeBackendConfig, NativeBrowser,
+    NativeError, SubresourcePolicy,
+};
+use trowser_config::{
+    BackendSelection, ConfigPaths, IsolationConfig, TROWSER_DAEMON_READY_FILE_ENV, TrowserConfig,
+};
 use trowser_ipc::{
-    ClientHello, PROTOCOL_VERSION, ProtocolCapabilities, Request, Response, ServerHello,
-    ServerStatus, ViewportHint,
+    BackendPreference, ClientHello, PROTOCOL_VERSION, ProtocolCapabilities, Request, Response,
+    ServerHello, ServerStatus, ViewportHint,
 };
 use trowser_render::{Block, BlockId, BlockKind, SemanticPage, SemanticRegion, SemanticViewport};
 use trowser_session_models::{ActionId, SessionSnapshot, TabId, TabSummary};
@@ -34,6 +40,57 @@ pub enum ServerError {
 
 /// Result alias for daemon operations.
 pub type ServerResult<T> = Result<T, ServerError>;
+
+/// The backend a tab runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabEngine {
+    /// Chromium over CDP.
+    Cdp,
+    /// The native `bmux_html` backend hosted in the daemon.
+    Native,
+}
+
+impl TabEngine {
+    /// The engine for a new tab on `url` under `selection`: `Auto` picks the
+    /// native backend for `file://` URLs and existing local paths.
+    fn select(selection: BackendSelection, url: &str) -> Self {
+        match selection {
+            BackendSelection::Native => Self::Native,
+            BackendSelection::Auto if is_local_target(url) => Self::Native,
+            BackendSelection::Cdp | BackendSelection::Auto => Self::Cdp,
+        }
+    }
+}
+
+/// Whether `url` names a local document: a `file:` URL, or a path (no scheme)
+/// that exists.
+fn is_local_target(url: &str) -> bool {
+    let url = url.trim();
+    url.get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+        || (!url.contains("://") && !url.is_empty() && Path::new(url).exists())
+}
+
+const fn backend_selection(preference: BackendPreference) -> BackendSelection {
+    match preference {
+        BackendPreference::Cdp => BackendSelection::Cdp,
+        BackendPreference::Native => BackendSelection::Native,
+        BackendPreference::Auto => BackendSelection::Auto,
+    }
+}
+
+/// A tab operation failure on either backend.
+#[derive(Debug, Error)]
+enum TabError {
+    #[error(transparent)]
+    Cdp(#[from] CdpError),
+    #[error(transparent)]
+    Native(#[from] NativeError),
+    #[error("{0}")]
+    Other(String),
+}
+
+type TabResult<T> = Result<T, TabError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TabLifecycle {
@@ -54,26 +111,29 @@ struct TabEntry {
     cached_page: Option<SemanticPage>,
     lifecycle: TabLifecycle,
     last_active_seq: u64,
+    engine: TabEngine,
 }
 
 impl TabEntry {
-    fn awake_from_page(page: SemanticPage, last_active_seq: u64) -> Self {
+    fn awake_from_page(page: SemanticPage, last_active_seq: u64, engine: TabEngine) -> Self {
         Self {
             url: page.url.clone(),
             title: page.title.clone(),
             cached_page: Some(page),
             lifecycle: TabLifecycle::Awake,
             last_active_seq,
+            engine,
         }
     }
 
-    fn sleeping_from_summary(tab: &TabSummary, last_active_seq: u64) -> Self {
+    fn sleeping_from_summary(tab: &TabSummary, last_active_seq: u64, engine: TabEngine) -> Self {
         Self {
             url: tab.url.clone(),
             title: tab.title.clone(),
             cached_page: None,
             lifecycle: TabLifecycle::Sleeping,
             last_active_seq,
+            engine,
         }
     }
 
@@ -110,6 +170,8 @@ pub struct TrowserServer {
     config: TrowserConfig,
     state: Arc<Mutex<ServerState>>,
     browser: Arc<Mutex<Option<CdpBrowser>>>,
+    /// The native backend, created on first use.
+    native: Arc<Mutex<Option<Arc<NativeBrowser>>>>,
     shutdown: Arc<Notify>,
 }
 
@@ -122,6 +184,7 @@ impl TrowserServer {
             config,
             state: Arc::new(Mutex::new(ServerState::default())),
             browser: Arc::new(Mutex::new(None)),
+            native: Arc::new(Mutex::new(None)),
             shutdown: Arc::new(Notify::new()),
         }
     }
@@ -144,6 +207,7 @@ impl TrowserServer {
             navigation: true,
             media_elements: true,
             image_previews: true,
+            native_backend: cfg!(feature = "native"),
         }
     }
 
@@ -227,12 +291,20 @@ impl TrowserServer {
         match request {
             Request::Hello(hello) => Self::handle_hello(&hello),
             Request::Status => Response::Status(self.status()),
-            Request::Open { url, viewport } => self.handle_open(url, viewport).await,
+            Request::Open {
+                url,
+                viewport,
+                backend,
+            } => self.handle_open(url, viewport, backend).await,
             Request::Navigate {
                 request_id,
                 url,
                 viewport,
-            } => self.handle_navigate(request_id, url, viewport).await,
+                backend,
+            } => {
+                self.handle_navigate(request_id, url, viewport, backend)
+                    .await
+            }
             Request::Cancel { request_id } => self.handle_cancel(request_id).await,
             Request::SwitchTab { tab_id } => self.handle_switch_tab(tab_id).await,
             Request::CloseTab { tab_id } => self.handle_close_tab(tab_id).await,
@@ -290,8 +362,13 @@ impl TrowserServer {
         })
     }
 
-    async fn handle_open(&self, url: String, viewport: Option<ViewportHint>) -> Response {
-        self.open_url(url, None, viewport).await
+    async fn handle_open(
+        &self,
+        url: String,
+        viewport: Option<ViewportHint>,
+        backend: Option<BackendPreference>,
+    ) -> Response {
+        self.open_url(url, None, viewport, backend).await
     }
 
     async fn handle_navigate(
@@ -299,8 +376,10 @@ impl TrowserServer {
         request_id: String,
         url: String,
         viewport: Option<ViewportHint>,
+        backend: Option<BackendPreference>,
     ) -> Response {
-        self.open_url(url, Some(request_id), viewport).await
+        self.open_url(url, Some(request_id), viewport, backend)
+            .await
     }
 
     async fn open_url(
@@ -308,6 +387,7 @@ impl TrowserServer {
         url: String,
         request_id: Option<String>,
         viewport: Option<ViewportHint>,
+        backend: Option<BackendPreference>,
     ) -> Response {
         if let Some(request_id) = request_id.as_ref()
             && self.is_request_canceled(request_id).await
@@ -324,9 +404,12 @@ impl TrowserServer {
             };
         }
         let tab_id = self.allocate_tab_id().await;
+        let selection = backend.map_or(self.config.browser.backend, backend_selection);
+        let engine = TabEngine::select(selection, &url);
         let page = match tokio::time::timeout(
             Duration::from_secs(45),
-            self.open_browser_tab(
+            self.open_engine_tab(
+                engine,
                 tab_id.clone(),
                 &url,
                 viewport.map(ViewportHint::semantic_viewport),
@@ -345,7 +428,27 @@ impl TrowserServer {
                 message: format!("request {request_id} canceled"),
             };
         }
-        self.store_page(tab_id, page).await
+        self.store_page_state_with(tab_id.clone(), page, Some(engine))
+            .await;
+        self.sleep_excess_tabs().await;
+        let _ = self.save_session_to_disk().await;
+        Response::Opened { tab_id }
+    }
+
+    async fn open_engine_tab(
+        &self,
+        engine: TabEngine,
+        tab_id: TabId,
+        url: &str,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        match engine {
+            TabEngine::Cdp => Ok(self.open_browser_tab(tab_id, url, viewport).await?),
+            TabEngine::Native => {
+                self.native_load(&tab_id, url, HistoryMode::Push, viewport)
+                    .await
+            }
+        }
     }
 
     async fn open_tab_count(&self) -> usize {
@@ -401,7 +504,7 @@ impl TrowserServer {
         }
 
         let page = self
-            .navigate_browser_tab(&tab_id, &url, viewport.map(ViewportHint::semantic_viewport))
+            .navigate_tab(&tab_id, &url, viewport.map(ViewportHint::semantic_viewport))
             .await
             .unwrap_or_else(|error| error_page(&url, &error.to_string()));
         self.store_page(tab_id, page).await
@@ -474,12 +577,7 @@ impl TrowserServer {
     }
 
     async fn handle_close_tab(&self, tab_id: TabId) -> Response {
-        {
-            let mut browser = self.browser.lock().await;
-            if let Some(browser) = browser.as_mut() {
-                let _ = browser.close_tab(&tab_id).await;
-            }
-        }
+        self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
 
         let mut state = self.state.lock().await;
         if state.tabs.remove(&tab_id).is_none() {
@@ -750,14 +848,29 @@ impl TrowserServer {
     }
 
     async fn store_page_state(&self, tab_id: TabId, page: SemanticPage) {
+        self.store_page_state_with(tab_id, page, None).await;
+    }
+
+    /// Store a tab's page; `engine` sets the backend of a new tab (CDP when
+    /// `None`) or switches an existing one.
+    async fn store_page_state_with(
+        &self,
+        tab_id: TabId,
+        page: SemanticPage,
+        engine: Option<TabEngine>,
+    ) {
         let mut state = self.state.lock().await;
         let seq = state.next_activity_seq();
         if let Some(tab) = state.tabs.get_mut(&tab_id) {
             tab.update_page(page, seq);
+            if let Some(engine) = engine {
+                tab.engine = engine;
+            }
         } else {
-            state
-                .tabs
-                .insert(tab_id.clone(), TabEntry::awake_from_page(page, seq));
+            state.tabs.insert(
+                tab_id.clone(),
+                TabEntry::awake_from_page(page, seq, engine.unwrap_or(TabEngine::Cdp)),
+            );
         }
         state.active_tab = Some(tab_id);
     }
@@ -871,7 +984,7 @@ impl TrowserServer {
         drop(state);
 
         if needs_wake {
-            let page = self.reload_page(tab_id, &url, viewport).await?;
+            let page = self.cdp_reload_page(tab_id, &url, viewport).await?;
             self.store_page_state(tab_id.clone(), page).await;
         }
         Ok(())
@@ -916,14 +1029,7 @@ impl TrowserServer {
             return;
         }
 
-        {
-            let mut browser = self.browser.lock().await;
-            if let Some(browser) = browser.as_mut() {
-                for tab_id in &tabs_to_sleep {
-                    let _ = browser.close_tab(tab_id).await;
-                }
-            }
-        }
+        self.close_engine_tabs(&tabs_to_sleep).await;
 
         let mut state = self.state.lock().await;
         let active_tab = state.active_tab.clone();
@@ -940,7 +1046,7 @@ impl TrowserServer {
         clippy::significant_drop_tightening,
         reason = "browser mutex intentionally serializes access to persistent CDP page targets"
     )]
-    async fn reload_page(
+    async fn cdp_reload_page(
         &self,
         tab_id: &TabId,
         fallback_url: &str,
@@ -965,7 +1071,7 @@ impl TrowserServer {
         clippy::significant_drop_tightening,
         reason = "browser mutex intentionally serializes access to persistent CDP page targets"
     )]
-    async fn back_page(
+    async fn cdp_back_page(
         &self,
         tab_id: &TabId,
         viewport: Option<SemanticViewport>,
@@ -982,7 +1088,7 @@ impl TrowserServer {
         clippy::significant_drop_tightening,
         reason = "browser mutex intentionally serializes access to persistent CDP page targets"
     )]
-    async fn forward_page(
+    async fn cdp_forward_page(
         &self,
         tab_id: &TabId,
         viewport: Option<SemanticViewport>,
@@ -999,7 +1105,7 @@ impl TrowserServer {
         clippy::significant_drop_tightening,
         reason = "browser mutex intentionally serializes access to persistent CDP page targets"
     )]
-    async fn scroll_page(
+    async fn cdp_scroll_page(
         &self,
         tab_id: &TabId,
         y_px: u32,
@@ -1019,7 +1125,7 @@ impl TrowserServer {
         clippy::significant_drop_tightening,
         reason = "browser mutex intentionally serializes access to persistent CDP page targets"
     )]
-    async fn activate_action(
+    async fn cdp_activate_action(
         &self,
         tab_id: &TabId,
         action_id: &ActionId,
@@ -1039,7 +1145,7 @@ impl TrowserServer {
         clippy::significant_drop_tightening,
         reason = "browser mutex intentionally serializes access to persistent CDP page targets"
     )]
-    async fn input_text_action(
+    async fn cdp_input_text_action(
         &self,
         tab_id: &TabId,
         action_id: &ActionId,
@@ -1056,6 +1162,253 @@ impl TrowserServer {
         browser
             .input_text_action(tab_id, action_id, text, viewport)
             .await
+    }
+
+    async fn tab_engine(&self, tab_id: &TabId) -> TabEngine {
+        let state = self.state.lock().await;
+        let engine = state
+            .tabs
+            .get(tab_id)
+            .map_or(TabEngine::Cdp, |tab| tab.engine);
+        drop(state);
+        engine
+    }
+
+    async fn navigate_tab(
+        &self,
+        tab_id: &TabId,
+        url: &str,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        match self.tab_engine(tab_id).await {
+            TabEngine::Cdp => Ok(self.navigate_browser_tab(tab_id, url, viewport).await?),
+            TabEngine::Native => {
+                self.native_load(tab_id, url, HistoryMode::Push, viewport)
+                    .await
+            }
+        }
+    }
+
+    async fn reload_page(
+        &self,
+        tab_id: &TabId,
+        fallback_url: &str,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        match self.tab_engine(tab_id).await {
+            TabEngine::Cdp => Ok(self.cdp_reload_page(tab_id, fallback_url, viewport).await?),
+            TabEngine::Native => {
+                let native = self.native_browser().await?;
+                let (url, history) = native.current_url(tab_id).map_or_else(
+                    || (fallback_url.to_string(), HistoryMode::Push),
+                    |url| (url, HistoryMode::Replace),
+                );
+                self.native_load(tab_id, &url, history, viewport).await
+            }
+        }
+    }
+
+    async fn back_page(
+        &self,
+        tab_id: &TabId,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        match self.tab_engine(tab_id).await {
+            TabEngine::Cdp => Ok(self.cdp_back_page(tab_id, viewport).await?),
+            TabEngine::Native => self.native_traverse(tab_id, -1, viewport).await,
+        }
+    }
+
+    async fn forward_page(
+        &self,
+        tab_id: &TabId,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        match self.tab_engine(tab_id).await {
+            TabEngine::Cdp => Ok(self.cdp_forward_page(tab_id, viewport).await?),
+            TabEngine::Native => self.native_traverse(tab_id, 1, viewport).await,
+        }
+    }
+
+    async fn scroll_page(
+        &self,
+        tab_id: &TabId,
+        y_px: u32,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        match self.tab_engine(tab_id).await {
+            TabEngine::Cdp => Ok(self.cdp_scroll_page(tab_id, y_px, viewport).await?),
+            TabEngine::Native => {
+                // The native document has no scroll state of its own yet: the
+                // page is re-extracted and reports the client's offset.
+                let native = self.native_awake(tab_id, viewport).await?;
+                let tab = tab_id.clone();
+                let mut page = run_blocking(move || native.extract(&tab, viewport)).await?;
+                page.scroll_y_px = y_px;
+                Ok(page)
+            }
+        }
+    }
+
+    async fn activate_action(
+        &self,
+        tab_id: &TabId,
+        action_id: &ActionId,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        match self.tab_engine(tab_id).await {
+            TabEngine::Cdp => Ok(self
+                .cdp_activate_action(tab_id, action_id, viewport)
+                .await?),
+            TabEngine::Native => {
+                let native = self.native_awake(tab_id, viewport).await?;
+                let (tab, action) = (tab_id.clone(), action_id.clone());
+                let activation = {
+                    let native = Arc::clone(&native);
+                    run_blocking(move || native.activate(&tab, &action)).await?
+                };
+                match activation {
+                    Activation::Navigate(url) => {
+                        self.native_load(tab_id, &url, HistoryMode::Push, viewport)
+                            .await
+                    }
+                    Activation::Changed => {
+                        let tab = tab_id.clone();
+                        run_blocking(move || native.extract(&tab, viewport)).await
+                    }
+                }
+            }
+        }
+    }
+
+    async fn input_text_action(
+        &self,
+        tab_id: &TabId,
+        action_id: &ActionId,
+        text: &str,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        match self.tab_engine(tab_id).await {
+            TabEngine::Cdp => Ok(self
+                .cdp_input_text_action(tab_id, action_id, text, viewport)
+                .await?),
+            TabEngine::Native => {
+                let native = self.native_awake(tab_id, viewport).await?;
+                let (tab, action, text) = (tab_id.clone(), action_id.clone(), text.to_string());
+                run_blocking(move || {
+                    native.input_text(&tab, &action, &text)?;
+                    native.extract(&tab, viewport)
+                })
+                .await
+            }
+        }
+    }
+
+    /// Close tabs on whichever backend holds them.
+    async fn close_engine_tabs(&self, tab_ids: &[TabId]) {
+        {
+            let mut browser = self.browser.lock().await;
+            if let Some(browser) = browser.as_mut() {
+                for tab_id in tab_ids {
+                    let _ = browser.close_tab(tab_id).await;
+                }
+            }
+        }
+        let native = self.native.lock().await.clone();
+        if let Some(native) = native {
+            for tab_id in tab_ids {
+                native.close_tab(tab_id);
+            }
+        }
+    }
+
+    /// The native backend, created on first use.
+    async fn native_browser(&self) -> TabResult<Arc<NativeBrowser>> {
+        let mut native = self.native.lock().await;
+        if let Some(native) = native.as_ref() {
+            return Ok(Arc::clone(native));
+        }
+        let created = Arc::new(create_native(&self.native_config())?);
+        *native = Some(Arc::clone(&created));
+        drop(native);
+        Ok(created)
+    }
+
+    /// The native backend, with `tab_id`'s document loaded (a sleeping tab is
+    /// loaded again from its URL).
+    async fn native_awake(
+        &self,
+        tab_id: &TabId,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<Arc<NativeBrowser>> {
+        let native = self.native_browser().await?;
+        if !native.has_tab(tab_id) {
+            let url = {
+                let state = self.state.lock().await;
+                let url = state.tabs.get(tab_id).map(|tab| tab.url.clone());
+                drop(state);
+                url.ok_or_else(|| TabError::Other(format!("unknown tab {}", tab_id.as_str())))?
+            };
+            let page = self
+                .native_load(tab_id, &url, HistoryMode::Push, viewport)
+                .await?;
+            self.store_page_state(tab_id.clone(), page).await;
+        }
+        Ok(native)
+    }
+
+    /// Fetch `url` (async, on the daemon runtime), then host and extract it
+    /// on a blocking thread.
+    async fn native_load(
+        &self,
+        tab_id: &TabId,
+        url: &str,
+        history: HistoryMode,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        let native = self.native_browser().await?;
+        let document = native.fetch(url).await?;
+        let tab = tab_id.clone();
+        run_blocking(move || native.commit(&tab, &document, history, viewport)).await
+    }
+
+    async fn native_traverse(
+        &self,
+        tab_id: &TabId,
+        delta: isize,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        let native = self.native_browser().await?;
+        let (index, url) = native
+            .history_entry(tab_id, delta)
+            .ok_or(TabError::Cdp(CdpError::NavigationHistory))?;
+        self.native_load(tab_id, &url, HistoryMode::Traverse(index), viewport)
+            .await
+    }
+
+    fn native_config(&self) -> NativeBackendConfig {
+        let network = &self.config.network;
+        let defaults = FetchLimits::default();
+        NativeBackendConfig {
+            limits: FetchLimits {
+                max_redirects: network.max_redirects,
+                timeout: Duration::from_secs(network.timeout_secs.max(1)),
+                connect_timeout: Duration::from_secs(network.connect_timeout_secs.max(1)),
+                max_bytes: network.max_response_bytes,
+                user_agent: network.user_agent.clone().unwrap_or(defaults.user_agent),
+            },
+            isolation: match self.config.browser.isolation {
+                IsolationConfig::Thread => IsolationMode::Thread,
+                IsolationConfig::Process => IsolationMode::Process,
+            },
+            scripts: self.config.browser.native_scripts,
+            subresources: SubresourcePolicy {
+                local: true,
+                network: true,
+                block_images: self.config.resources.block_images,
+                block_fonts: self.config.resources.block_fonts,
+            },
+        }
     }
 
     fn cdp_config(&self) -> CdpBackendConfig {
@@ -1124,9 +1477,11 @@ impl TrowserServer {
             let mut state = self.state.lock().await;
             for tab in &snapshot.tabs {
                 let seq = state.next_activity_seq();
-                state
-                    .tabs
-                    .insert(tab.id.clone(), TabEntry::sleeping_from_summary(tab, seq));
+                let engine = TabEngine::select(self.config.browser.backend, &tab.url);
+                state.tabs.insert(
+                    tab.id.clone(),
+                    TabEntry::sleeping_from_summary(tab, seq, engine),
+                );
             }
         }
         let active_tab = snapshot
@@ -1164,6 +1519,31 @@ impl TrowserServer {
             active_tab: state.active_tab.clone(),
         }
     }
+}
+
+/// Run blocking native-backend work (it waits on a document worker) off the
+/// async runtime.
+async fn run_blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, NativeError> + Send + 'static,
+) -> TabResult<T> {
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|error| TabError::Other(format!("native backend task failed: {error}")))?
+        .map_err(TabError::from)
+}
+
+#[cfg(feature = "native")]
+fn create_native(config: &NativeBackendConfig) -> TabResult<NativeBrowser> {
+    Ok(NativeBrowser::new(config)?)
+}
+
+#[cfg(not(feature = "native"))]
+fn create_native(_config: &NativeBackendConfig) -> TabResult<NativeBrowser> {
+    Err(TabError::Other(
+        "this trowser build does not include the native engine; rebuild with the `native` \
+         feature or use --backend cdp"
+            .to_string(),
+    ))
 }
 
 fn next_tab_id_after(snapshot: &SessionSnapshot) -> u64 {
@@ -1259,7 +1639,62 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{TabEntry, TabLifecycle, TrowserServer};
+    use super::{TabEngine, TabEntry, TabLifecycle, TrowserServer, backend_selection};
+    use trowser_config::BackendSelection;
+    use trowser_ipc::BackendPreference;
+
+    #[test]
+    fn backend_selection_picks_native_for_local_targets_under_auto() {
+        let file = std::env::temp_dir();
+        let local = file.to_str().unwrap();
+        assert_eq!(
+            TabEngine::select(BackendSelection::Cdp, "file:///x"),
+            TabEngine::Cdp
+        );
+        assert_eq!(
+            TabEngine::select(BackendSelection::Native, "https://example.com/"),
+            TabEngine::Native
+        );
+        assert_eq!(
+            TabEngine::select(BackendSelection::Auto, "file:///x.html"),
+            TabEngine::Native
+        );
+        assert_eq!(
+            TabEngine::select(BackendSelection::Auto, local),
+            TabEngine::Native
+        );
+        assert_eq!(
+            TabEngine::select(BackendSelection::Auto, "https://example.com/"),
+            TabEngine::Cdp
+        );
+        assert_eq!(
+            TabEngine::select(BackendSelection::Auto, "example.com"),
+            TabEngine::Cdp
+        );
+        assert_eq!(
+            backend_selection(BackendPreference::Auto),
+            BackendSelection::Auto
+        );
+    }
+
+    #[tokio::test]
+    async fn native_tabs_fail_cleanly_without_the_native_engine() {
+        if cfg!(feature = "native") {
+            return;
+        }
+        let server = TrowserServer::new(ConfigPaths::resolve(), TrowserConfig::default());
+        let tab = TabId::new("tab-9");
+        let error = server
+            .native_load(
+                &tab,
+                "file:///nonexistent.html",
+                super::HistoryMode::Push,
+                None,
+            )
+            .await
+            .expect_err("no native engine in this build");
+        assert!(error.to_string().contains("native engine"), "{error}");
+    }
     use trowser_config::{ConfigPaths, TrowserConfig};
     use trowser_render::SemanticPage;
     use trowser_session_models::TabId;
@@ -1284,6 +1719,7 @@ mod tests {
                             ..SemanticPage::default()
                         },
                         index,
+                        TabEngine::Cdp,
                     ),
                 );
             }
@@ -1305,5 +1741,86 @@ mod tests {
             vec![Some(TabLifecycle::Sleeping), Some(TabLifecycle::Sleeping)]
         );
         assert_eq!(active_lifecycle, Some(TabLifecycle::Awake));
+    }
+
+    /// A native tab through the daemon paths: open a local file, follow a
+    /// link, go back, toggle a disclosure, and sleep and wake the tab.
+    #[cfg(feature = "native")]
+    #[tokio::test]
+    async fn native_tab_opens_navigates_and_wakes() {
+        use trowser_browser_native::path_to_file_url;
+        use trowser_render::BlockKind;
+
+        let dir =
+            std::env::temp_dir().join(format!("trowser-server-native-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            "<title>Index</title><main><h1>Home</h1><p><a href=\"next.html\">Next</a></p>\
+             <details><summary>More</summary><p>Hidden detail</p></details></main>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("next.html"),
+            "<title>Next</title><h1>Second page</h1>",
+        )
+        .unwrap();
+        let index = path_to_file_url(&dir.join("index.html"));
+
+        let mut config = TrowserConfig::default();
+        config.browser.backend = BackendSelection::Auto;
+        config.browser.native_scripts = false;
+        let server = TrowserServer::new(ConfigPaths::resolve(), config);
+        let tab = TabId::new("tab-0");
+        let engine = TabEngine::select(server.config.browser.backend, &index);
+        assert_eq!(engine, TabEngine::Native);
+        let page = server
+            .open_engine_tab(engine, tab.clone(), &index, None)
+            .await
+            .expect("open native tab");
+        assert_eq!(page.title, "Index");
+        server
+            .store_page_state_with(tab.clone(), page.clone(), Some(engine))
+            .await;
+
+        let link = page.links().into_iter().next().expect("link");
+        let next = server
+            .activate_action(&tab, link.action_id.as_ref().unwrap(), None)
+            .await
+            .expect("follow link");
+        assert_eq!(next.title, "Next");
+        server.store_page_state(tab.clone(), next).await;
+
+        let back = server.back_page(&tab, None).await.expect("back");
+        assert_eq!(back.title, "Index");
+        server.store_page_state(tab.clone(), back.clone()).await;
+        let summary = back
+            .blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Disclosure { action_id, .. } => action_id.clone(),
+                _ => None,
+            })
+            .expect("disclosure");
+        let opened = server
+            .activate_action(&tab, &summary, None)
+            .await
+            .expect("toggle disclosure");
+        assert!(
+            opened
+                .blocks
+                .iter()
+                .any(|block| block.plain_text().contains("Hidden detail"))
+        );
+
+        // A sleeping native tab drops its document and loads it again on use.
+        server.close_engine_tabs(std::slice::from_ref(&tab)).await;
+        let scrolled = server
+            .scroll_page(&tab, 40, None)
+            .await
+            .expect("wake and scroll");
+        assert_eq!(scrolled.title, "Index");
+        assert_eq!(scrolled.scroll_y_px, 40);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

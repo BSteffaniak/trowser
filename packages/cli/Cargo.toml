@@ -57,6 +57,10 @@ trowser_server = { workspace = true }
 trowser_session_models = { workspace = true }
 trowser_terminal = { workspace = true }
 
+[dev-dependencies]
+# The native fixture snapshots run the real engine.
+trowser_browser_native = { workspace = true, features = ["blitz"] }
+
 [features]
 default = []
 fail-on-warnings = [
@@ -74,3 +78,9 @@ fail-on-warnings = [
     "trowser_terminal/fail-on-warnings",
 ]
 profile-trace = ["dep:tracing-subscriber"]
+# Tabs on the native (bmux_html) backend (`--backend native`).
+native = ["trowser_server/native"]
+# Page scripts in native tabs.
+native-scripts = ["native", "trowser_server/native-scripts"]
+# Images and inline SVG in native tabs.
+native-images = ["native", "trowser_server/native-images"]

@@ -25,6 +25,7 @@ tokio = { workspace = true, features = [
     "sync",
 ] }
 trowser_browser_cdp = { workspace = true }
+trowser_browser_native = { workspace = true }
 trowser_config = { workspace = true }
 trowser_ipc = { workspace = true }
 trowser_render = { workspace = true }
@@ -35,8 +36,16 @@ default = []
 fail-on-warnings = [
     "bmux_codec/fail-on-warnings",
     "trowser_browser_cdp/fail-on-warnings",
+    "trowser_browser_native/fail-on-warnings",
     "trowser_config/fail-on-warnings",
     "trowser_ipc/fail-on-warnings",
     "trowser_render/fail-on-warnings",
     "trowser_session_models/fail-on-warnings",
 ]
+
+# The native (bmux_html) backend engine, so tabs can run on `--backend native`.
+native = ["trowser_browser_native/blitz"]
+# Page scripts in native tabs.
+native-scripts = ["native", "trowser_browser_native/quickjs"]
+# Images and inline SVG in native tabs.
+native-images = ["native", "trowser_browser_native/resvg"]

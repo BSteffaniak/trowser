@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clap::Parser;
 use trowser_browser_cdp::discover_browser_binary;
-use trowser_cli_schema::{Cli, Command, ServerCommand, SessionCommand, TabCloseArgs, TabsCommand};
+use trowser_cli_schema::{
+    BackendArg, Cli, Command, ServerCommand, SessionCommand, TabCloseArgs, TabsCommand,
+};
 use trowser_client::{ClientError, TrowserClient};
-use trowser_config::{ConfigPaths, TROWSER_DAEMON_READY_FILE_ENV, TrowserConfig};
-use trowser_ipc::{Request, Response, ServerStatus, ViewportHint};
+use trowser_config::{BackendSelection, ConfigPaths, TROWSER_DAEMON_READY_FILE_ENV, TrowserConfig};
+use trowser_ipc::{BackendPreference, Request, Response, ServerStatus, ViewportHint};
 use trowser_server::TrowserServer;
 use trowser_session_models::ActionId;
 use trowser_terminal::{RenderMode, TerminalRenderOptions, render_plain_text};
@@ -35,20 +37,26 @@ pub async fn run() -> Result<u8> {
     apply_config_override(cli.config.as_ref());
 
     let paths = ConfigPaths::resolve();
-    let config = TrowserConfig::load(&paths)?;
+    let mut config = TrowserConfig::load(&paths)?;
+    // `--backend` picks the backend of the tabs this command opens; the
+    // daemon's own default stays its config.
+    let backend = cli.backend.map(backend_preference);
+    if let Some(selection) = cli.backend.map(backend_selection) {
+        config.browser.backend = selection;
+    }
 
     match cli.command.unwrap_or(Command::Interactive) {
         Command::Open {
             url,
             non_interactive,
         } if non_interactive || cli.json => {
-            run_open(&paths, &config, &resolve_url(&url), cli.json).await
+            run_open(&paths, &config, &resolve_url(&url), backend, cli.json).await
         }
         Command::Open {
             url,
             non_interactive: _,
-        } => run_bmux_interactive(&paths, &config, Some(resolve_url(&url))).await,
-        Command::Interactive => run_bmux_interactive(&paths, &config, None).await,
+        } => run_bmux_interactive(&paths, &config, Some(resolve_url(&url)), backend).await,
+        Command::Interactive => run_bmux_interactive(&paths, &config, None, backend).await,
         Command::Server { command } => run_server(&command, &paths, cli.json).await,
         Command::Session { command } => run_session(&command, &paths, cli.json).await,
         Command::Tabs { command } => run_tabs_command(&command, &paths, &config, cli.json).await,
@@ -99,6 +107,22 @@ pub async fn run() -> Result<u8> {
     }
 }
 
+const fn backend_preference(backend: BackendArg) -> BackendPreference {
+    match backend {
+        BackendArg::Cdp => BackendPreference::Cdp,
+        BackendArg::Native => BackendPreference::Native,
+        BackendArg::Auto => BackendPreference::Auto,
+    }
+}
+
+const fn backend_selection(backend: BackendArg) -> BackendSelection {
+    match backend {
+        BackendArg::Cdp => BackendSelection::Cdp,
+        BackendArg::Native => BackendSelection::Native,
+        BackendArg::Auto => BackendSelection::Auto,
+    }
+}
+
 fn apply_runtime_override(runtime: Option<&str>) {
     if let Some(runtime) = runtime
         && !runtime.trim().is_empty()
@@ -119,6 +143,7 @@ async fn run_open(
     paths: &ConfigPaths,
     config: &TrowserConfig,
     url: &str,
+    backend: Option<BackendPreference>,
     json: bool,
 ) -> Result<u8> {
     let client = ensure_server(paths).await?;
@@ -127,6 +152,7 @@ async fn run_open(
         .send(&Request::Open {
             url: url.to_string(),
             viewport: Some(viewport),
+            backend,
         })
         .await?;
 
@@ -238,11 +264,19 @@ async fn run_bmux_interactive(
     paths: &ConfigPaths,
     config: &TrowserConfig,
     initial_url: Option<String>,
+    backend: Option<BackendPreference>,
 ) -> Result<u8> {
     let client = ensure_server(paths).await?;
     let page = empty_page("Loading browser state…");
     // Boxed: the interactive runtime owns large program and presenter state.
-    Box::pin(bmux_interactive::run(client, config, page, initial_url)).await
+    Box::pin(bmux_interactive::run(
+        client,
+        config,
+        page,
+        initial_url,
+        backend,
+    ))
+    .await
 }
 
 async fn follow_and_snapshot(

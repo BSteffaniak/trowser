@@ -8,6 +8,8 @@
 pub use trowser_browser as browser;
 #[cfg(feature = "browser-cdp")]
 pub use trowser_browser_cdp as browser_cdp;
+#[cfg(feature = "browser-native")]
+pub use trowser_browser_native as browser_native;
 #[cfg(feature = "cli")]
 pub use trowser_cli as cli;
 #[cfg(feature = "client")]
