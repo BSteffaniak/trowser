@@ -23,11 +23,13 @@ use crate::runtime::{
     BrowserProgram, CONFIRM_DIALOG_ID, PROMPT_POLICY, PromptState, confirm_close_all_actions,
 };
 use crate::theme::DocumentTheme;
+use crate::visual::VisualScrollTracker;
 
 /// Retained component state used while rendering the interactive application.
 #[derive(Default)]
 pub struct BrowserApplicationRenderer {
     tabs: TabBarState,
+    visual_scroll: VisualScrollTracker,
 }
 
 impl BrowserApplicationRenderer {
@@ -39,7 +41,11 @@ impl BrowserApplicationRenderer {
 
     /// Render one application frame.
     pub fn render(&mut self, program: &BrowserProgram, frame: &mut PaintCx<'_, '_>) {
-        render_browser_frame(program, &mut self.tabs, frame);
+        let layout = render_browser_frame(program, &mut self.tabs, frame);
+        match (layout, program.shown_visual_page()) {
+            (Some(layout), Some(page)) => self.visual_scroll.hint(frame, page, layout.body),
+            _ => self.visual_scroll.reset(),
+        }
     }
 
     /// Commit the exact interaction scene after successful presentation.

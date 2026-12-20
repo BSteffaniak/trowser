@@ -13,6 +13,7 @@ wait --text 'match 1 of 2' --timeout 30
 press n
 wait --text 'match 2 of 2' --timeout 30
 expect --text 'Needle two is at the bottom'
+expect --styled 'Needle' --style bg=yellow
 expect --no-text 'Jump to'
 press g
 press f
@@ -22,6 +23,11 @@ wait --text 'Form received' --timeout 30
 expect --text 'local file · visual'
 press b
 wait --text 'Needle one' --timeout 30
+# Line scrolls move the rows on screen (a terminal scroll region).
+press j*4
+expect --no-text 'Jump to'
+press k*4
+expect --text 'Jump to another page'
 press q
 wait --exit
 expect --exit-code 0

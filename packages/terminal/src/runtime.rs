@@ -488,6 +488,14 @@ impl BrowserProgram {
         }
     }
 
+    /// The visual page, when the body shows it.
+    #[must_use]
+    pub fn shown_visual_page(&self) -> Option<&VisualPage> {
+        self.visual
+            .as_ref()
+            .filter(|_| self.render_mode == RenderMode::Visual)
+    }
+
     /// Paint the document into `body`, remembering the layout for input routing.
     pub fn paint_document(&self, cx: &mut PaintCx<'_, '_>, body: Rect) {
         if body.is_empty() {

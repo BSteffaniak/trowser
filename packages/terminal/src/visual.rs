@@ -438,6 +438,60 @@ impl VisualPage {
     }
 }
 
+/// What the visual body showed in the last painted frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VisualView {
+    frame: u64,
+    scroll_row: u32,
+    body: Rect,
+}
+
+/// Reports visual-page scrolling to BMUX, so a presenter with scroll-region
+/// acceleration moves the rows already on screen (a terminal scroll inside
+/// the body) instead of repainting the whole page.
+///
+/// A hint is given only when the same frame is shown in the same body at a
+/// different scroll position by less than the body's height. A wrong hint
+/// costs bytes, never correctness: BMUX diffs the remaining cells (the
+/// scrollbar thumb, rows the scroll exposed) against the scrolled screen.
+#[derive(Debug, Clone, Default)]
+pub struct VisualScrollTracker {
+    last: Option<VisualView>,
+}
+
+impl VisualScrollTracker {
+    /// A tracker that has seen no frame yet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { last: None }
+    }
+
+    /// Record the visual page painted into `body` and hint the scroll since
+    /// the last frame.
+    pub fn hint(&mut self, cx: &mut PaintCx<'_, '_>, page: &VisualPage, body: Rect) {
+        let view = VisualView {
+            frame: page.base.frame,
+            scroll_row: page.state.scroll_row,
+            body,
+        };
+        let Some(last) = self.last.replace(view) else {
+            return;
+        };
+        if last.frame != view.frame || last.body != body || last.scroll_row == view.scroll_row {
+            return;
+        }
+        let rows = i64::from(view.scroll_row) - i64::from(last.scroll_row);
+        if rows.unsigned_abs() < u64::from(body.height) {
+            cx.hint_scroll(LocalRect::terminal(body), rows);
+        }
+    }
+
+    /// Forget the last frame (the body showed something else).
+    pub const fn reset(&mut self) {
+        self.last = None;
+    }
+}
+
 /// The part of the visual body the page is painted in: all but the
 /// rightmost column, which holds the scrollbar.
 #[must_use]
@@ -498,5 +552,60 @@ mod tests {
         assert!(matches!(key(KeyCode::Space), Some(InputEvent::Key { key, .. }) if key == " "));
         assert_eq!(key(KeyCode::Escape), None);
         assert_eq!(key(KeyCode::Tab), None);
+    }
+
+    /// Paint `page` through `tracker` and return the scroll hints it gave.
+    fn hints_for(
+        tracker: &mut super::VisualScrollTracker,
+        page: &super::VisualPage,
+        body: bmux_tui::geometry::Rect,
+    ) -> Vec<(bmux_tui::geometry::Rect, i64)> {
+        use bmux_tui::buffer::Buffer;
+        use bmux_tui::frame::Frame;
+        use bmux_tui::paint::PaintCx;
+        let mut buffer = Buffer::empty(bmux_tui::geometry::Rect::new(0, 0, 30, 14));
+        let mut frame = Frame::new(&mut buffer);
+        {
+            let mut cx = PaintCx::new(&mut frame);
+            page.paint(&mut cx, body, &crate::theme::DocumentTheme::terminal());
+            tracker.hint(&mut cx, page, body);
+        }
+        frame.scroll_hints().to_vec()
+    }
+
+    #[test]
+    fn visual_scrolling_hints_terminal_scroll_regions() {
+        use std::sync::Arc;
+
+        use bmux_html_models::LayoutSnapshot;
+        use bmux_tui::geometry::Rect;
+
+        let snapshot = Arc::new(LayoutSnapshot {
+            cols: 29,
+            rows: 60,
+            ..LayoutSnapshot::default()
+        });
+        let mut page = super::VisualPage::new(super::VisualBase {
+            frame: 1,
+            snapshot: Arc::clone(&snapshot),
+        });
+        let body = Rect::new(0, 1, 30, 10);
+        let mut tracker = super::VisualScrollTracker::new();
+        assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
+        page.scroll_by(10, 3);
+        assert_eq!(hints_for(&mut tracker, &page, body), vec![(body, 3)]);
+        page.scroll_by(10, -1);
+        assert_eq!(hints_for(&mut tracker, &page, body), vec![(body, -1)]);
+        // No scroll, a jump of a whole view, or a new frame: no hint.
+        assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
+        page.scroll_by(10, 20);
+        assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
+        page.base.frame = 2;
+        page.scroll_by(10, 1);
+        assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
+        // After the body showed something else, the next frame starts over.
+        tracker.reset();
+        page.scroll_by(10, 1);
+        assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
     }
 }
