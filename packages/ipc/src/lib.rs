@@ -4,15 +4,24 @@
 
 //! IPC protocol models for trowser.
 
+pub mod visual;
+
+use bmux_html_models::InputEvent;
 use serde::{Deserialize, Serialize};
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, SessionSnapshot, TabId};
 
+pub use visual::{
+    BandContent, BandUpdate, VisualFrame, VisualFrameError, VisualHeader, VisualUpdate, layout,
+};
+
 /// Current trowser IPC protocol version.
 ///
 /// Version 5 added [`BackendPreference`] to `Open` and `Navigate` and the
-/// `native_backend` capability.
-pub const PROTOCOL_VERSION: u16 = 5;
+/// `native_backend` capability. Version 6 added visual page mode:
+/// [`Request::VisualSnapshot`], [`Request::VisualInput`], [`Response::Visual`]
+/// and the `visual_frames` capability.
+pub const PROTOCOL_VERSION: u16 = 6;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +97,9 @@ pub struct ProtocolCapabilities {
     pub image_previews: bool,
     /// Server can host tabs on the native (`bmux_html`) backend.
     pub native_backend: bool,
+    /// Server sends native tabs' cell layout as [`VisualFrame`]s and
+    /// dispatches visual-mode input to their documents.
+    pub visual_frames: bool,
 }
 
 /// Which browser backend a new tab should run on.
@@ -98,7 +110,8 @@ pub enum BackendPreference {
     Cdp,
     /// The native (`bmux_html`) backend.
     Native,
-    /// Native for `file://` URLs and local paths, CDP otherwise.
+    /// Native unless the site is configured for CDP, with a CDP fallback
+    /// when the native engine cannot load or render the page.
     Auto,
 }
 
@@ -181,6 +194,22 @@ pub enum Request {
     },
     /// Requests graceful daemon shutdown.
     Shutdown,
+    /// Lays the active (native) tab out on `viewport`'s cells and returns its
+    /// visual frame, as a delta against frame `base` when the daemon still
+    /// has it.
+    VisualSnapshot {
+        viewport: ViewportHint,
+        base: Option<u64>,
+    },
+    /// Dispatches `events` in order (in document cells of the visual layout)
+    /// to the active native tab's document, follows what they activate
+    /// (links, GET form submissions, script navigation; events after a
+    /// navigation are dropped) and returns the new frame.
+    VisualInput {
+        events: Vec<InputEvent>,
+        viewport: ViewportHint,
+        base: Option<u64>,
+    },
 }
 
 /// Server response sent to a client request.
@@ -202,6 +231,8 @@ pub enum Response {
     Ok,
     /// Error response.
     Error { message: String },
+    /// Visual page mode frame response.
+    Visual(Box<VisualUpdate>),
 }
 
 /// Daemon status information.
@@ -305,12 +336,96 @@ mod tests {
     }
 
     #[test]
+    fn visual_requests_round_trip_with_bmux_codec() {
+        use bmux_html_models::{CellPoint, InputEvent, Modifiers, NodeId};
+        let viewport = super::ViewportHint::from_terminal_cells(80, 22);
+        for request in [
+            Request::VisualSnapshot {
+                viewport,
+                base: None,
+            },
+            Request::VisualSnapshot {
+                viewport,
+                base: Some(7),
+            },
+            Request::VisualInput {
+                events: vec![InputEvent::Click {
+                    point: CellPoint::new(3, 40),
+                }],
+                viewport,
+                base: Some(8),
+            },
+            Request::VisualInput {
+                events: vec![InputEvent::Key {
+                    key: "Enter".to_string(),
+                    modifiers: Modifiers::default(),
+                }],
+                viewport,
+                base: None,
+            },
+            Request::VisualInput {
+                events: vec![
+                    InputEvent::Focus {
+                        node: Some(NodeId(42)),
+                    },
+                    InputEvent::Text {
+                        text: "typed".to_string(),
+                    },
+                ],
+                viewport,
+                base: None,
+            },
+        ] {
+            let encoded = encode_request(&request).expect("encode request");
+            assert_eq!(decode_request(&encoded).expect("decode request"), request);
+        }
+    }
+
+    #[test]
+    fn visual_responses_round_trip_with_bmux_codec() {
+        use crate::visual::tests::snapshot;
+        let base = snapshot("second band");
+        let next = snapshot("edited band");
+        for frame in [
+            crate::VisualFrame::full(&base, 1),
+            crate::VisualFrame::delta(&next, 2, Some((1, &base))),
+        ] {
+            let response = Response::Visual(Box::new(crate::VisualUpdate {
+                tab_id: trowser_session_models::TabId::new("tab-0"),
+                url: "file:///tmp/page.html".to_string(),
+                title: "Visual".to_string(),
+                frame,
+                focus: Some(bmux_html_models::NodeId(2)),
+                navigated: false,
+                notice: Some("form posts are not supported yet".to_string()),
+                reveal: None,
+            }));
+            let encoded = encode_response(&response).expect("encode response");
+            let decoded = decode_response(&encoded).expect("decode response");
+            assert_eq!(decoded, response);
+            let Response::Visual(update) = decoded else {
+                unreachable!("decoded a visual response")
+            };
+            let rebuilt = update.frame.apply(Some(&base)).expect("apply");
+            assert_eq!(
+                rebuilt,
+                if update.frame.base.is_some() {
+                    next.clone()
+                } else {
+                    base.clone()
+                }
+            );
+        }
+    }
+
+    #[test]
     fn hello_with_native_capability_round_trips() {
         let response = Response::Hello(ServerHello {
             protocol_version: super::PROTOCOL_VERSION,
             capabilities: ProtocolCapabilities {
                 semantic_snapshots: true,
                 native_backend: true,
+                visual_frames: true,
                 ..ProtocolCapabilities::default()
             },
         });

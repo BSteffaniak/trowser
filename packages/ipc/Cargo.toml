@@ -12,6 +12,9 @@ version     = { workspace = true }
 
 [dependencies]
 bmux_codec             = { workspace = true, features = ["serde", "stable"] }
+# Engine-neutral layout snapshot and input models (plain serde data, no engine
+# code), shared with the client's bmux_html_view painter.
+bmux_html_models       = { workspace = true, features = ["serde"] }
 serde                  = { workspace = true, features = ["derive"] }
 trowser_render         = { workspace = true }
 trowser_session_models = { workspace = true }
@@ -20,6 +23,7 @@ trowser_session_models = { workspace = true }
 default = []
 fail-on-warnings = [
     "bmux_codec/fail-on-warnings",
+    "bmux_html_models/fail-on-warnings",
     "trowser_render/fail-on-warnings",
     "trowser_session_models/fail-on-warnings",
 ]

@@ -32,7 +32,10 @@
 use std::collections::BTreeMap;
 
 use bmux_html::HtmlEngine;
-use bmux_html::models::{NetworkPolicy, PagePolicy, ResourceLimits, ScriptPolicy};
+use bmux_html::models::{
+    DispatchOutcome, InputEvent, LayoutSnapshot, NetworkPolicy, PagePolicy, ResourceLimits,
+    ScriptPolicy, Viewport,
+};
 use switchy_thread::sync::{Mutex, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
@@ -47,6 +50,7 @@ pub mod extract;
 pub mod fetch;
 pub mod host;
 pub mod inspect;
+pub mod visual;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
 pub use extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page};
@@ -55,6 +59,7 @@ pub use fetch::{
     path_to_file_url,
 };
 pub use host::{DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, host_for};
+pub use visual::{get_submission_url, sanitize_snapshot};
 
 /// Native backend errors.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -435,6 +440,39 @@ impl NativeBrowser {
                 text: text.to_string(),
             },
         )
+    }
+
+    /// Lay `tab`'s document out on a `cols` x `rows` cell viewport for visual
+    /// page mode, with every page-controlled string sanitized. Blocks on the
+    /// document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn visual_layout(
+        &self,
+        tab: &TabId,
+        cols: u16,
+        rows: u16,
+    ) -> Result<LayoutSnapshot, NativeError> {
+        let snapshot = self
+            .host
+            .layout(tab, Viewport::new(cols.max(1), rows.max(1)))?;
+        let mut snapshot = LayoutSnapshot::clone(&snapshot);
+        sanitize_snapshot(&mut snapshot);
+        Ok(snapshot)
+    }
+
+    /// Deliver visual-mode input to `tab`'s document: hit testing, default
+    /// actions, focus, text editing and script listeners run in the engine.
+    /// Links, form submissions and script navigation come back as
+    /// activations for the caller to carry out. Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine fails.
+    pub fn dispatch(&self, tab: &TabId, event: InputEvent) -> Result<DispatchOutcome, NativeError> {
+        self.host.dispatch(tab, event)
     }
 
     /// Drop `tab`'s document and history. Returns whether it had a document.

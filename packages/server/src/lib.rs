@@ -4,6 +4,8 @@
 
 //! Daemon runtime for trowser.
 
+mod visual;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -112,6 +114,9 @@ struct TabEntry {
     lifecycle: TabLifecycle,
     last_active_seq: u64,
     engine: TabEngine,
+    /// Visual-mode input changed the document since `cached_page` was
+    /// extracted.
+    semantic_stale: bool,
 }
 
 impl TabEntry {
@@ -123,6 +128,7 @@ impl TabEntry {
             lifecycle: TabLifecycle::Awake,
             last_active_seq,
             engine,
+            semantic_stale: false,
         }
     }
 
@@ -134,6 +140,7 @@ impl TabEntry {
             lifecycle: TabLifecycle::Sleeping,
             last_active_seq,
             engine,
+            semantic_stale: false,
         }
     }
 
@@ -142,6 +149,7 @@ impl TabEntry {
         self.title.clone_from(&page.title);
         self.cached_page = Some(page);
         self.lifecycle = TabLifecycle::Awake;
+        self.semantic_stale = false;
         self.last_active_seq = last_active_seq;
     }
 }
@@ -153,6 +161,9 @@ struct ServerState {
     next_tab_id: u64,
     activity_seq: u64,
     canceled_requests: BTreeSet<String>,
+    /// The visual frame last sent per native tab.
+    visual: BTreeMap<TabId, visual::VisualBase>,
+    next_visual_generation: u64,
 }
 
 impl ServerState {
@@ -208,6 +219,7 @@ impl TrowserServer {
             media_elements: true,
             image_previews: true,
             native_backend: cfg!(feature = "native"),
+            visual_frames: cfg!(feature = "native"),
         }
     }
 
@@ -343,6 +355,14 @@ impl TrowserServer {
                 self.shutdown.notify_waiters();
                 Response::Ok
             }
+            Request::VisualSnapshot { viewport, base } => {
+                self.handle_visual_snapshot(viewport, base).await
+            }
+            Request::VisualInput {
+                events,
+                viewport,
+                base,
+            } => self.handle_visual_input(events, viewport, base).await,
         }
     }
 
@@ -650,6 +670,7 @@ impl TrowserServer {
         let cached_page = tab.cached_page.clone();
         let needs_refresh = cached_page.as_ref().is_none_or(|page| {
             tab.lifecycle.is_sleeping()
+                || tab.semantic_stale
                 || semantic_viewport.is_some_and(|viewport| page.viewport != Some(viewport))
         });
         let url = tab.url.clone();
@@ -830,14 +851,39 @@ impl TrowserServer {
         url: &str,
         viewport: Option<SemanticViewport>,
     ) -> SemanticPage {
-        let page = self
-            .reload_page(&tab_id, url, viewport)
-            .await
-            .unwrap_or_else(|error| error_page(url, &error.to_string()));
+        // A native tab still holding its document is extracted again, keeping
+        // its state (form input, scripts, visual-mode edits); anything else
+        // reloads.
+        let page = match self.native_reextract(&tab_id, viewport).await {
+            Some(page) => page,
+            None => self
+                .reload_page(&tab_id, url, viewport)
+                .await
+                .unwrap_or_else(|error| error_page(url, &error.to_string())),
+        };
         self.store_page_state(tab_id, page.clone()).await;
         self.sleep_excess_tabs().await;
         let _ = self.save_session_to_disk().await;
         page
+    }
+
+    /// Extract a native tab's live document again, when it has one.
+    async fn native_reextract(
+        &self,
+        tab_id: &TabId,
+        viewport: Option<SemanticViewport>,
+    ) -> Option<SemanticPage> {
+        if self.tab_engine(tab_id).await != TabEngine::Native {
+            return None;
+        }
+        let native = self.native.lock().await.clone()?;
+        if !native.has_tab(tab_id) {
+            return None;
+        }
+        let tab = tab_id.clone();
+        run_blocking(move || native.extract(&tab, viewport))
+            .await
+            .ok()
     }
 
     async fn store_page(&self, tab_id: TabId, page: SemanticPage) -> Response {
@@ -886,6 +932,7 @@ impl TrowserServer {
         let cached_page = tab.cached_page.clone();
         let needs_refresh = cached_page.as_ref().is_none_or(|page| {
             tab.lifecycle.is_sleeping()
+                || tab.semantic_stale
                 || semantic_viewport.is_some_and(|viewport| page.viewport != Some(viewport))
         });
         let url = tab.url.clone();
@@ -1319,6 +1366,10 @@ impl TrowserServer {
             for tab_id in tab_ids {
                 native.close_tab(tab_id);
             }
+        }
+        let mut state = self.state.lock().await;
+        for tab_id in tab_ids {
+            state.visual.remove(tab_id);
         }
     }
 

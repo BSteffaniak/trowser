@@ -70,6 +70,7 @@ trowser_terminal       = { version = "0.0.1-alpha.0", default-features = false, 
 # Shared dependencies from bmux
 bmux_codec          = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_codec", default-features = false }
 bmux_html           = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_html", default-features = false }
+bmux_html_models    = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_html_models", default-features = false }
 bmux_image          = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_image", default-features = false }
 bmux_keyboard       = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_keyboard", default-features = false }
 bmux_text_edit      = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_text_edit", default-features = false }

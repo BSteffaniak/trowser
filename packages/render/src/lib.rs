@@ -805,6 +805,23 @@ pub fn sanitize_terminal_text(input: &str) -> String {
         .collect()
 }
 
+/// Replaces every control character (newlines and tabs included) with as
+/// many spaces as its UTF-8 length, so byte offsets into the text stay
+/// valid. For text whose clusters are addressed by byte ranges, such as the
+/// runs of a cell layout.
+#[must_use]
+pub fn mask_terminal_controls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if ch.is_control() {
+            out.extend(std::iter::repeat_n(' ', ch.len_utf8()));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Sanitizes every text-bearing field in a page.
 #[must_use]
 pub fn sanitize_page(page: &SemanticPage) -> SemanticPage {
@@ -921,9 +938,18 @@ impl Sanitize for Link {
 mod tests {
     use super::{
         Block, BlockId, BlockKind, Container, Control, ControlKind, ImagePreview, SemanticPage,
-        SemanticRegion, Table, TableCell, TableRow, TextRun, TextStyle, sanitize_page,
-        sanitize_terminal_text,
+        SemanticRegion, Table, TableCell, TableRow, TextRun, TextStyle, mask_terminal_controls,
+        sanitize_page, sanitize_terminal_text,
     };
+
+    #[test]
+    fn masking_controls_keeps_byte_offsets() {
+        let text = "a\u{1b}[2Jb\u{9b}c\td";
+        let masked = mask_terminal_controls(text);
+        assert_eq!(masked.len(), text.len());
+        assert_eq!(masked, "a [2Jb  c d");
+        assert!(!masked.chars().any(char::is_control));
+    }
 
     #[test]
     fn reads_intrinsic_png_dimensions() {

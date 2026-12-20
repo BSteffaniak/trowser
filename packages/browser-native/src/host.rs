@@ -10,7 +10,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bmux_html::models::{ErrorKind, NodeId, PagePolicy, Viewport};
+use bmux_html::models::{
+    DispatchOutcome, ErrorKind, InputEvent, LayoutSnapshot, NodeId, PagePolicy, Viewport,
+};
 use bmux_html::{Document, HtmlEngine, Page};
 use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_browser::{InspectRequest, InspectedElement};
@@ -109,6 +111,20 @@ pub trait TabHost: Send + Sync {
     /// * The tab has no document, the engine fails, or the target does not
     ///   support the edit.
     fn edit(&self, tab: &TabId, edit: DomEdit) -> Result<(), NativeError>;
+
+    /// Lay `tab`'s document out on `viewport` for painting.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine fails or has crashed.
+    fn layout(&self, tab: &TabId, viewport: Viewport) -> Result<Arc<LayoutSnapshot>, NativeError>;
+
+    /// Deliver `event` (in cells of the latest layout) to `tab`'s document.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine fails or has crashed.
+    fn dispatch(&self, tab: &TabId, event: InputEvent) -> Result<DispatchOutcome, NativeError>;
 
     /// Drop `tab`'s document. Returns whether it had one.
     fn close(&self, tab: &TabId) -> bool;
@@ -318,6 +334,27 @@ impl TabHost for ThreadTabHost {
                 apply_edit(&mut *page, &edit)
             })
             .map_err(|error| engine_error(&error))?
+    }
+
+    fn layout(&self, tab: &TabId, viewport: Viewport) -> Result<Arc<LayoutSnapshot>, NativeError> {
+        profiling::scope!("native_visual_layout");
+        let hosted = self.tab(tab)?;
+        let snapshot = hosted.document.layout(viewport);
+        if let Some(error) = &snapshot.error
+            && error.kind == ErrorKind::Crashed
+        {
+            return Err(engine_error(error));
+        }
+        Ok(snapshot)
+    }
+
+    fn dispatch(&self, tab: &TabId, event: InputEvent) -> Result<DispatchOutcome, NativeError> {
+        profiling::scope!("native_dispatch");
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .dispatch(event)
+            .map_err(|error| engine_error(&error))
     }
 
     fn close(&self, tab: &TabId) -> bool {
