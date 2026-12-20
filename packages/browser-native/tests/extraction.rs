@@ -349,3 +349,21 @@ fn page_text_is_sanitized() {
     );
     assert!(json.contains("Hi[31m"), "{json}");
 }
+
+/// Prints the native page of `TROWSER_FIXTURE` (default `article`) with
+/// block geometry, for debugging extraction differences.
+#[test]
+#[ignore = "debugging aid"]
+fn dump_fixture() {
+    let name = std::env::var("TROWSER_FIXTURE").unwrap_or_else(|_| "article".to_string());
+    let page = extract(&name);
+    for (block, line) in page.blocks.iter().zip(outline(&page).lines()) {
+        let layout = block.layout.map_or_else(String::new, |layout| {
+            format!(
+                "@{},{} {}x{}",
+                layout.x, layout.y, layout.width, layout.height
+            )
+        });
+        println!("{:>4} {layout:<24} {line}", block.id.0);
+    }
+}

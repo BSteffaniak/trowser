@@ -569,8 +569,23 @@ impl Walker<'_> {
 
     // ---- geometry ----------------------------------------------------------
 
+    /// A node's box from the latest layout. Elements without a box of their
+    /// own (table rows) report the union of their children's boxes.
     fn rect(&self, node: NodeId) -> Option<CellRect> {
-        self.page.node_rect(node)
+        self.rect_within(node, 0)
+    }
+
+    fn rect_within(&self, node: NodeId, depth: usize) -> Option<CellRect> {
+        if let Some(rect) = self.page.node_rect(node) {
+            return Some(rect);
+        }
+        if depth >= 3 {
+            return None;
+        }
+        self.element_children(node)
+            .into_iter()
+            .filter_map(|child| self.rect_within(child, depth + 1))
+            .reduce(union)
     }
 
     fn to_layout(&self, rect: CellRect) -> BlockLayout {
@@ -589,13 +604,7 @@ impl Walker<'_> {
     fn range_layout(&self, first: NodeId, last: NodeId) -> Option<BlockLayout> {
         let a = self.rect(first)?;
         let b = self.rect(last).unwrap_or(a);
-        let (col, row) = (a.col.min(b.col), a.row.min(b.row));
-        Some(self.to_layout(CellRect::new(
-            col,
-            row,
-            a.right().max(b.right()) - col,
-            a.bottom().max(b.bottom()) - row,
-        )))
+        Some(self.to_layout(union(a, b)))
     }
 
     fn is_big_image(&self, node: NodeId) -> bool {
@@ -1965,6 +1974,17 @@ fn media_kind(tag: &str) -> MediaKind {
         "object" => MediaKind::Object,
         _ => MediaKind::Unknown,
     }
+}
+
+/// The smallest rectangle holding both.
+fn union(a: CellRect, b: CellRect) -> CellRect {
+    let (col, row) = (a.col.min(b.col), a.row.min(b.row));
+    CellRect::new(
+        col,
+        row,
+        a.right().max(b.right()) - col,
+        a.bottom().max(b.bottom()) - row,
+    )
 }
 
 fn heading_level(tag: &str) -> Option<u8> {
