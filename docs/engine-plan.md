@@ -269,7 +269,21 @@ has no JavaScript, no WASM guest, and no external parsing, layout, or rendering 
   ER diagrams: cycle removal, layer assignment, crossing minimization, coordinate assignment,
   orthogonal / spline edge routing, and subgraph clusters. Sequence and timeline layout is linear;
   Gantt is time-axis; pie / quadrant / XY are charts; mindmap and gitGraph use tree layout.
-- **Output** from one diagram scene model:
+- **Library-first layering**: parsing is the core and has no display opinions. It produces the
+  public typed AST per diagram plus a diagram-neutral `Graph` (nodes, edges, ports, nested
+  groups, direction, semantic shapes, styles) for every graph-shaped diagram, so any consumer can
+  render it however it likes. Everything below is an opt-in Cargo feature:
+  - `layout`: the crate's own layout → `Scene`;
+  - `svg` / `cells`: the built-in renderers;
+  - `arrange`: lay out the `Graph` with `bmux_arrange`, the layered layout bdag, b9s and bcode
+    atlas already use;
+  - `plane`: a first-class adapter to `bmux_tui_components`' plane, an interactive pannable /
+    foldable graph;
+  - `compat`: the old `bmux_mermaid_render` API.
+  The crate's own layered layout and `bmux_arrange` overlap. A follow-up merges them into one
+  layered layout in `bmux_arrange` (network simplex, Brandes–Köpf, and per-subgraph direction,
+  added to arrange's zones, folds and incremental stability).
+- **Built-in output** from one diagram scene model (features `svg` / `cells`):
   - a cell-native rendering (box drawing plus text) for terminals;
   - an SVG / display list drawn by `bmux_svg` / `bmux_raster` for image-capable terminals and the
     web engine;
