@@ -49,71 +49,11 @@ pub fn sanitize_snapshot(snapshot: &mut LayoutSnapshot) {
     }
 }
 
-/// The URL a GET form submission navigates to: `action` (or `current` when
-/// the form has none) with its query replaced by the `application/x-www-form-urlencoded`
-/// `fields`. Fragments are dropped, as browsers do.
-#[must_use]
-pub fn get_submission_url(
-    current: &str,
-    action: Option<&str>,
-    fields: &[(String, String)],
-) -> String {
-    let target = action
-        .filter(|action| !action.is_empty())
-        .unwrap_or(current);
-    let target = target.split('#').next().unwrap_or(target);
-    let target = target.split('?').next().unwrap_or(target);
-    let query = fields
-        .iter()
-        .map(|(name, value)| format!("{}={}", form_encode(name), form_encode(value)))
-        .collect::<Vec<_>>()
-        .join("&");
-    format!("{target}?{query}")
-}
-
-/// `application/x-www-form-urlencoded` byte serialization.
-fn form_encode(text: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        match byte {
-            b' ' => out.push('+'),
-            b'*' | b'-' | b'.' | b'_' | b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' => {
-                out.push(char::from(byte));
-            }
-            _ => {
-                let _ = write!(out, "%{byte:02X}");
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use bmux_html::models::{CellPoint, LayoutSnapshot, NodeId, TextCluster, TextRun};
 
     use super::sanitize_snapshot;
-
-    #[test]
-    fn get_submissions_replace_the_query() {
-        let fields = vec![
-            ("q".to_string(), "rust & c++".to_string()),
-            ("lang".to_string(), "é".to_string()),
-        ];
-        assert_eq!(
-            super::get_submission_url(
-                "https://x.test/a?old=1#top",
-                Some("https://x.test/search?x=2"),
-                &fields
-            ),
-            "https://x.test/search?q=rust+%26+c%2B%2B&lang=%C3%A9"
-        );
-        assert_eq!(
-            super::get_submission_url("https://x.test/a?old=1#top", None, &[]),
-            "https://x.test/a?"
-        );
-    }
 
     #[test]
     fn page_text_is_masked_without_moving_clusters() {

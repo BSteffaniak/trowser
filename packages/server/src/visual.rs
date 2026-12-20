@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use trowser_browser_native::{HistoryMode, get_submission_url};
+use trowser_browser_native::{FormSubmission, HistoryMode};
 use trowser_ipc::layout::{Activation, CellRect, InputEvent, LayoutSnapshot, NodeId};
 use trowser_ipc::{Response, ViewportHint, VisualFrame, VisualUpdate};
 use trowser_session_models::TabId;
@@ -30,6 +30,15 @@ struct InputResult {
     notice: Option<String>,
     reveal: Option<CellRect>,
     focus: Option<NodeId>,
+}
+
+/// Where visual input sends the tab.
+#[derive(Debug)]
+enum Navigation {
+    /// A link or script navigation.
+    Url(String),
+    /// A form submission.
+    Form(FormSubmission),
 }
 
 /// The fragment of `href` when it points into the document at `current`.
@@ -93,50 +102,13 @@ impl TrowserServer {
                 };
                 result.focus = outcome.focus;
                 changed |= !outcome.dirty.is_clean();
-                for activation in outcome.activations {
-                    match activation {
-                        Activation::Link { href, .. } | Activation::Navigate { href } => {
-                            if let Some(fragment) = same_document_fragment(&current, &href) {
-                                result.reveal = self.visual_anchor(&tab_id, fragment).await;
-                            } else {
-                                target.get_or_insert(href);
-                            }
-                        }
-                        Activation::Submit {
-                            action,
-                            method,
-                            fields,
-                            ..
-                        } => {
-                            if method == "get" {
-                                target.get_or_insert_with(|| {
-                                    get_submission_url(&current, action.as_deref(), &fields)
-                                });
-                            } else {
-                                result.notice = Some(format!(
-                                    "{} form submission is not supported by the native backend yet",
-                                    method.to_ascii_uppercase()
-                                ));
-                            }
-                        }
-                        Activation::Toggled { .. } | Activation::HostMessage { .. } => {}
-                    }
-                }
+                target = self
+                    .follow_activations(&tab_id, &current, outcome.activations, &mut result)
+                    .await;
             }
-            if let Some(url) = target {
-                let viewport = Some(viewport.semantic_viewport());
-                match self
-                    .native_load(&tab_id, &url, HistoryMode::Push, viewport)
-                    .await
-                {
-                    Ok(page) => {
-                        self.store_page_state(tab_id.clone(), page).await;
-                        self.forget_visual(&tab_id).await;
-                        result.navigated = true;
-                        result.focus = None;
-                    }
-                    Err(error) => result.notice = Some(format!("could not open {url}: {error}")),
-                }
+            if let Some(navigation) = target {
+                self.visual_navigate(&tab_id, navigation, viewport, &mut result)
+                    .await;
             } else if changed {
                 self.mark_semantic_stale(&tab_id).await;
             }
@@ -144,6 +116,112 @@ impl TrowserServer {
         }
         .await;
         visual_response(result)
+    }
+
+    /// Carry out what the document reported: same-document fragments scroll
+    /// (`result.reveal`); the first link, script navigation or form
+    /// submission is returned for the caller to navigate to.
+    async fn follow_activations(
+        &self,
+        tab_id: &TabId,
+        current: &str,
+        activations: Vec<Activation>,
+        result: &mut InputResult,
+    ) -> Option<Navigation> {
+        let mut target = None;
+        for activation in activations {
+            if target.is_some() {
+                break;
+            }
+            match activation {
+                Activation::Link { href, .. } | Activation::Navigate { href } => {
+                    if let Some(fragment) = same_document_fragment(current, &href) {
+                        result.reveal = self.visual_anchor(tab_id, fragment).await;
+                    } else {
+                        target = Some(Navigation::Url(href));
+                    }
+                }
+                Activation::Submit {
+                    form,
+                    action,
+                    method,
+                    fields,
+                } => {
+                    let submission = match self.native_browser().await {
+                        Ok(native) => {
+                            let tab = tab_id.clone();
+                            run_blocking(move || {
+                                native.form_submission(
+                                    &tab,
+                                    form,
+                                    action.as_deref(),
+                                    &method,
+                                    fields,
+                                )
+                            })
+                            .await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    match submission {
+                        Ok(Some(submission)) => target = Some(Navigation::Form(submission)),
+                        Ok(None) => {}
+                        Err(error) => {
+                            result.notice = Some(format!("could not submit the form: {error}"));
+                        }
+                    }
+                }
+                Activation::Toggled { .. } | Activation::HostMessage { .. } => {}
+            }
+        }
+        target
+    }
+
+    /// Navigate the tab to `navigation`, adding a history entry.
+    async fn visual_navigate(
+        &self,
+        tab_id: &TabId,
+        navigation: Navigation,
+        viewport: ViewportHint,
+        result: &mut InputResult,
+    ) {
+        let viewport = Some(viewport.semantic_viewport());
+        let loaded = match &navigation {
+            Navigation::Url(url) => {
+                self.native_load(tab_id, url, HistoryMode::Push, viewport)
+                    .await
+            }
+            Navigation::Form(submission) => self.native_submit(tab_id, submission, viewport).await,
+        };
+        match loaded {
+            Ok(page) => {
+                self.store_page_state(tab_id.clone(), page).await;
+                self.forget_visual(tab_id).await;
+                result.navigated = true;
+                result.focus = None;
+            }
+            Err(error) => {
+                result.notice = Some(match navigation {
+                    Navigation::Url(url) => format!("could not open {url}: {error}"),
+                    Navigation::Form(submission) => {
+                        format!("could not submit to {}: {error}", submission.action)
+                    }
+                });
+            }
+        }
+    }
+
+    /// Submit a form from `tab_id` and show the response in it.
+    async fn native_submit(
+        &self,
+        tab_id: &TabId,
+        submission: &FormSubmission,
+        viewport: Option<trowser_render::SemanticViewport>,
+    ) -> TabResult<trowser_render::SemanticPage> {
+        let native = self.native_browser().await?;
+        let document = native.submit(submission).await?;
+        let tab = tab_id.clone();
+        run_blocking(move || native.commit(&tab, &document, HistoryMode::Push, viewport)).await
     }
 
     /// Lay the tab out and build its frame against `base` when the daemon
@@ -382,6 +460,68 @@ mod native_tests {
         assert_eq!(clicked.title, "Next");
         let next = clicked.frame.apply(Some(&base.1)).expect("apply");
         assert!(next.runs.iter().any(|run| run.text.contains("Second")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Open `index` (with `next.html` beside it) in a native tab through the
+    /// daemon internals.
+    async fn native_server(name: &str, index: &str) -> (TrowserServer, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("trowser-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), index).unwrap();
+        std::fs::write(dir.join("next.html"), "<title>Next</title><h1>Second</h1>").unwrap();
+        let mut config = TrowserConfig::default();
+        config.browser.backend = BackendSelection::Cdp;
+        config.browser.native_scripts = false;
+        let server = TrowserServer::new(ConfigPaths::resolve(), config);
+        let tab = TabId::new("tab-0");
+        let url = path_to_file_url(&dir.join("index.html"));
+        let page = server
+            .open_engine_tab(TabEngine::Native, tab.clone(), &url, None)
+            .await
+            .expect("open");
+        server
+            .store_page_state_with(tab, page, Some(TabEngine::Native))
+            .await;
+        (server, dir)
+    }
+
+    #[tokio::test]
+    async fn post_forms_navigate_the_tab() {
+        let (server, dir) = native_server(
+            "visual-post",
+            "<title>Index</title><form method=post action=next.html>\
+             <input name=q value=x><button>Send</button></form>",
+        )
+        .await;
+        let viewport = ViewportHint::from_terminal_cells(60, 20);
+        let first = visual(
+            &server,
+            Request::VisualSnapshot {
+                viewport,
+                base: None,
+            },
+        )
+        .await;
+        let snapshot = first.frame.apply(None).expect("whole frame");
+        let button = snapshot
+            .focusables
+            .iter()
+            .find(|target| target.role == FocusRole::Button)
+            .expect("button")
+            .node;
+        let submitted = visual(
+            &server,
+            Request::VisualInput {
+                events: vec![InputEvent::Activate { node: button }],
+                viewport,
+                base: Some(first.frame.generation),
+            },
+        )
+        .await;
+        assert_eq!(submitted.notice, None);
+        assert!(submitted.navigated);
+        assert_eq!(submitted.title, "Next");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

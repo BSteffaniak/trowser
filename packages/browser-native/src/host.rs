@@ -126,6 +126,18 @@ pub trait TabHost: Send + Sync {
     /// * The tab has no document, or the engine fails or has crashed.
     fn dispatch(&self, tab: &TabId, event: InputEvent) -> Result<DispatchOutcome, NativeError>;
 
+    /// The value of attribute `name` of element `node` in `tab`'s document.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn attribute(
+        &self,
+        tab: &TabId,
+        node: NodeId,
+        name: &str,
+    ) -> Result<Option<String>, NativeError>;
+
     /// Drop `tab`'s document. Returns whether it had one.
     fn close(&self, tab: &TabId) -> bool;
 
@@ -354,6 +366,20 @@ impl TabHost for ThreadTabHost {
         hosted
             .document
             .dispatch(event)
+            .map_err(|error| engine_error(&error))
+    }
+
+    fn attribute(
+        &self,
+        tab: &TabId,
+        node: NodeId,
+        name: &str,
+    ) -> Result<Option<String>, NativeError> {
+        let hosted = self.tab(tab)?;
+        let name = name.to_string();
+        hosted
+            .document
+            .with_page(move |hosted| hosted.page.borrow().attribute(node, &name))
             .map_err(|error| engine_error(&error))
     }
 

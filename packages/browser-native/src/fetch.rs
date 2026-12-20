@@ -14,6 +14,7 @@ use switchy_http::native::Client;
 use switchy_http_wire::{Url, redirect};
 
 use crate::NativeError;
+use crate::form::FormBody;
 
 /// Bounds applied to every fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,10 +119,31 @@ impl Fetcher {
     ///   exceeds the size limit.
     /// * The response is not HTML or text.
     pub async fn fetch(&self, url: &str) -> Result<FetchedDocument, NativeError> {
+        self.navigate(url, None).await
+    }
+
+    /// Submit a form: POST `body` to `url` and fetch the document it answers
+    /// with, following redirects (303, and 301/302 after a POST, continue as
+    /// a GET without the body; 307 and 308 repeat the POST). A local file
+    /// cannot receive a POST: it is loaded instead, as browsers do for
+    /// `file:` actions.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::fetch`].
+    pub async fn post(&self, url: &str, body: FormBody) -> Result<FetchedDocument, NativeError> {
+        self.navigate(url, Some(body)).await
+    }
+
+    async fn navigate(
+        &self,
+        url: &str,
+        body: Option<FormBody>,
+    ) -> Result<FetchedDocument, NativeError> {
         match classify(url) {
             Location::Local(path) => read_local(&path, self.limits.max_bytes),
             Location::Http => {
-                let response = self.fetch_http(url).await?;
+                let response = self.fetch_http(url, body).await?;
                 let kind = content_kind(&response.content_type).ok_or_else(|| {
                     NativeError::UnsupportedContent(response.content_type.clone())
                 })?;
@@ -171,7 +193,7 @@ impl Fetcher {
         }
         let fetcher = self.clone();
         let url = url.to_string();
-        let response = run_blocking(async move { fetcher.fetch_http(&url).await })?;
+        let response = run_blocking(async move { fetcher.fetch_http(&url, None).await })?;
         if response.status >= 400 {
             return Err(NativeError::Fetch(format!(
                 "HTTP status {}",
@@ -182,27 +204,41 @@ impl Fetcher {
     }
 
     /// One bounded HTTP exchange, following redirects, under the deadline.
-    async fn fetch_http(&self, url: &str) -> Result<HttpResponse, NativeError> {
+    async fn fetch_http(
+        &self,
+        url: &str,
+        body: Option<FormBody>,
+    ) -> Result<HttpResponse, NativeError> {
         let deadline = self.limits.timeout;
-        switchy_async::time::timeout(deadline, self.exchange(url))
+        switchy_async::time::timeout(deadline, self.exchange(url, body))
             .await
             .map_err(|_| NativeError::Fetch(format!("timed out after {deadline:?}")))?
     }
 
-    async fn exchange(&self, url: &str) -> Result<HttpResponse, NativeError> {
+    /// One request (a POST when `body` is given), then its redirects.
+    async fn exchange(
+        &self,
+        url: &str,
+        mut body: Option<FormBody>,
+    ) -> Result<HttpResponse, NativeError> {
         let client = self
             .client
             .as_ref()
             .ok_or_else(|| NativeError::Fetch("TLS is unavailable on this platform".to_string()))?;
         let mut current = Url::parse(url).map_err(|error| NativeError::Fetch(error.to_string()))?;
+        let mut method = if body.is_some() { "POST" } else { "GET" }.to_string();
         let mut followed = 0;
         loop {
-            let response = client
-                .request_to("GET", current.clone())
-                .header(
-                    "accept",
-                    "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
-                )
+            let mut request = client.request_to(&method, current.clone()).header(
+                "accept",
+                "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+            );
+            if let Some(body) = &body {
+                request = request
+                    .header("content-type", &body.content_type)
+                    .body(body.bytes.clone());
+            }
+            let response = request
                 .send()
                 .await
                 .map_err(|error| NativeError::Fetch(error.to_string()))?;
@@ -210,7 +246,7 @@ impl Fetcher {
             let location = response.headers().get("location").map(str::to_owned);
             match redirect::next_hop(
                 &current,
-                "GET",
+                &method,
                 status,
                 location.as_deref(),
                 followed,
@@ -219,6 +255,10 @@ impl Fetcher {
             ) {
                 Ok(Some(hop)) => {
                     drop(response);
+                    if !hop.keep_body {
+                        body = None;
+                    }
+                    method = hop.method;
                     current = hop.url;
                     followed += 1;
                     continue;

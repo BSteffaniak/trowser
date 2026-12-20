@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 
 use bmux_html::HtmlEngine;
 use bmux_html::models::{
-    DispatchOutcome, InputEvent, LayoutSnapshot, NetworkPolicy, PagePolicy, ResourceLimits,
+    DispatchOutcome, InputEvent, LayoutSnapshot, NetworkPolicy, NodeId, PagePolicy, ResourceLimits,
     ScriptPolicy, Viewport,
 };
 use switchy_thread::sync::{Mutex, PoisonError};
@@ -48,6 +48,7 @@ use trowser_session_models::{ActionId, TabId};
 mod assets;
 pub mod extract;
 pub mod fetch;
+pub mod form;
 pub mod host;
 pub mod inspect;
 pub mod visual;
@@ -58,8 +59,9 @@ pub use fetch::{
     ContentKind, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
     path_to_file_url,
 };
+pub use form::{FormBody, FormEnctype, FormMethod, FormSubmission, get_submission_url};
 pub use host::{DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, host_for};
-pub use visual::{get_submission_url, sanitize_snapshot};
+pub use visual::sanitize_snapshot;
 
 /// Native backend errors.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -266,6 +268,69 @@ impl NativeBrowser {
         )?;
         self.record(tab, &document.url, history);
         Ok(())
+    }
+
+    /// The navigation a form submission activation in `tab` stands for: its
+    /// action (the tab's URL when the form has none), method and fields,
+    /// with the `enctype` read from the form element. Blocks on the document
+    /// worker. Returns `None` for `method="dialog"`, which does not navigate.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn form_submission(
+        &self,
+        tab: &TabId,
+        form: NodeId,
+        action: Option<&str>,
+        method: &str,
+        fields: Vec<(String, String)>,
+    ) -> Result<Option<FormSubmission>, NativeError> {
+        let method = match method {
+            "post" => FormMethod::Post,
+            "dialog" => return Ok(None),
+            _ => FormMethod::Get,
+        };
+        let enctype = match method {
+            FormMethod::Post => {
+                FormEnctype::parse(self.host.attribute(tab, form, "enctype")?.as_deref())
+            }
+            FormMethod::Get => FormEnctype::UrlEncoded,
+        };
+        let action = action
+            .filter(|action| !action.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.current_url(tab))
+            .unwrap_or_default();
+        Ok(Some(FormSubmission {
+            action,
+            method,
+            enctype,
+            fields,
+        }))
+    }
+
+    /// Fetch the document a form submission navigates to: a GET of the
+    /// action with the fields as its query, or a POST of the encoded fields
+    /// (redirects are followed; see [`Fetcher::post`]). Commit it with
+    /// [`Self::commit`] and [`HistoryMode::Push`] to add a history entry.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Fetcher::fetch`].
+    pub async fn submit(
+        &self,
+        submission: &FormSubmission,
+    ) -> Result<FetchedDocument, NativeError> {
+        profiling::scope!("native_submit");
+        match submission.method {
+            FormMethod::Get => self.fetcher.fetch(&submission.get_url()).await,
+            FormMethod::Post => {
+                self.fetcher
+                    .post(&submission.post_url(), submission.body())
+                    .await
+            }
+        }
     }
 
     /// Extract `tab`'s current page. Blocks on the document worker.
