@@ -805,10 +805,11 @@ pub fn sanitize_terminal_text(input: &str) -> String {
         .collect()
 }
 
-/// Replaces every control character (newlines and tabs included) with as
-/// many spaces as its UTF-8 length, so byte offsets into the text stay
-/// valid. For text whose clusters are addressed by byte ranges, such as the
-/// runs of a cell layout.
+/// Replaces every control character with spaces, keeping byte offsets.
+///
+/// Each control character (newlines and tabs included) becomes as many
+/// spaces as its UTF-8 length, for text whose clusters are addressed by byte
+/// ranges, such as the runs of a cell layout.
 #[must_use]
 pub fn mask_terminal_controls(input: &str) -> String {
     let mut out = String::with_capacity(input.len());

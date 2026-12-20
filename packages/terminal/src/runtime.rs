@@ -8,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
+use bmux_html_models::InputEvent;
 use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_text_edit::TextEditBuffer;
 use bmux_tui::component::{Component, Constraints, EventCx, LayoutCx, LayoutNode};
@@ -39,6 +40,7 @@ use crate::items::{DocumentSource, Focus, ItemContext};
 use crate::keymap::{KeyAction, Keymap};
 use crate::layout::BrowserLayout;
 use crate::theme::DocumentTheme;
+use crate::visual::{VisualBase, VisualLoaded, VisualPage, VisualRequest, VisualSync, dom_key};
 
 /// Hit-id prefix of the close-all confirmation dialog's buttons.
 pub const CONFIRM_DIALOG_ID: &str = "chrome.confirm";
@@ -117,6 +119,20 @@ pub enum BrowserMessage {
         /// Request generation whose loading state should advance.
         generation: u64,
     },
+    /// A visual-mode frame arrived (already applied to its base).
+    VisualLoaded {
+        /// The frame and what the request did.
+        loaded: Box<VisualLoaded>,
+        /// Visual request generation, to reject stale completions.
+        generation: u64,
+    },
+    /// A visual-mode request failed (for example on a CDP tab).
+    VisualFailed {
+        /// Human-readable failure text.
+        message: String,
+        /// Visual request generation, to reject stale completions.
+        generation: u64,
+    },
     /// A browser command failed.
     Failed {
         /// Human-readable failure text.
@@ -176,6 +192,19 @@ pub enum BrowserAction {
     CloseTab,
     /// Close every daemon-owned browser tab.
     CloseAllTabs,
+    /// Visual page mode: lay the active native tab out on `cols` x `rows`
+    /// cells (after dispatching any input) and return its frame, as a delta of
+    /// `base` when the daemon still has it.
+    Visual {
+        /// What to do.
+        request: VisualRequest,
+        /// Body width in cells.
+        cols: u16,
+        /// Body height in cells.
+        rows: u16,
+        /// The frame the client holds.
+        base: Option<VisualBase>,
+    },
 }
 
 /// Prompt currently owned by the interactive trowser UI.
@@ -298,6 +327,9 @@ pub struct BrowserProgram {
     request_generation: u64,
     /// Page offset the browser was last synced to.
     synced_y: u32,
+    /// The visual page, once the daemon sent one.
+    pub visual: Option<VisualPage>,
+    sync: VisualSync,
 }
 
 impl BrowserProgram {
@@ -343,6 +375,8 @@ impl BrowserProgram {
             effect: None,
             request_generation: 0,
             synced_y,
+            visual: None,
+            sync: VisualSync::default(),
         };
         program.restore_page_position();
         program
@@ -444,6 +478,12 @@ impl BrowserProgram {
     /// Paint the document into `body`, remembering the layout for input routing.
     pub fn paint_document(&self, cx: &mut PaintCx<'_, '_>, body: Rect) {
         if body.is_empty() {
+            return;
+        }
+        if self.render_mode == RenderMode::Visual
+            && let Some(visual) = &self.visual
+        {
+            visual.paint(cx, body);
             return;
         }
         let source = self.source();
@@ -627,10 +667,17 @@ impl BrowserProgram {
                 // The runtime already resizes and resets the presenter; the
                 // list keeps its keyed position across the reflow.
                 self.terminal_size = *size;
+                if self.render_mode == RenderMode::Visual {
+                    return self.visual_request(VisualRequest::Snapshot);
+                }
                 Update::redraw()
             }
             Event::Key(_) | Event::Paste(_) if self.prompt.is_some() => {
                 self.handle_prompt_event(event)
+            }
+            Event::Key(stroke) if self.visual_typing() => self.handle_visual_typing(*stroke),
+            Event::Paste(text) if self.visual_typing() => {
+                self.visual_input(InputEvent::Text { text: text.clone() })
             }
             Event::Key(stroke) if self.hints.is_some() => self.handle_hint_key(*stroke),
             Event::Key(stroke) => self.handle_unprompted_key(*stroke),
@@ -643,6 +690,9 @@ impl BrowserProgram {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> Update<BrowserMessage> {
+        if let Some(update) = self.handle_visual_mouse(mouse) {
+            return update;
+        }
         let route = self.interaction_router.route(Event::Mouse(mouse));
         if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
             // Links and controls sit inside list items whose own hit regions
@@ -701,6 +751,12 @@ impl BrowserProgram {
             return Update::exit();
         }
         if stroke.key == KeyCode::Escape {
+            if self.render_mode == RenderMode::Visual
+                && let Some(visual) = self.visual.as_mut()
+                && visual.state.focus.take().is_some()
+            {
+                return self.visual_input(InputEvent::Focus { node: None });
+            }
             if self.focus.take().is_some() || !self.search_query.is_empty() {
                 self.search_query.clear();
                 self.refresh_search_marks();
@@ -716,6 +772,11 @@ impl BrowserProgram {
         let Some(action) = action else {
             return Update::none();
         };
+        if self.visual_active()
+            && let Some(update) = self.visual_key_action(action)
+        {
+            return update;
+        }
         match action {
             KeyAction::Quit => Update::exit(),
             KeyAction::NextTab => self.action(BrowserAction::NextTab),
@@ -726,12 +787,7 @@ impl BrowserProgram {
             KeyAction::PageUp => self.scroll(&VirtualListAction::PageRequested(-1)),
             KeyAction::Top => self.scroll(&VirtualListAction::EdgeRequested(Edge::Top)),
             KeyAction::Bottom => self.scroll(&VirtualListAction::EdgeRequested(Edge::Bottom)),
-            KeyAction::CycleRenderMode => {
-                self.render_mode = self.render_mode.next();
-                self.rebuild_document();
-                self.status = format!("{} mode", self.render_mode.label());
-                Update::redraw()
-            }
+            KeyAction::CycleRenderMode => self.cycle_render_mode(),
             KeyAction::OpenUrl => self.open_prompt(PromptState::OpenUrl, &self.page.url.clone()),
             KeyAction::Search => {
                 let query = self.search_query.clone();
@@ -1139,6 +1195,11 @@ impl BrowserProgram {
                     self.status.clear();
                     return Update::redraw();
                 }
+                if self.visual_active() {
+                    return self
+                        .visual_key_action(KeyAction::SearchNext)
+                        .unwrap_or_else(Update::redraw);
+                }
                 self.search(false, true)
             }
             Some(PromptState::ControlInput {
@@ -1181,6 +1242,252 @@ impl BrowserProgram {
         Update::redraw()
             .with_command(effect(action, generation, self.terminal_size))
             .with_subscription(loading_subscription(generation, self.spinner.interval()))
+    }
+}
+
+impl BrowserProgram {
+    /// Whether the visual page is shown.
+    fn visual_active(&self) -> bool {
+        self.render_mode == RenderMode::Visual && self.visual.is_some()
+    }
+
+    /// Whether keys go to the visual page's focused text control.
+    fn visual_typing(&self) -> bool {
+        self.visual_active() && self.visual.as_ref().is_some_and(|visual| visual.typing)
+    }
+
+    fn visual_rows(&self) -> u32 {
+        u32::from(self.layout().body.height.max(1))
+    }
+
+    /// Cycle reader → page → visual. Entering visual mode asks the daemon
+    /// for the layout; leaving it refreshes the semantic page when visual
+    /// input may have changed the document.
+    fn cycle_render_mode(&mut self) -> Update<BrowserMessage> {
+        let leaving_visual = self.render_mode == RenderMode::Visual;
+        self.render_mode = self.render_mode.next();
+        self.rebuild_document();
+        self.status = format!("{} mode", self.render_mode.label());
+        if self.render_mode == RenderMode::Visual {
+            return self.visual_request(VisualRequest::Snapshot);
+        }
+        if leaving_visual {
+            self.sync.pending.clear();
+            if std::mem::take(&mut self.sync.semantic_stale) {
+                return self.action(BrowserAction::LoadActiveSnapshot);
+            }
+        }
+        Update::redraw()
+    }
+
+    /// Send a visual request, or queue it behind the one in flight (input
+    /// keeps its order; a layout request is merged into the next one).
+    fn visual_request(&mut self, request: VisualRequest) -> Update<BrowserMessage> {
+        if let VisualRequest::Input(_) = &request {
+            self.sync.semantic_stale = true;
+        }
+        if self.sync.in_flight {
+            match request {
+                VisualRequest::Snapshot => self.sync.refresh = true,
+                VisualRequest::Input(events) => self.sync.pending.extend(events),
+            }
+            return Update::redraw();
+        }
+        let body = self.layout().body;
+        let action = BrowserAction::Visual {
+            request,
+            cols: body.width.max(1),
+            rows: body.height.max(1),
+            base: self.visual.as_ref().map(|visual| visual.base.clone()),
+        };
+        self.pending_action = Some(action.clone());
+        let Some(effect) = self.effect.clone() else {
+            return Update::redraw();
+        };
+        self.sync.generation = self.sync.generation.saturating_add(1);
+        self.sync.in_flight = true;
+        self.sync.refresh = false;
+        Update::redraw().with_command(effect(action, self.sync.generation, self.terminal_size))
+    }
+
+    fn visual_input(&mut self, event: InputEvent) -> Update<BrowserMessage> {
+        self.visual_request(VisualRequest::Input(vec![event]))
+    }
+
+    fn visual_loaded(&mut self, loaded: VisualLoaded) -> Update<BrowserMessage> {
+        self.sync.in_flight = false;
+        let rows = self.visual_rows();
+        let visual = self
+            .visual
+            .get_or_insert_with(|| VisualPage::new(loaded.base.clone()));
+        visual.update(&loaded, rows);
+        if !loaded.tabs.is_empty() {
+            self.set_tabs(loaded.tabs);
+        }
+        if let Some(notice) = loaded.notice {
+            self.status = notice;
+        } else if loaded.navigated {
+            self.status = loaded.title;
+        }
+        if loaded.navigated {
+            // Input typed for the old document does not apply to the new one.
+            self.sync.pending.clear();
+            self.sync.semantic_stale = true;
+        }
+        if !self.sync.pending.is_empty() {
+            let events = std::mem::take(&mut self.sync.pending);
+            return self.visual_request(VisualRequest::Input(events));
+        }
+        if self.sync.refresh {
+            return self.visual_request(VisualRequest::Snapshot);
+        }
+        Update::redraw()
+    }
+
+    fn visual_failed(&mut self, message: String) -> Update<BrowserMessage> {
+        self.sync.in_flight = false;
+        self.sync.pending.clear();
+        if self.render_mode == RenderMode::Visual {
+            // The tab cannot be shown visually (a CDP tab, say): go back to
+            // reading it.
+            self.render_mode = RenderMode::Reader;
+            self.visual = None;
+            self.rebuild_document();
+        }
+        self.status = message;
+        Update::redraw()
+    }
+
+    /// Wheel scrolling and clicks on the visual page.
+    fn handle_visual_mouse(&mut self, mouse: MouseEvent) -> Option<Update<BrowserMessage>> {
+        if !self.visual_active() {
+            return None;
+        }
+        let body = self.layout().body;
+        if !body.contains(mouse.position) {
+            return None;
+        }
+        let rows = self.visual_rows();
+        let visual = self.visual.as_mut()?;
+        match mouse.kind {
+            MouseEventKind::ScrollUp => {
+                visual.scroll_by(rows, -i64::from(bmux_html_view::WHEEL_ROWS));
+                Some(Update::redraw())
+            }
+            MouseEventKind::ScrollDown => {
+                visual.scroll_by(rows, i64::from(bmux_html_view::WHEEL_ROWS));
+                Some(Update::redraw())
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                if let Some(href) = visual.link_at(body, mouse.position) {
+                    self.status = href.to_string();
+                }
+                let click = self.visual.as_ref()?.click_at(body, mouse.position)?;
+                Some(self.visual_input(click))
+            }
+            _ => Some(Update::none()),
+        }
+    }
+
+    /// Keys while a text control has focus go to the document; Escape stops
+    /// typing and Tab moves on.
+    fn handle_visual_typing(&mut self, stroke: KeyStroke) -> Update<BrowserMessage> {
+        if stroke.modifiers.ctrl && stroke.key == KeyCode::Char('c') {
+            return Update::exit();
+        }
+        match stroke.key {
+            KeyCode::Escape => {
+                if let Some(visual) = self.visual.as_mut() {
+                    visual.typing = false;
+                }
+                self.status = "visual mode".to_string();
+                Update::redraw()
+            }
+            KeyCode::Tab => self
+                .visual_key_action(if stroke.modifiers.shift {
+                    KeyAction::PreviousAction
+                } else {
+                    KeyAction::NextAction
+                })
+                .unwrap_or_else(Update::none),
+            _ => dom_key(stroke).map_or_else(Update::none, |event| self.visual_input(event)),
+        }
+    }
+
+    /// Key actions that mean something else on the visual page: scrolling
+    /// and search are local, focus moves through the page's focus targets
+    /// and activation goes to the document.
+    fn visual_key_action(&mut self, action: KeyAction) -> Option<Update<BrowserMessage>> {
+        let rows = self.visual_rows();
+        let page = i64::from(rows.saturating_sub(2).max(1));
+        let visual = self.visual.as_mut()?;
+        let update = match action {
+            KeyAction::ScrollDown => {
+                visual.scroll_by(rows, 1);
+                Update::redraw()
+            }
+            KeyAction::ScrollUp => {
+                visual.scroll_by(rows, -1);
+                Update::redraw()
+            }
+            KeyAction::PageDown => {
+                visual.scroll_by(rows, page);
+                Update::redraw()
+            }
+            KeyAction::PageUp => {
+                visual.scroll_by(rows, -page);
+                Update::redraw()
+            }
+            KeyAction::Top => {
+                visual.scroll_to_edge(rows, false);
+                Update::redraw()
+            }
+            KeyAction::Bottom => {
+                visual.scroll_to_edge(rows, true);
+                Update::redraw()
+            }
+            KeyAction::NextAction | KeyAction::PreviousAction => {
+                let backwards = action == KeyAction::PreviousAction;
+                let Some(event) = visual.focus_next(rows, backwards) else {
+                    self.status = "nothing to focus".to_string();
+                    return Some(Update::redraw());
+                };
+                self.status = if visual.typing {
+                    "typing: Esc to stop, Tab for the next field".to_string()
+                } else {
+                    String::new()
+                };
+                self.visual_input(event)
+            }
+            KeyAction::Activate => {
+                let focus = visual.state.focus?;
+                if visual.focused_role() == Some(bmux_html_models::FocusRole::Input) {
+                    visual.typing = true;
+                    self.status = "typing: Esc to stop, Tab for the next field".to_string();
+                    return Some(Update::redraw());
+                }
+                self.visual_input(InputEvent::Activate { node: focus })
+            }
+            KeyAction::FollowHint => {
+                self.status =
+                    "link hints are reader and page mode only; use Tab or click".to_string();
+                Update::redraw()
+            }
+            KeyAction::SearchNext | KeyAction::SearchPrevious => {
+                if self.search_query.is_empty() {
+                    self.status = "no search query".to_string();
+                } else if !visual.find(
+                    &self.search_query,
+                    rows,
+                    action == KeyAction::SearchPrevious,
+                ) {
+                    self.status = format!("not found: {}", self.search_query);
+                }
+                Update::redraw()
+            }
+            _ => return None,
+        };
+        Some(update)
     }
 }
 
@@ -1318,6 +1625,7 @@ const fn action_status(action: &BrowserAction) -> &'static str {
         }
         BrowserAction::CloseTab => "closing tab",
         BrowserAction::CloseAllTabs => "closing all tabs",
+        BrowserAction::Visual { .. } => "rendering",
     }
 }
 
@@ -1342,7 +1650,14 @@ impl Program for BrowserProgram {
                 self.pending_action = None;
                 self.status.clear();
                 self.loading = false;
-                Update::redraw().cancel_subscription(SubscriptionKey::new("browser.loading"))
+                self.sync.semantic_stale = false;
+                let update = if self.render_mode == RenderMode::Visual {
+                    // A new document (or tab) in visual mode: lay it out.
+                    self.visual_request(VisualRequest::Snapshot)
+                } else {
+                    Update::redraw()
+                };
+                update.cancel_subscription(SubscriptionKey::new("browser.loading"))
             }
             RuntimeEvent::Message(BrowserMessage::ScrollSynced { page, generation })
                 if generation == self.request_generation && !self.loading =>
@@ -1361,6 +1676,15 @@ impl Program for BrowserProgram {
             {
                 Update::redraw()
             }
+            RuntimeEvent::Message(BrowserMessage::VisualLoaded { loaded, generation })
+                if generation == self.sync.generation =>
+            {
+                self.visual_loaded(*loaded)
+            }
+            RuntimeEvent::Message(BrowserMessage::VisualFailed {
+                message,
+                generation,
+            }) if generation == self.sync.generation => self.visual_failed(message),
             RuntimeEvent::Message(BrowserMessage::Failed {
                 message,
                 generation,
@@ -1648,5 +1972,165 @@ mod tests {
             .update(RuntimeEvent::Terminal(bmux_tui::event::Event::Key(ctrl_c)))
             .unwrap();
         assert_eq!(update.lifecycle, Lifecycle::Exit);
+    }
+
+    fn visual_snapshot(rows: u32) -> bmux_html_models::LayoutSnapshot {
+        use bmux_html_models::{
+            Band, CellPoint, CellRect, FocusRole, Focusable, LayoutSnapshot, NodeId, TextCluster,
+            TextRun, TextRunKind, TextStyle,
+        };
+        let run = |row: u32, text: &str| TextRun {
+            node: NodeId(u64::from(row) + 10),
+            context: NodeId(u64::from(row) + 10),
+            origin: CellPoint::new(0, row),
+            text: text.to_string(),
+            clusters: (0..text.len())
+                .map(|offset| TextCluster {
+                    offset: u32::try_from(offset).unwrap(),
+                    width: 1,
+                    text: u32::try_from(offset).unwrap()..u32::try_from(offset + 1).unwrap(),
+                })
+                .collect(),
+            source: 0..u32::try_from(text.len()).unwrap(),
+            style: TextStyle::default(),
+            background: None,
+            link: None,
+            kind: TextRunKind::Content,
+            clip: None,
+        };
+        let runs = (0..rows)
+            .map(|row| run(row, &format!("visual row {row}")))
+            .collect::<Vec<_>>();
+        LayoutSnapshot {
+            cols: 40,
+            rows,
+            bands: vec![Band {
+                rows: 0..rows,
+                runs: (0..rows).collect(),
+                signature: 1,
+                ..Band::default()
+            }],
+            runs,
+            focusables: vec![Focusable {
+                node: NodeId(99),
+                rect: CellRect::new(0, 2, 10, 1),
+                role: FocusRole::Input,
+                tab_index: 0,
+            }],
+            ..LayoutSnapshot::default()
+        }
+    }
+
+    fn last_visual(recorded: &Recorded) -> Option<crate::visual::VisualRequest> {
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|action| match action {
+                BrowserAction::Visual { request, .. } => Some(request.clone()),
+                _ => None,
+            })
+    }
+
+    fn load_visual(
+        program: &mut BrowserProgram,
+        snapshot: bmux_html_models::LayoutSnapshot,
+        frame: u64,
+    ) {
+        let generation = program.sync.generation;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::VisualLoaded {
+                loaded: Box::new(crate::visual::VisualLoaded {
+                    base: crate::visual::VisualBase {
+                        frame,
+                        snapshot: std::sync::Arc::new(snapshot),
+                    },
+                    url: "file:///page.html".to_string(),
+                    title: "Visual".to_string(),
+                    focus: None,
+                    navigated: false,
+                    notice: None,
+                    reveal: None,
+                    tabs: Vec::new(),
+                }),
+                generation,
+            }))
+            .unwrap();
+    }
+
+    #[test]
+    fn visual_mode_paints_the_layout_and_routes_input_to_the_document() {
+        use crate::visual::VisualRequest;
+        use bmux_html_models::{CellPoint, InputEvent, NodeId};
+
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        assert_eq!(program.render_mode, crate::RenderMode::Visual);
+        assert_eq!(last_visual(&recorded), Some(VisualRequest::Snapshot));
+
+        load_visual(&mut program, visual_snapshot(40), 1);
+        let buffer = paint(&mut program);
+        let body = program.layout().body;
+        assert_eq!(row_text(&buffer, body.y), "visual row 0");
+
+        // Scrolling is local.
+        let before = recorded.lock().unwrap().len();
+        key(&mut program, KeyCode::Char('j'));
+        let buffer = paint(&mut program);
+        assert_eq!(row_text(&buffer, body.y), "visual row 1");
+        assert_eq!(recorded.lock().unwrap().len(), before);
+
+        // Tab focuses the text field in the document and keys type into it,
+        // queued in order behind the request in flight.
+        key(&mut program, KeyCode::Tab);
+        assert_eq!(
+            last_visual(&recorded),
+            Some(VisualRequest::Input(vec![InputEvent::Focus {
+                node: Some(NodeId(99))
+            }]))
+        );
+        key(&mut program, KeyCode::Char('h'));
+        key(&mut program, KeyCode::Char('i'));
+        load_visual(&mut program, visual_snapshot(40), 2);
+        let Some(VisualRequest::Input(events)) = last_visual(&recorded) else {
+            panic!("typed keys were not sent");
+        };
+        assert_eq!(events.len(), 2);
+        assert!(matches!(&events[0], InputEvent::Key { key, .. } if key == "h"));
+        load_visual(&mut program, visual_snapshot(40), 3);
+
+        // Escape stops typing; a click goes to the document cell under it.
+        key(&mut program, KeyCode::Escape);
+        let click = bmux_tui::event::MouseEvent {
+            kind: bmux_tui::event::MouseEventKind::Up(bmux_tui::event::MouseButton::Left),
+            position: bmux_tui::geometry::Point::new(3, body.y + 1),
+            modifiers: bmux_tui::event::MouseModifiers::default(),
+        };
+        program
+            .update(RuntimeEvent::Terminal(bmux_tui::event::Event::Mouse(click)))
+            .unwrap();
+        assert!(matches!(
+            last_visual(&recorded),
+            Some(VisualRequest::Input(events))
+                if events == vec![InputEvent::Click { point: CellPoint::new(3, 2) }]
+        ));
+    }
+
+    #[test]
+    fn visual_mode_falls_back_to_reader_when_the_tab_cannot_be_shown() {
+        let (mut program, _recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        let generation = program.sync.generation;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::VisualFailed {
+                message: "visual mode needs a tab on the native backend".to_string(),
+                generation,
+            }))
+            .unwrap();
+        assert_eq!(program.render_mode, crate::RenderMode::Reader);
+        assert!(program.status.contains("native backend"));
     }
 }

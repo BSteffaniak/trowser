@@ -190,8 +190,7 @@ impl TrowserServer {
         let (url, title) = state
             .tabs
             .get(tab_id)
-            .map(|tab| (tab.url.clone(), tab.title.clone()))
-            .unwrap_or_default();
+            .map_or_else(Default::default, |tab| (tab.url.clone(), tab.title.clone()));
         drop(state);
         Ok(VisualUpdate {
             tab_id: tab_id.clone(),

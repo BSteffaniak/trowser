@@ -429,18 +429,7 @@ impl Walker<'_> {
             .any(|name| !matches!(self.property(node, name).as_str(), "visible" | ""));
         let position = self.property(node, "position");
         let positioned = matches!(position.as_str(), "absolute" | "fixed");
-        // Engines that lay out in CSS px report where the box really is (the
-        // cell grid clamps negative offsets to the first column); otherwise
-        // the computed insets tell.
-        let offscreen = positioned
-            && self.page.node_rect_px(node).map_or_else(
-                || {
-                    ["left", "top"].iter().any(|name| {
-                        parse_px(&self.property(node, name)).is_some_and(|value| value <= -500.0)
-                    })
-                },
-                |[x, y, width, height]| x + width <= 0.0 || y + height <= 0.0,
-            );
+        let offscreen = positioned && self.offscreen(node);
         let tiny = ["width", "height"]
             .iter()
             .all(|name| parse_px(&self.property(node, name)).is_some_and(|value| value <= 1.0));
@@ -462,16 +451,7 @@ impl Walker<'_> {
             let style = self.property(node, "font-style");
             style.starts_with("italic") || style.starts_with("oblique")
         };
-        let family = self.property(node, "font-family");
-        let monospace = if family.is_empty() {
-            // Engines that do not serialize `font-family` still report
-            // whether a monospace family was requested.
-            self.page
-                .computed_style(node)
-                .is_some_and(|style| style.text.monospace)
-        } else {
-            family.contains("mono")
-        };
+        let monospace = self.monospace(node);
         let strike = self
             .property(node, "text-decoration-line")
             .contains("line-through");
@@ -565,6 +545,34 @@ impl Walker<'_> {
     fn is_inline_level(&mut self, node: NodeId) -> bool {
         let display = self.style(node).display;
         display.starts_with("inline") || display == "ruby"
+    }
+
+    /// Whether a positioned element sits entirely above or left of the page.
+    /// Engines that lay out in CSS px report where the box really is (the
+    /// cell grid clamps negative offsets to the first column); otherwise the
+    /// computed insets tell.
+    fn offscreen(&mut self, node: NodeId) -> bool {
+        self.page.node_rect_px(node).map_or_else(
+            || {
+                ["left", "top"].iter().any(|name| {
+                    parse_px(&self.property(node, name)).is_some_and(|value| value <= -500.0)
+                })
+            },
+            |[x, y, width, height]| x + width <= 0.0 || y + height <= 0.0,
+        )
+    }
+
+    /// Whether a monospace font family applies. Engines that do not
+    /// serialize `font-family` still report whether one was requested.
+    fn monospace(&mut self, node: NodeId) -> bool {
+        let family = self.property(node, "font-family");
+        if family.is_empty() {
+            self.page
+                .computed_style(node)
+                .is_some_and(|style| style.text.monospace)
+        } else {
+            family.contains("mono")
+        }
     }
 
     fn preformatted(&mut self, node: NodeId) -> bool {

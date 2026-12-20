@@ -20,6 +20,7 @@ use trowser_terminal::layout::document_width;
 use trowser_terminal::runtime::{
     BrowserAction, BrowserEffect, BrowserMessage, BrowserProgram, SCROLL_SYNC_DELAY,
 };
+use trowser_terminal::visual::{VisualBase, VisualLoaded, VisualRequest};
 
 use crate::{
     activate_or_click_control, activate_or_follow_link, navigation_and_snapshot, snapshot_tab,
@@ -143,6 +144,15 @@ fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> 
         if let BrowserAction::ScrollTo(y_px) = action {
             return scroll_sync_command(client, y_px, generation, size);
         }
+        if let BrowserAction::Visual {
+            request,
+            cols,
+            rows,
+            base,
+        } = action
+        {
+            return visual_command(client, request, (cols, rows), base, generation);
+        }
         bmux_tui_runtime::Command::replace(
             bmux_tui_runtime::CommandKey::new("browser.navigation"),
             async move {
@@ -191,6 +201,83 @@ fn scroll_sync_command(
             })
         },
     )
+}
+
+/// One visual-mode request: input and/or a layout of the active native tab,
+/// applied to the frame the program holds.
+fn visual_command(
+    client: TrowserClient,
+    request: VisualRequest,
+    (cols, rows): (u16, u16),
+    base: Option<VisualBase>,
+    generation: u64,
+) -> bmux_tui_runtime::Command<BrowserMessage> {
+    bmux_tui_runtime::Command::replace(
+        bmux_tui_runtime::CommandKey::new("browser.visual"),
+        async move {
+            Some(
+                match visual_request(&client, request, (cols, rows), base).await {
+                    Ok(loaded) => BrowserMessage::VisualLoaded {
+                        loaded: Box::new(loaded),
+                        generation,
+                    },
+                    Err(error) => BrowserMessage::VisualFailed {
+                        message: error.to_string(),
+                        generation,
+                    },
+                },
+            )
+        },
+    )
+}
+
+async fn visual_request(
+    client: &TrowserClient,
+    request: VisualRequest,
+    (cols, rows): (u16, u16),
+    base: Option<VisualBase>,
+) -> Result<VisualLoaded> {
+    let viewport = ViewportHint::from_terminal_cells(cols, rows);
+    let base_frame = base.as_ref().map(|base| base.frame);
+    let request = match request {
+        VisualRequest::Snapshot => Request::VisualSnapshot {
+            viewport,
+            base: base_frame,
+        },
+        VisualRequest::Input(events) => Request::VisualInput {
+            events,
+            viewport,
+            base: base_frame,
+        },
+    };
+    let update = match client.send(&request).await? {
+        Response::Visual(update) => *update,
+        Response::Error { message } => anyhow::bail!(message),
+        unexpected => anyhow::bail!("unexpected visual response: {unexpected:?}"),
+    };
+    let held = base
+        .as_ref()
+        .filter(|base| Some(base.frame) == update.frame.base)
+        .map(|base| base.snapshot.as_ref());
+    let snapshot = update.frame.apply(held)?;
+    let tabs = if update.navigated {
+        list_tabs(client).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok(VisualLoaded {
+        base: VisualBase {
+            frame: update.frame.generation,
+            snapshot: Arc::new(snapshot),
+        },
+        url: update.url,
+        title: update.title,
+        focus: update.focus,
+        navigated: update.navigated,
+        notice: update.notice,
+        reveal: update.reveal,
+        tabs,
+    })
 }
 
 fn viewport_for(size: bmux_tui::geometry::Size) -> ViewportHint {
@@ -254,6 +341,10 @@ async fn execute_action(
         BrowserAction::CloseAllTabs => {
             crate::close_all_tabs(client).await?;
             Ok(crate::empty_page("Press o to open a URL."))
+        }
+        // Routed through `visual_command`.
+        BrowserAction::Visual { .. } => {
+            anyhow::bail!("visual requests are not page navigations")
         }
         BrowserAction::ActivateAction(action_id) => {
             navigation_and_snapshot(

@@ -11,6 +11,10 @@ repository  = { workspace = true }
 version     = { workspace = true }
 
 [dependencies]
+# Visual page mode paints the native engine's cell layout (engine-neutral
+# models; no engine code in the client).
+bmux_html_models = { workspace = true }
+bmux_html_view = { workspace = true }
 bmux_keyboard = { workspace = true }
 bmux_text_edit = { workspace = true }
 bmux_tui = { workspace = true }
@@ -36,6 +40,8 @@ tokio      = { workspace = true, features = ["macros", "rt"] }
 [features]
 default = []
 fail-on-warnings = [
+    "bmux_html_models/fail-on-warnings",
+    "bmux_html_view/fail-on-warnings",
     "bmux_keyboard/fail-on-warnings",
     "bmux_text_edit/fail-on-warnings",
     "bmux_tui/fail-on-warnings",

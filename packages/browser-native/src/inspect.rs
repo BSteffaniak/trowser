@@ -25,11 +25,12 @@ pub fn inspection_viewport(request: &InspectRequest) -> Viewport {
     .with_cell_px(cell)
 }
 
-/// Report the document element of a laid-out `page`, with the requested
-/// computed style properties and its border boxes in CSS pixels, as the
-/// engine lays the page out for scripts (`LayoutEngine::node_rect_px`:
-/// unsnapped, with proportional font metrics). Engines without pixel
-/// geometry report no boxes.
+/// Report the document element of a laid-out `page` with computed styles
+/// and CSS pixel border boxes.
+///
+/// Boxes are the engine's layout for scripts (`LayoutEngine::node_rect_px`:
+/// unsnapped, with proportional font metrics); engines without pixel
+/// geometry report none.
 pub fn inspect_document(page: &mut dyn Page, properties: &[String]) -> Option<InspectedElement> {
     let document = page.document();
     let root = page.children(document).into_iter().find(|&node| {

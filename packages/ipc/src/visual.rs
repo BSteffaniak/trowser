@@ -312,7 +312,7 @@ pub(crate) mod tests {
     }
 
     /// Two bands of two rows; one box spans both, each band has a run.
-    pub(crate) fn snapshot(second: &str) -> LayoutSnapshot {
+    pub fn snapshot(second: &str) -> LayoutSnapshot {
         let frame = LayoutBox {
             node: NodeId(1),
             rect: CellRect::new(0, 0, 20, 4),

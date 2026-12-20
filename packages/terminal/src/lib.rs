@@ -17,6 +17,7 @@ pub mod keymap;
 pub mod layout;
 pub mod runtime;
 pub mod theme;
+pub mod visual;
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -55,6 +56,9 @@ pub enum RenderMode {
     /// The whole page, with each run of navigation, header, footer and
     /// sidebar collapsed into one expandable line.
     Page,
+    /// The page as the native engine lays it out on the terminal grid
+    /// (native tabs only), painted from its cell layout.
+    Visual,
 }
 
 impl RenderMode {
@@ -63,7 +67,8 @@ impl RenderMode {
     pub const fn next(self) -> Self {
         match self {
             Self::Reader => Self::Page,
-            Self::Page => Self::Reader,
+            Self::Page => Self::Visual,
+            Self::Visual => Self::Reader,
         }
     }
 
@@ -73,6 +78,7 @@ impl RenderMode {
         match self {
             Self::Reader => "reader",
             Self::Page => "page",
+            Self::Visual => "visual",
         }
     }
 }
