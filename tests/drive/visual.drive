@@ -1,0 +1,27 @@
+# Visual page mode on a native tab: find through the engine (matches
+# counted and selected with n), link hints over the page's links and focus
+# targets, and a POST form submission that navigates with a history entry.
+#
+#   bmux drive run tests/drive/visual.drive --size 100x30,60x20
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/drive/pages/visual.html
+wait --text 'Needle one' --timeout 60
+press m m
+wait --text 'local file · visual' --timeout 30
+press /
+type 'needle' --enter
+wait --text 'match 1 of 2' --timeout 30
+press n
+wait --text 'match 2 of 2' --timeout 30
+expect --text 'Needle two is at the bottom'
+expect --no-text 'Jump to'
+press g
+press f
+expect --text 'follow: type a hint'
+press d
+wait --text 'Form received' --timeout 30
+expect --text 'local file · visual'
+press b
+wait --text 'Needle one' --timeout 30
+press q
+wait --exit
+expect --exit-code 0
