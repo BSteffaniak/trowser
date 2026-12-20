@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Timers</title></head>
+<body>
+<h1>Timers</h1>
+<p id="count">tick 0</p>
+<script>
+let ticks = 0;
+setInterval(() => {
+  ticks += 1;
+  document.getElementById("count").textContent = "tick " + ticks;
+}, 200);
+</script>
+</body>
+</html>

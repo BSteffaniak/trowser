@@ -286,6 +286,9 @@ async fn visual_request(
             .into_iter()
             .map(|found| PageMatch { rects: found.rects })
             .collect(),
+        wake: update
+            .wake_ms
+            .map(|ms| std::time::Duration::from_millis(u64::from(ms))),
         tabs,
     })
 }

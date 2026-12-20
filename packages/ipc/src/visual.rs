@@ -278,6 +278,10 @@ pub struct VisualUpdate {
     /// Matches of the request's `find` query in this frame, in document
     /// order (empty without a query).
     pub matches: Vec<VisualMatch>,
+    /// The document has timers or animation frames scheduled: ask for the
+    /// next frame after this many milliseconds to see them run. The daemon
+    /// keeps ticking the tab between requests while they keep coming.
+    pub wake_ms: Option<u32>,
 }
 
 /// One match of a find query in a frame, found by the engine in the laid

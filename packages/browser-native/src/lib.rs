@@ -61,7 +61,9 @@ pub use fetch::{
     path_to_file_url,
 };
 pub use form::{FormBody, FormEnctype, FormMethod, FormSubmission, get_submission_url};
-pub use host::{DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, host_for};
+pub use host::{
+    DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, TickOutcome, host_for,
+};
 pub use visual::{find_in_layout, sanitize_snapshot};
 
 /// Native backend errors.
@@ -539,6 +541,16 @@ impl NativeBrowser {
     /// * The tab has no document, or the engine fails.
     pub fn dispatch(&self, tab: &TabId, event: InputEvent) -> Result<DispatchOutcome, NativeError> {
         self.host.dispatch(tab, event)
+    }
+
+    /// Run `tab`'s due timers and animation frames (see [`TabHost::tick`]).
+    /// Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn tick(&self, tab: &TabId) -> Result<TickOutcome, NativeError> {
+        self.host.tick(tab)
     }
 
     /// Drop `tab`'s document and history. Returns whether it had a document.

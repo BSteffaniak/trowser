@@ -9,9 +9,11 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bmux_html::models::{
-    DispatchOutcome, ErrorKind, InputEvent, LayoutSnapshot, NodeId, PagePolicy, Viewport,
+    Activation as DocumentActivation, DispatchOutcome, ErrorKind, InputEvent, LayoutSnapshot,
+    NodeId, PagePolicy, Viewport,
 };
 use bmux_html::{Document, HtmlEngine, Page};
 use switchy_thread::sync::{Mutex, PoisonError};
@@ -55,6 +57,19 @@ pub enum DomEdit {
         /// Its new value.
         text: String,
     },
+}
+
+/// What running a document's due timers did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TickOutcome {
+    /// Whether the document's layout or paint changed.
+    pub changed: bool,
+    /// Navigations and other activations scripts requested from timers or
+    /// animation frames, in order.
+    pub activations: Vec<DocumentActivation>,
+    /// How long until the document next needs a tick; `None` when nothing
+    /// is scheduled.
+    pub next_wake: Option<Duration>,
 }
 
 /// Hosts one document per tab.
@@ -138,6 +153,15 @@ pub trait TabHost: Send + Sync {
         name: &str,
     ) -> Result<Option<String>, NativeError>;
 
+    /// Run `tab`'s timers and animation frames that are due now (on the
+    /// document's own timeline, which starts when it loads) and report what
+    /// that changed and when the document next needs a tick.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn tick(&self, tab: &TabId) -> Result<TickOutcome, NativeError>;
+
     /// Drop `tab`'s document. Returns whether it had one.
     fn close(&self, tab: &TabId) -> bool;
 
@@ -170,6 +194,9 @@ const MAX_SETTLE_TICKS: usize = 64;
 struct HostedTab {
     document: Document,
     ids: Mutex<TabIds>,
+    /// The origin of the document's timeline (timers and animation
+    /// frames are scheduled in time since the document loaded).
+    loaded: Instant,
 }
 
 /// Hosts each tab's document on its own worker thread inside the daemon.
@@ -243,6 +270,7 @@ impl TabHost for ThreadTabHost {
         let hosted = Arc::new(HostedTab {
             document,
             ids: Mutex::new(TabIds::default()),
+            loaded: Instant::now(),
         });
         // The previous document (and its worker) is dropped here.
         self.tabs
@@ -381,6 +409,30 @@ impl TabHost for ThreadTabHost {
             .document
             .with_page(move |hosted| hosted.page.borrow().attribute(node, &name))
             .map_err(|error| engine_error(&error))
+    }
+
+    fn tick(&self, tab: &TabId) -> Result<TickOutcome, NativeError> {
+        profiling::scope!("native_tick");
+        let hosted = self.tab(tab)?;
+        let now = hosted.loaded.elapsed();
+        let dirty = hosted
+            .document
+            .tick(now)
+            .map_err(|error| engine_error(&error))?;
+        let activations = hosted
+            .document
+            .take_activations()
+            .map_err(|error| engine_error(&error))?;
+        let next_wake = hosted
+            .document
+            .next_wake()
+            .map_err(|error| engine_error(&error))?
+            .map(|wake| wake.saturating_sub(hosted.loaded.elapsed()));
+        Ok(TickOutcome {
+            changed: !dirty.is_clean(),
+            activations,
+            next_wake,
+        })
     }
 
     fn close(&self, tab: &TabId) -> bool {

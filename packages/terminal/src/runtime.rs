@@ -128,6 +128,12 @@ pub enum BrowserMessage {
         /// Visual request generation, to reject stale completions.
         generation: u64,
     },
+    /// Time to ask for the next frame of a visual page whose timers run.
+    VisualTick {
+        /// Visual request generation when it was scheduled; a newer request
+        /// makes it stale.
+        generation: u64,
+    },
     /// A visual-mode request failed (for example on a CDP tab).
     VisualFailed {
         /// Human-readable failure text.
@@ -1386,6 +1392,11 @@ impl BrowserProgram {
         if self.sync.refresh {
             return self.visual_request(VisualRequest::Snapshot);
         }
+        if let Some(wake) = loaded.wake {
+            // The page's timers run in the daemon; poll for their frames.
+            self.sync.semantic_stale = true;
+            return Update::redraw().with_command(visual_tick(wake, self.sync.generation));
+        }
         Update::redraw()
     }
 
@@ -1685,6 +1696,17 @@ fn hint_labels(count: usize) -> Vec<String> {
         .collect()
 }
 
+/// Ask for the next frame of a visual page after `wake`.
+fn visual_tick(wake: Duration, generation: u64) -> Command<BrowserMessage> {
+    Command::replace(
+        bmux_tui_runtime::CommandKey::new("browser.visual-tick"),
+        async move {
+            tokio::time::sleep(wake).await;
+            Some(BrowserMessage::VisualTick { generation })
+        },
+    )
+}
+
 fn loading_subscription(generation: u64, interval: Duration) -> Subscription<BrowserMessage> {
     Subscription::new(
         SubscriptionKey::new("browser.loading"),
@@ -1775,6 +1797,13 @@ impl Program for BrowserProgram {
                 if generation == self.sync.generation =>
             {
                 self.visual_loaded(*loaded)
+            }
+            RuntimeEvent::Message(BrowserMessage::VisualTick { generation })
+                if generation == self.sync.generation
+                    && !self.sync.in_flight
+                    && self.render_mode == RenderMode::Visual =>
+            {
+                self.visual_request(VisualRequest::Snapshot)
             }
             RuntimeEvent::Message(BrowserMessage::VisualFailed {
                 message,
@@ -2142,6 +2171,16 @@ mod tests {
         frame: u64,
         matches: Vec<crate::visual::PageMatch>,
     ) {
+        load_visual_full(program, snapshot, frame, matches, None);
+    }
+
+    fn load_visual_full(
+        program: &mut BrowserProgram,
+        snapshot: bmux_html_models::LayoutSnapshot,
+        frame: u64,
+        matches: Vec<crate::visual::PageMatch>,
+        wake: Option<std::time::Duration>,
+    ) {
         let generation = program.sync.generation;
         program
             .update(RuntimeEvent::Message(BrowserMessage::VisualLoaded {
@@ -2157,6 +2196,7 @@ mod tests {
                     notice: None,
                     reveal: None,
                     matches,
+                    wake,
                     tabs: Vec::new(),
                 }),
                 generation,
@@ -2371,5 +2411,53 @@ mod tests {
         key(&mut program, KeyCode::Char('f'));
         key(&mut program, KeyCode::Char('a'));
         assert!(program.visual.as_ref().unwrap().typing);
+    }
+
+    #[test]
+    fn visual_pages_with_timers_poll_for_frames() {
+        use crate::visual::VisualRequest;
+
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        load_visual_full(
+            &mut program,
+            visual_snapshot(40),
+            1,
+            Vec::new(),
+            Some(std::time::Duration::from_millis(100)),
+        );
+        let before = recorded.lock().unwrap().len();
+        // A stale tick (a newer request was sent since) does nothing.
+        let stale = program.sync.generation.wrapping_sub(1);
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::VisualTick {
+                generation: stale,
+            }))
+            .unwrap();
+        assert_eq!(recorded.lock().unwrap().len(), before);
+        let generation = program.sync.generation;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::VisualTick {
+                generation,
+            }))
+            .unwrap();
+        assert_eq!(recorded.lock().unwrap().len(), before + 1);
+        assert_eq!(last_visual(&recorded), Some(VisualRequest::Snapshot));
+        // Leaving visual mode stops polling and refreshes the reader view.
+        load_visual(&mut program, visual_snapshot(40), 2);
+        key(&mut program, KeyCode::Char('m'));
+        assert_eq!(
+            recorded.lock().unwrap().last(),
+            Some(&BrowserAction::LoadActiveSnapshot)
+        );
+        let generation = program.sync.generation;
+        let count = recorded.lock().unwrap().len();
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::VisualTick {
+                generation,
+            }))
+            .unwrap();
+        assert_eq!(recorded.lock().unwrap().len(), count);
     }
 }

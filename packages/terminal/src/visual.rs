@@ -73,6 +73,9 @@ pub struct VisualLoaded {
     pub reveal: Option<CellRect>,
     /// Matches of the search query sent with the request.
     pub matches: Vec<PageMatch>,
+    /// The document has timers scheduled: ask for the next frame after
+    /// this long.
+    pub wake: Option<std::time::Duration>,
     /// Daemon tab summaries after the request.
     pub tabs: Vec<trowser_session_models::TabSummary>,
 }

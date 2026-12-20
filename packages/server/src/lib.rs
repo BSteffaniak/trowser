@@ -274,6 +274,12 @@ struct ServerState {
     /// The visual frame last sent per native tab.
     visual: BTreeMap<TabId, visual::VisualBase>,
     next_visual_generation: u64,
+    /// The native tab a client shows in visual mode, whose timers and
+    /// animation frames the daemon keeps running while it is active.
+    visual_focus: Option<visual::VisualFocus>,
+    /// Activations timers requested per tab, carried out at its next visual
+    /// request.
+    visual_pending: BTreeMap<TabId, Vec<trowser_ipc::layout::Activation>>,
 }
 
 impl ServerState {
@@ -294,6 +300,8 @@ pub struct TrowserServer {
     /// The native backend, created on first use.
     native: Arc<Mutex<Option<Arc<NativeBrowser>>>>,
     shutdown: Arc<Notify>,
+    /// Wakes the visual-mode timer ticker; it is started on first use.
+    ticker: Arc<visual::VisualTicker>,
 }
 
 impl TrowserServer {
@@ -307,6 +315,7 @@ impl TrowserServer {
             browser: Arc::new(Mutex::new(None)),
             native: Arc::new(Mutex::new(None)),
             shutdown: Arc::new(Notify::new()),
+            ticker: Arc::default(),
         }
     }
 

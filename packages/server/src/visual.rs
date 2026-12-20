@@ -4,6 +4,10 @@
 //! client's input to the document.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use tokio::sync::Notify;
 
 use trowser_browser_native::{FormSubmission, HistoryMode, find_in_layout};
 use trowser_ipc::layout::{Activation, CellRect, InputEvent, LayoutSnapshot, NodeId};
@@ -21,6 +25,37 @@ pub struct VisualBase {
     pub snapshot: Arc<LayoutSnapshot>,
     /// The element the document focused, as last reported.
     pub focus: Option<NodeId>,
+}
+
+/// How long a visual request keeps the daemon ticking its tab's timers.
+/// Clients poll at most [`MAX_POLL`] apart while the document has timers,
+/// so the lease outlives the gap between polls.
+const TICK_LEASE: Duration = Duration::from_secs(5);
+/// The shortest gap between two ticks of the focused visual tab, which
+/// bounds the CPU a busy animation loop costs (about 30 ticks a second).
+const MIN_TICK_INTERVAL: Duration = Duration::from_millis(33);
+/// The shortest and longest delay the client is told to wait before asking
+/// for the next frame of a document with scheduled timers.
+const MIN_POLL: Duration = Duration::from_millis(100);
+const MAX_POLL: Duration = Duration::from_secs(1);
+
+/// The native tab a client shows in visual mode.
+#[derive(Debug, Clone)]
+pub struct VisualFocus {
+    /// The tab.
+    pub tab: TabId,
+    /// When ticking stops unless another visual request renews it.
+    pub lease_until: Instant,
+}
+
+/// Runs the focused visual tab's timers and animation frames while the
+/// client is idle. Only the active tab, while a client keeps asking for its
+/// visual frames, is ticked; background tabs and tabs shown in reader mode
+/// are paused (their timers run when they are next shown).
+#[derive(Debug, Default)]
+pub struct VisualTicker {
+    wake: Notify,
+    started: AtomicBool,
 }
 
 /// What visual input led to, besides a new layout.
@@ -74,10 +109,13 @@ impl TrowserServer {
     ) -> Response {
         let result = async {
             let tab_id = self.active_native_tab().await?;
-            let result = InputResult {
+            self.renew_tick_lease(&tab_id).await;
+            let mut result = InputResult {
                 find,
                 ..InputResult::default()
             };
+            self.follow_timer_activations(&tab_id, viewport, &mut result)
+                .await;
             self.visual_update(&tab_id, viewport, base, result).await
         }
         .await;
@@ -93,11 +131,18 @@ impl TrowserServer {
     ) -> Response {
         let result = async {
             let tab_id = self.active_native_tab().await?;
+            self.renew_tick_lease(&tab_id).await;
             let native = self.native_awake(&tab_id, None).await?;
             let mut result = InputResult {
                 find,
                 ..InputResult::default()
             };
+            self.follow_timer_activations(&tab_id, viewport, &mut result)
+                .await;
+            if result.navigated {
+                // Input meant for the page a timer navigated away from.
+                return self.visual_update(&tab_id, viewport, base, result).await;
+            }
             let current = native.current_url(&tab_id).unwrap_or_default();
             let mut target = None;
             let mut changed = false;
@@ -244,11 +289,17 @@ impl TrowserServer {
         result: InputResult,
     ) -> TabResult<VisualUpdate> {
         let native = self.native_awake(tab_id, None).await?;
-        let snapshot = {
+        // Catch up on timers due since the last tick, then lay out.
+        let (tick, snapshot) = {
             let (native, tab) = (Arc::clone(&native), tab_id.clone());
             let (cols, rows) = (viewport.width_cells, viewport.height_cells);
-            Arc::new(run_blocking(move || native.visual_layout(&tab, cols, rows)).await?)
+            run_blocking(move || {
+                let tick = native.tick(&tab)?;
+                Ok((tick, native.visual_layout(&tab, cols, rows)?))
+            })
+            .await?
         };
+        let snapshot = Arc::new(snapshot);
         let matches = result
             .find
             .as_deref()
@@ -263,8 +314,21 @@ impl TrowserServer {
                     })
                     .collect()
             });
+        let wake_ms = tick.next_wake.map(poll_after);
         let mut state = self.state.lock().await;
         state.next_visual_generation = state.next_visual_generation.saturating_add(1);
+        if !tick.activations.is_empty() {
+            state
+                .visual_pending
+                .entry(tab_id.clone())
+                .or_default()
+                .extend(tick.activations);
+        }
+        if tick.changed
+            && let Some(tab) = state.tabs.get_mut(tab_id)
+        {
+            tab.semantic_stale = true;
+        }
         let generation = state.next_visual_generation;
         let previous = state.visual.get(tab_id);
         let frame = VisualFrame::delta(
@@ -304,6 +368,7 @@ impl TrowserServer {
             notice: result.notice,
             reveal: result.reveal,
             matches,
+            wake_ms,
         })
     }
 
@@ -330,6 +395,121 @@ impl TrowserServer {
             tab.semantic_stale = true;
         }
     }
+}
+
+impl TrowserServer {
+    /// Keep ticking `tab_id` for [`TICK_LEASE`], starting the ticker on
+    /// first use.
+    async fn renew_tick_lease(&self, tab_id: &TabId) {
+        self.state.lock().await.visual_focus = Some(VisualFocus {
+            tab: tab_id.clone(),
+            lease_until: Instant::now() + TICK_LEASE,
+        });
+        if !self.ticker.started.swap(true, Ordering::SeqCst) {
+            let server = self.clone();
+            tokio::spawn(async move { server.run_visual_ticker().await });
+        }
+        self.ticker.wake.notify_one();
+    }
+
+    /// The tab to tick now: the focused visual tab while its lease holds
+    /// and it is the active tab.
+    async fn ticking_tab(&self) -> Option<(TabId, Duration)> {
+        let mut state = self.state.lock().await;
+        let focus = state.visual_focus.clone()?;
+        let remaining = focus.lease_until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            state.visual_focus = None;
+            return None;
+        }
+        let shown = state.active_tab.as_ref() == Some(&focus.tab)
+            && state
+                .tabs
+                .get(&focus.tab)
+                .is_some_and(|tab| tab.engine == TabEngine::Native && !tab.lifecycle.is_sleeping());
+        drop(state);
+        shown.then_some((focus.tab, remaining))
+    }
+
+    /// Tick the focused visual tab whenever its document is due, until the
+    /// daemon exits.
+    async fn run_visual_ticker(self) {
+        loop {
+            let Some((tab_id, lease)) = self.ticking_tab().await else {
+                self.ticker.wake.notified().await;
+                continue;
+            };
+            let delay = match self.tick_tab(&tab_id).await {
+                Ok(Some(wake)) => wake.max(MIN_TICK_INTERVAL).min(lease),
+                // Nothing scheduled (or the engine failed): wait for the
+                // next visual request, or for the lease to run out.
+                Ok(None) | Err(_) => lease,
+            };
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                () = self.ticker.wake.notified() => {}
+            }
+        }
+    }
+
+    /// Run `tab_id`'s due timers, remember what they asked for, and return
+    /// how long until the document is due again.
+    async fn tick_tab(&self, tab_id: &TabId) -> TabResult<Option<Duration>> {
+        let native = self.native_browser().await?;
+        if !native.has_tab(tab_id) {
+            return Ok(None);
+        }
+        let tab = tab_id.clone();
+        let outcome = run_blocking(move || native.tick(&tab)).await?;
+        let mut state = self.state.lock().await;
+        if outcome.changed
+            && let Some(tab) = state.tabs.get_mut(tab_id)
+        {
+            tab.semantic_stale = true;
+        }
+        if !outcome.activations.is_empty() {
+            state
+                .visual_pending
+                .entry(tab_id.clone())
+                .or_default()
+                .extend(outcome.activations);
+        }
+        drop(state);
+        Ok(outcome.next_wake)
+    }
+
+    /// Navigations timers requested since the last request, carried out
+    /// now.
+    async fn follow_timer_activations(
+        &self,
+        tab_id: &TabId,
+        viewport: ViewportHint,
+        result: &mut InputResult,
+    ) {
+        let pending = self.state.lock().await.visual_pending.remove(tab_id);
+        let Some(activations) = pending else {
+            return;
+        };
+        let current = self
+            .native_browser()
+            .await
+            .ok()
+            .and_then(|native| native.current_url(tab_id))
+            .unwrap_or_default();
+        if let Some(navigation) = self
+            .follow_activations(tab_id, &current, activations, result)
+            .await
+        {
+            self.visual_navigate(tab_id, navigation, viewport, result)
+                .await;
+        }
+    }
+}
+
+/// How many milliseconds the client should wait before asking for the next
+/// frame of a document whose next timer is `wake` away.
+fn poll_after(wake: Duration) -> u32 {
+    u32::try_from(wake.clamp(MIN_POLL, MAX_POLL).as_millis()).unwrap_or(u32::MAX)
 }
 
 fn visual_response(result: TabResult<VisualUpdate>) -> Response {
@@ -389,6 +569,7 @@ mod native_tests {
                 "<title>Index</title><h1>Home</h1><p><a href=\"next.html\">Next</a></p>\
                  <form><input name=\"q\"></form>{filler}"
             ),
+            false,
         )
         .await;
         let viewport = ViewportHint::from_terminal_cells(60, 20);
@@ -476,14 +657,18 @@ mod native_tests {
     /// Open `index` (with `next.html` beside it) in a native tab through the
     /// daemon internals: the request handlers persist the session in the
     /// user's state directory.
-    async fn native_server(name: &str, index: &str) -> (TrowserServer, std::path::PathBuf) {
+    async fn native_server(
+        name: &str,
+        index: &str,
+        scripts: bool,
+    ) -> (TrowserServer, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("trowser-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.html"), index).unwrap();
         std::fs::write(dir.join("next.html"), "<title>Next</title><h1>Second</h1>").unwrap();
         let mut config = TrowserConfig::default();
         config.browser.backend = BackendSelection::Cdp;
-        config.browser.native_scripts = false;
+        config.browser.native_scripts = scripts;
         let server = TrowserServer::new(ConfigPaths::resolve(), config);
         let tab = TabId::new("tab-0");
         let url = path_to_file_url(&dir.join("index.html"));
@@ -503,6 +688,7 @@ mod native_tests {
             "visual-post",
             "<title>Index</title><form method=post action=next.html>\
              <input name=q value=x><button>Send</button></form>",
+            false,
         )
         .await;
         let viewport = ViewportHint::from_terminal_cells(60, 20);
@@ -544,6 +730,7 @@ mod native_tests {
             "visual-find",
             "<title>Find</title><h1>Searching</h1><p>One needle here.</p>\
              <p>Two NEEDLE words: needle.</p>",
+            false,
         )
         .await;
         let viewport = ViewportHint::from_terminal_cells(60, 20);
@@ -584,6 +771,85 @@ mod native_tests {
         )
         .await;
         assert_eq!(without.matches, Vec::new());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The focused visual tab's timers run in the daemon between requests:
+    /// a timer navigation is noticed without one and carried out at the
+    /// next frame.
+    #[cfg(feature = "native-scripts")]
+    #[tokio::test]
+    async fn the_daemon_ticks_the_focused_visual_tab() {
+        let (server, dir) = native_server(
+            "visual-ticker",
+            "<title>Index</title><p id=c>waiting</p><script>\
+             setTimeout(() => { location.href = 'next.html'; }, 300);\
+             </script>",
+            true,
+        )
+        .await;
+        let viewport = ViewportHint::from_terminal_cells(60, 20);
+        let first = visual(
+            &server,
+            Request::VisualSnapshot {
+                viewport,
+                base: None,
+                find: None,
+            },
+        )
+        .await;
+        assert_eq!(first.title, "Index");
+        let wake = first.wake_ms.expect("a timer is scheduled");
+        assert!((100..=1000).contains(&wake), "{wake}");
+        let tab = TabId::new("tab-0");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !server.state.lock().await.visual_pending.contains_key(&tab) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the ticker never ran the timer"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let next = visual(
+            &server,
+            Request::VisualSnapshot {
+                viewport,
+                base: Some(first.frame.generation),
+                find: None,
+            },
+        )
+        .await;
+        assert!(next.navigated);
+        assert_eq!(next.title, "Next");
+        assert_eq!(next.wake_ms, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Background tabs are not ticked.
+    #[tokio::test]
+    async fn only_the_active_leased_tab_ticks() {
+        let (server, dir) = native_server("visual-lease", "<title>Index</title>", false).await;
+        let tab = TabId::new("tab-0");
+        assert_eq!(server.ticking_tab().await, None);
+        server.renew_tick_lease(&tab).await;
+        server.state.lock().await.active_tab = Some(tab.clone());
+        assert_eq!(
+            server.ticking_tab().await.map(|(tab, _)| tab),
+            Some(tab.clone())
+        );
+        server.state.lock().await.active_tab = Some(TabId::new("tab-1"));
+        assert_eq!(server.ticking_tab().await, None);
+        server.state.lock().await.active_tab = Some(tab.clone());
+        server
+            .state
+            .lock()
+            .await
+            .visual_focus
+            .as_mut()
+            .unwrap()
+            .lease_until = std::time::Instant::now();
+        assert_eq!(server.ticking_tab().await, None);
+        assert!(server.state.lock().await.visual_focus.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

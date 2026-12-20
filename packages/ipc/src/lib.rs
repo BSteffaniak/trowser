@@ -415,6 +415,7 @@ mod tests {
                     source: 0..6,
                     rects: vec![bmux_html_models::CellRect::new(0, 2, 6, 1)],
                 }],
+                wake_ms: Some(250),
             }));
             let encoded = encode_response(&response).expect("encode response");
             let decoded = decode_response(&encoded).expect("decode response");
