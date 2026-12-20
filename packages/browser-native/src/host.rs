@@ -13,11 +13,13 @@ use std::sync::Arc;
 use bmux_html::models::{ErrorKind, NodeId, PagePolicy, Viewport};
 use bmux_html::{Document, HtmlEngine, Page};
 use switchy_thread::sync::{Mutex, PoisonError};
+use trowser_browser::{InspectRequest, InspectedElement};
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
 
 use crate::NativeError;
 use crate::extract::{ActionTarget, CellSize, TabIds, extract_page};
+use crate::inspect::{inspect_document, inspection_viewport};
 
 /// How tabs are isolated from each other and from the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -76,6 +78,19 @@ pub trait TabHost: Send + Sync {
         viewport: Option<SemanticViewport>,
     ) -> Result<SemanticPage, NativeError>;
 
+    /// Let `tab`'s document settle (timers due within the request's
+    /// `settle_ms` run), lay it out at the request's viewport and report its
+    /// document element with computed styles and border boxes.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine fails or has crashed.
+    fn inspect(
+        &self,
+        tab: &TabId,
+        request: &InspectRequest,
+    ) -> Result<Option<InspectedElement>, NativeError>;
+
     /// What `action` targets in `tab`'s document.
     ///
     /// # Errors
@@ -119,6 +134,9 @@ pub fn host_for(
         )),
     }
 }
+
+/// Timer ticks an inspection runs while its document settles.
+const MAX_SETTLE_TICKS: usize = 64;
 
 /// One tab's document.
 struct HostedTab {
@@ -236,6 +254,46 @@ impl TabHost for ThreadTabHost {
         *hosted.ids.lock().unwrap_or_else(PoisonError::into_inner) = ids;
         page.viewport = viewport;
         Ok(page)
+    }
+
+    fn inspect(
+        &self,
+        tab: &TabId,
+        request: &InspectRequest,
+    ) -> Result<Option<InspectedElement>, NativeError> {
+        profiling::scope!("native_inspect");
+        let hosted = self.tab(tab)?;
+        let viewport = inspection_viewport(request);
+        // The first layout starts the document's scripts.
+        let snapshot = hosted.document.layout(viewport);
+        if let Some(error) = &snapshot.error {
+            return Err(engine_error(error));
+        }
+        let settle = std::time::Duration::from_millis(u64::from(request.settle_ms));
+        for _ in 0..MAX_SETTLE_TICKS {
+            match hosted.document.next_wake() {
+                Ok(Some(wake)) if wake <= settle => {
+                    hosted
+                        .document
+                        .tick(wake)
+                        .map_err(|error| engine_error(&error))?;
+                }
+                Ok(_) => break,
+                Err(error) => return Err(engine_error(&error)),
+            }
+        }
+        let snapshot = hosted.document.layout(viewport);
+        if let Some(error) = &snapshot.error {
+            return Err(engine_error(error));
+        }
+        let properties = request.style_properties.clone();
+        hosted
+            .document
+            .with_page(move |hosted| {
+                let mut page = hosted.page.borrow_mut();
+                inspect_document(&mut *page, &properties, viewport.cell_px)
+            })
+            .map_err(|error| engine_error(&error))
     }
 
     fn action_target(

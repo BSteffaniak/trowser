@@ -3547,6 +3547,7 @@ name = "trowser_browser"
 version = "0.0.1-alpha.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
  "trowser_render",
  "trowser_session_models",

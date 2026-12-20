@@ -9,6 +9,13 @@ use thiserror::Error;
 use trowser_render::SemanticPage;
 use trowser_session_models::TabId;
 
+pub mod inspect;
+
+pub use inspect::{
+    DEFAULT_STYLE_PROPERTIES, InspectRequest, InspectedElement, InspectedNode, PageInspection,
+    PxRect,
+};
+
 /// Browser backend family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +33,10 @@ pub enum BrowserBackendKind {
 /// Capabilities exposed by a browser backend.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent capability a backend may or may not offer"
+)]
 pub struct BrowserCapabilities {
     /// Backend family.
     pub kind: BrowserBackendKind,
@@ -35,6 +46,9 @@ pub struct BrowserCapabilities {
     pub dom_snapshot: bool,
     /// Whether the backend can capture screenshots.
     pub screenshot: bool,
+    /// Whether the backend can report a [`PageInspection`] (DOM, computed
+    /// styles and box geometry) for differential testing.
+    pub page_inspection: bool,
 }
 
 impl Default for BrowserCapabilities {
@@ -44,6 +58,7 @@ impl Default for BrowserCapabilities {
             accessibility_tree: true,
             dom_snapshot: true,
             screenshot: true,
+            page_inspection: true,
         }
     }
 }

@@ -35,7 +35,7 @@ use switchy_thread::sync::{Mutex, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
     BrowserBackend, BrowserBackendKind, BrowserCapabilities, BrowserError, BrowserResult,
-    ExtractedPage, NavigateRequest,
+    ExtractedPage, InspectRequest, NavigateRequest, PageInspection,
 };
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
@@ -44,6 +44,7 @@ mod assets;
 pub mod extract;
 pub mod fetch;
 pub mod host;
+pub mod inspect;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
 pub use extract::{ActionTarget, CellSize, TabIds, extract_page};
@@ -273,6 +274,35 @@ impl NativeBrowser {
         self.host.extract(tab, viewport)
     }
 
+    /// Inspect `tab`'s document for differential testing: its DOM, computed
+    /// styles and border boxes at the request's viewport (after timers due
+    /// within `settle_ms` run), and the semantic page extracted from it.
+    /// Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine fails.
+    pub fn inspect(
+        &self,
+        tab: &TabId,
+        request: &InspectRequest,
+    ) -> Result<PageInspection, NativeError> {
+        let root = self.host.inspect(tab, request)?;
+        let page = self.extract(
+            tab,
+            Some(SemanticViewport {
+                width_px: request.viewport_width_px,
+                height_px: request.viewport_height_px,
+            }),
+        )?;
+        Ok(PageInspection {
+            url: self.current_url(tab).unwrap_or_else(|| page.url.clone()),
+            request: request.clone(),
+            root,
+            page,
+        })
+    }
+
     /// Fetch, commit and extract `url` in `tab` from synchronous code.
     ///
     /// # Errors
@@ -417,6 +447,7 @@ pub const fn native_capabilities() -> BrowserCapabilities {
         accessibility_tree: false,
         dom_snapshot: true,
         screenshot: false,
+        page_inspection: true,
     }
 }
 

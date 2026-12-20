@@ -28,6 +28,7 @@ use trowser_browser::{
 use trowser_render::{SemanticPage, SemanticViewport};
 
 mod extract;
+mod inspect;
 
 use extract::PreviewCache;
 use trowser_session_models::{ActionId, TabId};

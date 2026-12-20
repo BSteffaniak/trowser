@@ -16,6 +16,9 @@ thiserror              = { workspace = true }
 trowser_render         = { workspace = true }
 trowser_session_models = { workspace = true }
 
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
+
 [features]
 default = []
 fail-on-warnings = [
