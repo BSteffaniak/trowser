@@ -66,6 +66,7 @@ Guidance for AI coding agents working on `trowser`.
 - Wire encoding should use shared `bmux_codec`; do not add a local codec crate unless trowser needs a genuinely different wire format.
 - `packages/browser` owns backend-neutral browser abstractions.
 - `packages/browser-cdp` owns Chromium/CDP implementation details.
+- `packages/browser-native` (planned) owns hosting the owned bmux web engine (`bmux_html` and its native backend) as a `BrowserBackend`.
 - `packages/render` owns semantic render models and sanitization.
 - `packages/terminal` owns terminal UI abstractions.
 - `packages/terminal-image` owns terminal image protocol detection/selection.
@@ -112,7 +113,10 @@ Guidance for AI coding agents working on `trowser`.
 
 ## Browser Backend / Memory Rules
 
-- Do not implement a browser engine in `trowser`; delegate HTML/CSS/JS/networking/security to real browser engines.
+- The owned web engine (HTML parser, DOM, CSS, layout, text, JS, SVG/canvas, fetch) is built in bmux as generic crates, and networking in MoosicBox `switchy_*`. Do not grow engine internals inside `trowser`; trowser consumes them through `packages/browser-native`. See `docs/engine-plan.md`.
+- Chromium/CDP stays available as a fallback backend; do not remove it or let shared APIs depend on the native engine.
+- TLS uses `rustls` (via `switchy_rustls`); do not hand-roll cryptography.
+- Engine and tab-hosting code uses `switchy_thread`, `switchy_async`, `switchy_time` and `switchy_random` instead of `std::thread`, `std::time` or direct tokio, so it runs under the switchy simulator. Tab isolation (thread per tab now, process per site later) must stay configurable.
 - The daemon must own browser lifecycle and process cleanup.
 - Memory efficiency should be achieved through policy:
   - Block heavy resources where configured.
@@ -121,7 +125,7 @@ Guidance for AI coding agents working on `trowser`.
   - Reuse browser processes when safe.
   - Avoid always-on video/image processing.
 - Any feature that starts additional browser processes must document memory impact.
-- CDP is the MVP backend, but shared APIs must not prevent WebDriver BiDi or custom backends later.
+- The native engine is the target default backend and CDP the fallback; shared APIs must not prevent WebDriver BiDi or other backends.
 
 ## Terminal / Media Rules
 
@@ -130,6 +134,13 @@ Guidance for AI coding agents working on `trowser`.
 - Video and audio are post-MVP unless explicitly requested.
 - Prefer external media handoff before attempting terminal-native video/audio.
 - Terminal compatibility changes require smoke tests across plain terminals, tmux when possible, and image-capable terminals when available.
+
+## Cross-Repo Workflow
+
+- Engine work spans `../bmux`, `../MoosicBox` (switchy), `../bcode`, and this repo.
+- Before changing another repo, fetch its remote `master` and rebase local work onto it. Never create merge commits.
+- Local Cargo `[patch]` overrides pointing at sibling checkouts are fine while developing; remove them before pushing.
+- Push verified changes upstream (after that repo's own validation), then update the git dependency references and `Cargo.lock` in consuming repos.
 
 ## Rust Style Guidelines
 
