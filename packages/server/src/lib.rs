@@ -28,7 +28,7 @@ use trowser_ipc::{
     ServerHello, ServerStatus, ViewportHint,
 };
 use trowser_render::{Block, BlockId, BlockKind, SemanticPage, SemanticRegion, SemanticViewport};
-use trowser_session_models::{ActionId, SessionSnapshot, TabId, TabSummary};
+use trowser_session_models::{ActionId, SessionSnapshot, TabBackend, TabId, TabSummary};
 
 /// Daemon errors.
 #[derive(Debug, Error)]
@@ -54,6 +54,34 @@ enum TabEngine {
 }
 
 impl TabEngine {
+    /// The session-file name of this engine.
+    const fn backend(self) -> TabBackend {
+        match self {
+            Self::Cdp => TabBackend::Cdp,
+            Self::Native => TabBackend::Native,
+        }
+    }
+
+    /// The engine a restored tab runs on: the one it was saved with, or one
+    /// chosen for its URL when the session predates recorded backends. A
+    /// native tab whose backend was chosen automatically moves to CDP in a
+    /// build without the native engine. Returns the engine and whether it
+    /// may still fall back to CDP.
+    fn restored(
+        browser: &BrowserConfig,
+        tab: &TabSummary,
+        native_available: bool,
+    ) -> Option<(Self, bool)> {
+        match tab.backend? {
+            TabBackend::Cdp => Some((Self::Cdp, false)),
+            TabBackend::Native if native_available || !tab.backend_fallback => Some((
+                Self::Native,
+                tab.backend_fallback && browser.native_fallback,
+            )),
+            TabBackend::Native => Some((Self::Cdp, false)),
+        }
+    }
+
     /// The engine for a new tab on `url` under `selection` in this build.
     fn select(browser: &BrowserConfig, selection: BackendSelection, url: &str) -> Self {
         Self::select_with(browser, selection, url, NATIVE_ENGINE)
@@ -1689,6 +1717,7 @@ impl TrowserServer {
         {
             let mut state = self.state.lock().await;
             state.tabs.clear();
+            state.auto_tabs.clear();
             state.active_tab = None;
             state.next_tab_id = next_tab_id_after(&snapshot);
             state.activity_seq = 0;
@@ -1698,9 +1727,16 @@ impl TrowserServer {
             let mut state = self.state.lock().await;
             for tab in &snapshot.tabs {
                 let seq = state.next_activity_seq();
-                let engine =
-                    TabEngine::select(&self.config.browser, self.config.browser.backend, &tab.url);
-                if self.may_fall_back(self.config.browser.backend, engine, &tab.url) {
+                let (engine, fallback) =
+                    TabEngine::restored(&self.config.browser, tab, NATIVE_ENGINE).unwrap_or_else(
+                        || {
+                            let selection = self.config.browser.backend;
+                            let engine =
+                                TabEngine::select(&self.config.browser, selection, &tab.url);
+                            (engine, self.may_fall_back(selection, engine, &tab.url))
+                        },
+                    );
+                if fallback {
                     state.auto_tabs.insert(tab.id.clone());
                 }
                 state.tabs.insert(
@@ -1736,6 +1772,8 @@ impl TrowserServer {
                 title: tab.title.clone(),
                 active: state.active_tab.as_ref() == Some(id),
                 sleeping: tab.lifecycle.is_sleeping(),
+                backend: Some(tab.engine.backend()),
+                backend_fallback: state.auto_tabs.contains(id),
             })
             .collect();
 
@@ -1952,6 +1990,86 @@ mod tests {
         config.browser.native_fallback = false;
         let server = TrowserServer::new(ConfigPaths::resolve(), config);
         assert!(!server.may_fall_back(BackendSelection::Auto, TabEngine::Native, remote));
+    }
+
+    #[test]
+    fn restored_tabs_keep_their_backend() {
+        use trowser_config::BrowserConfig;
+        use trowser_session_models::{TabBackend, TabSummary};
+        let browser = BrowserConfig::default();
+        let tab = |backend, backend_fallback| TabSummary {
+            url: "https://example.com/".to_string(),
+            backend,
+            backend_fallback,
+            ..TabSummary::default()
+        };
+        let restored =
+            |summary: &TabSummary, native| TabEngine::restored(&browser, summary, native);
+        assert_eq!(
+            restored(&tab(None, false), true),
+            None,
+            "old sessions choose again"
+        );
+        assert_eq!(
+            restored(&tab(Some(TabBackend::Cdp), false), true),
+            Some((TabEngine::Cdp, false))
+        );
+        assert_eq!(
+            restored(&tab(Some(TabBackend::Native), false), true),
+            Some((TabEngine::Native, false))
+        );
+        assert_eq!(
+            restored(&tab(Some(TabBackend::Native), true), true),
+            Some((TabEngine::Native, true))
+        );
+        assert_eq!(
+            restored(&tab(Some(TabBackend::Native), true), false),
+            Some((TabEngine::Cdp, false)),
+            "automatic native tabs move to CDP without the native engine"
+        );
+        assert_eq!(
+            restored(&tab(Some(TabBackend::Native), false), false),
+            Some((TabEngine::Native, false)),
+            "explicit native tabs stay native"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_snapshots_record_each_tabs_backend() {
+        use trowser_config::{ConfigPaths, TrowserConfig};
+        use trowser_render::SemanticPage;
+        use trowser_session_models::{TabBackend, TabId};
+        let server = TrowserServer::new(ConfigPaths::resolve(), TrowserConfig::default());
+        {
+            let mut state = server.state.lock().await;
+            for (index, engine) in [TabEngine::Cdp, TabEngine::Native].into_iter().enumerate() {
+                state.tabs.insert(
+                    TabId::new(format!("tab-{index}")),
+                    TabEntry::awake_from_page(
+                        SemanticPage {
+                            url: format!("https://example.com/{index}"),
+                            ..SemanticPage::default()
+                        },
+                        0,
+                        engine,
+                    ),
+                );
+            }
+            state.auto_tabs.insert(TabId::new("tab-1"));
+        }
+        let snapshot = server.snapshot().await;
+        let backends = snapshot
+            .tabs
+            .iter()
+            .map(|tab| (tab.backend, tab.backend_fallback))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            backends,
+            [
+                (Some(TabBackend::Cdp), false),
+                (Some(TabBackend::Native), true)
+            ]
+        );
     }
 
     #[tokio::test]

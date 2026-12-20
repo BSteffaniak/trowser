@@ -60,6 +60,16 @@ impl ActionId {
     }
 }
 
+/// The browser backend a tab runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabBackend {
+    /// Chromium over CDP.
+    Cdp,
+    /// trowser's native engine, hosted in the daemon.
+    Native,
+}
+
 /// Browser tab metadata shared between daemon and client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,6 +84,12 @@ pub struct TabSummary {
     pub active: bool,
     /// Whether this tab is not backed by a live browser target.
     pub sleeping: bool,
+    /// The backend the tab runs on; `None` in sessions saved before it was
+    /// recorded (the daemon then chooses one for the URL again).
+    pub backend: Option<TabBackend>,
+    /// Whether the backend was chosen automatically, so a native tab may
+    /// still move to Chromium when the native engine cannot show a page.
+    pub backend_fallback: bool,
 }
 
 impl Default for TabSummary {
@@ -84,7 +100,42 @@ impl Default for TabSummary {
             title: String::new(),
             active: false,
             sleeping: false,
+            backend: None,
+            backend_fallback: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionSnapshot, TabBackend, TabSummary};
+
+    #[test]
+    fn tab_summaries_without_a_backend_still_parse() {
+        let snapshot: SessionSnapshot = serde_json::from_str(
+            r#"{"tabs":[{"id":"tab-1","url":"https://x.test/","title":"X"}],"active_tab":"tab-1"}"#,
+        )
+        .expect("old session");
+        assert_eq!(snapshot.tabs[0].backend, None);
+        assert!(!snapshot.tabs[0].backend_fallback);
+    }
+
+    #[test]
+    fn tab_backends_round_trip() {
+        let snapshot = SessionSnapshot {
+            tabs: vec![TabSummary {
+                backend: Some(TabBackend::Native),
+                backend_fallback: true,
+                ..TabSummary::default()
+            }],
+            active_tab: None,
+        };
+        let json = serde_json::to_string(&snapshot).expect("encode");
+        assert!(json.contains(r#""backend":"native""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<SessionSnapshot>(&json).expect("decode"),
+            snapshot
+        );
     }
 }
 

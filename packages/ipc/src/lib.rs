@@ -20,8 +20,9 @@ pub use visual::{
 /// Version 5 added [`BackendPreference`] to `Open` and `Navigate` and the
 /// `native_backend` capability. Version 6 added visual page mode:
 /// [`Request::VisualSnapshot`], [`Request::VisualInput`], [`Response::Visual`]
-/// and the `visual_frames` capability.
-pub const PROTOCOL_VERSION: u16 = 6;
+/// and the `visual_frames` capability. Version 7 added each tab's backend
+/// to [`trowser_session_models::TabSummary`].
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,6 +417,32 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn tab_listings_with_backends_round_trip() {
+        use trowser_session_models::{SessionSnapshot, TabBackend, TabId, TabSummary};
+        let response = Response::Tabs(SessionSnapshot {
+            tabs: vec![
+                TabSummary {
+                    id: TabId::new("tab-1"),
+                    backend: Some(TabBackend::Native),
+                    backend_fallback: true,
+                    ..TabSummary::default()
+                },
+                TabSummary {
+                    id: TabId::new("tab-2"),
+                    backend: Some(TabBackend::Cdp),
+                    ..TabSummary::default()
+                },
+            ],
+            active_tab: Some(TabId::new("tab-1")),
+        });
+        let encoded = encode_response(&response).expect("encode response");
+        assert_eq!(
+            decode_response(&encoded).expect("decode response"),
+            response
+        );
     }
 
     #[test]
