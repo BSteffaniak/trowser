@@ -53,6 +53,12 @@ impl CdpPage {
         request: &InspectRequest,
     ) -> CdpResult<PageInspection> {
         self.set_viewport(Some(viewport)).await?;
+        // Classic scrollbars would take their width from the layout viewport
+        // of pages taller than the window; trowser's engines draw none, so
+        // every page is compared at the full requested width.
+        self.cdp
+            .call("Emulation.setScrollbarsHidden", json!({ "hidden": true }))
+            .await?;
         self.cdp
             .call("Page.navigate", json!({ "url": url }))
             .await?;

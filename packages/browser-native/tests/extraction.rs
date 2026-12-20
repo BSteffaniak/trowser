@@ -1,6 +1,6 @@
 //! Native extraction of the fixture pages in `tests/fixtures/pages`.
 //!
-//! Each HTML fixture is loaded into the Blitz engine at
+//! Each HTML fixture is loaded into the native engine at
 //! `https://fixtures.test/<name>.html` (scripts off, no subresources) and the
 //! extracted page is compared with the CDP capture `<name>.json` by its
 //! outline: every block's kind, region, containers and text. Where the native
@@ -35,7 +35,7 @@ fn browser() -> NativeBrowser {
         },
         ..NativeBackendConfig::default()
     };
-    NativeBrowser::with_engine(HtmlEngine::blitz(), &config).expect("native browser")
+    NativeBrowser::with_engine(HtmlEngine::native(), &config).expect("native browser")
 }
 
 fn extract(name: &str) -> SemanticPage {

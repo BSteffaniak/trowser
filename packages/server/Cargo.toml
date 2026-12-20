@@ -44,8 +44,8 @@ fail-on-warnings = [
 ]
 
 # The native (bmux_html) backend engine, so tabs can run on `--backend native`.
-native = ["trowser_browser_native/blitz"]
+native = ["trowser_browser_native/native-engine"]
 # Page scripts in native tabs.
-native-scripts = ["native", "trowser_browser_native/quickjs"]
+native-scripts = ["native", "trowser_browser_native/native-scripts"]
 # Images and inline SVG in native tabs.
-native-images = ["native", "trowser_browser_native/resvg"]
+native-images = ["native", "trowser_browser_native/native-images"]

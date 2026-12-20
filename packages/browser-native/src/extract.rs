@@ -14,9 +14,9 @@
 //! Block and action ids live in [`TabIds`], keyed by DOM node, so they stay
 //! stable across extractions of the same document.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use bmux_html::models::{CellRect, NodeId};
+use bmux_html::models::{CellRect, LayoutSnapshot, NodeId, TextRunKind};
 use bmux_html::{NodeKind, Page};
 use trowser_render::{
     Block, BlockId, BlockKind, BlockLayout, Container, Control, ControlKind, Image, Link, Media,
@@ -159,6 +159,31 @@ impl Default for CellSize {
     }
 }
 
+/// What extraction reads from the layout it extracts: the cell size block
+/// geometry is scaled by, and facts the engine paints but may not report
+/// through computed values.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PageGeometry {
+    /// CSS pixels per cell.
+    pub cell: CellSize,
+    /// Elements the engine painted a list marker for.
+    pub marked: BTreeSet<NodeId>,
+}
+
+impl PageGeometry {
+    /// Geometry for a document laid out as `snapshot` on `cell`-sized cells.
+    #[must_use]
+    pub fn from_snapshot(snapshot: &LayoutSnapshot, cell: CellSize) -> Self {
+        let marked = snapshot
+            .runs
+            .iter()
+            .filter(|run| run.kind == TextRunKind::Marker)
+            .flat_map(|run| [run.node, run.context])
+            .collect();
+        Self { cell, marked }
+    }
+}
+
 /// Extract the semantic page of a laid-out document.
 ///
 /// `page` must have been laid out (block geometry and the visibility checks
@@ -168,7 +193,7 @@ pub fn extract_page(
     page: &mut dyn Page,
     resolve: &dyn Fn(&str) -> String,
     ids: &mut TabIds,
-    cell: CellSize,
+    geometry: &PageGeometry,
 ) -> SemanticPage {
     profiling::scope!("native_extract_page");
     let url = page.base_url().to_string();
@@ -176,7 +201,8 @@ pub fn extract_page(
         page,
         resolve,
         ids,
-        cell,
+        cell: geometry.cell,
+        marked: &geometry.marked,
         styles: BTreeMap::new(),
         blocks: Vec::new(),
         body_font_px: 16.0,
@@ -293,6 +319,7 @@ struct Walker<'a> {
     resolve: &'a dyn Fn(&str) -> String,
     ids: &'a mut TabIds,
     cell: CellSize,
+    marked: &'a BTreeSet<NodeId>,
     styles: BTreeMap<NodeId, Style>,
     blocks: Vec<Block>,
     body_font_px: f64,
@@ -402,10 +429,18 @@ impl Walker<'_> {
             .any(|name| !matches!(self.property(node, name).as_str(), "visible" | ""));
         let position = self.property(node, "position");
         let positioned = matches!(position.as_str(), "absolute" | "fixed");
+        // Engines that lay out in CSS px report where the box really is (the
+        // cell grid clamps negative offsets to the first column); otherwise
+        // the computed insets tell.
         let offscreen = positioned
-            && ["left", "top"].iter().any(|name| {
-                parse_px(&self.property(node, name)).is_some_and(|value| value <= -500.0)
-            });
+            && self.page.node_rect_px(node).map_or_else(
+                || {
+                    ["left", "top"].iter().any(|name| {
+                        parse_px(&self.property(node, name)).is_some_and(|value| value <= -500.0)
+                    })
+                },
+                |[x, y, width, height]| x + width <= 0.0 || y + height <= 0.0,
+            );
         let tiny = ["width", "height"]
             .iter()
             .all(|name| parse_px(&self.property(node, name)).is_some_and(|value| value <= 1.0));
@@ -427,7 +462,16 @@ impl Walker<'_> {
             let style = self.property(node, "font-style");
             style.starts_with("italic") || style.starts_with("oblique")
         };
-        let monospace = self.property(node, "font-family").contains("mono");
+        let family = self.property(node, "font-family");
+        let monospace = if family.is_empty() {
+            // Engines that do not serialize `font-family` still report
+            // whether a monospace family was requested.
+            self.page
+                .computed_style(node)
+                .is_some_and(|style| style.text.monospace)
+        } else {
+            family.contains("mono")
+        };
         let strike = self
             .property(node, "text-decoration-line")
             .contains("line-through");
@@ -1527,9 +1571,18 @@ impl Walker<'_> {
         self.push_deferred(acc.deferred);
     }
 
-    fn list_marker(&mut self, list: NodeId, index: usize, depth: usize, count: usize) -> String {
+    fn list_marker(
+        &mut self,
+        list: NodeId,
+        item: NodeId,
+        position: (usize, usize),
+        depth: usize,
+    ) -> String {
+        let (index, count) = position;
         let style = self.style(list).list_style_type;
-        if style == "none" {
+        // An engine that does not serialize `list-style-type` shows whether
+        // the item has a marker by painting one.
+        if style == "none" || (style.is_empty() && !self.marked.contains(&item)) {
             return String::new();
         }
         if self.tag(list) == "ol" {
@@ -1586,7 +1639,7 @@ impl Walker<'_> {
             .collect::<Vec<_>>();
         let count = items.len();
         for (index, li) in items.into_iter().enumerate() {
-            let marker = self.list_marker(node, index, depth, count);
+            let marker = self.list_marker(node, li, (index, count), depth);
             let item = self.ids.block(li);
             let item_ctx = ctx.with_container(Container::ListItem { item, marker });
             self.flow(li, &item_ctx);

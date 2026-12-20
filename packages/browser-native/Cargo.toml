@@ -24,11 +24,11 @@ trowser_session_models = { workspace = true }
 
 [dev-dependencies]
 # The fixture tests run the real engine whatever features the crate is built with.
-bmux_html = { workspace = true, features = ["blitz"] }
+bmux_html = { workspace = true, features = ["native"] }
 serde_json = { workspace = true, features = ["std"] }
 
 [features]
-default = []
+default = ["native-engine"]
 fail-on-warnings = [
     "switchy_async/fail-on-warnings",
     "switchy_http/fail-on-warnings",
@@ -39,10 +39,11 @@ fail-on-warnings = [
     "trowser_session_models/fail-on-warnings",
 ]
 
-# Html5ever, Stylo and Taffy through Blitz: the engine that loads documents.
-# Without it the backend builds but reports that it cannot load pages.
-blitz = ["bmux_html/blitz"]
+# The owned engine (bmux_html_parser, bmux_dom, bmux_css, bmux_text and
+# bmux_layout through `HtmlEngine::native()`) that loads documents. Without it
+# the backend builds but reports that it cannot load pages.
+native-engine = ["bmux_html/native"]
 # Page scripts on QuickJS.
-quickjs = ["bmux_html/quickjs"]
-# Inline SVG and images drawn for raster islands.
-resvg = ["blitz", "bmux_html/resvg"]
+native-scripts = ["bmux_html/quickjs", "native-engine"]
+# Inline SVG and SVG images drawn for raster islands.
+native-images = ["bmux_html/svg-raster", "native-engine"]

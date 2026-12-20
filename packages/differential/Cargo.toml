@@ -18,7 +18,7 @@ thiserror              = { workspace = true }
 tokio                  = { workspace = true, features = ["rt"] }
 trowser_browser        = { workspace = true }
 trowser_browser_cdp    = { workspace = true }
-trowser_browser_native = { workspace = true, features = ["blitz", "quickjs"] }
+trowser_browser_native = { workspace = true, features = ["native-engine", "native-scripts"] }
 trowser_render         = { workspace = true }
 trowser_session_models = { workspace = true }
 

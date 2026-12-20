@@ -60,7 +60,7 @@ trowser_terminal = { workspace = true }
 
 [dev-dependencies]
 # The native fixture snapshots run the real engine.
-trowser_browser_native = { workspace = true, features = ["blitz"] }
+trowser_browser_native = { workspace = true, features = ["native-engine"] }
 
 [features]
 default = []

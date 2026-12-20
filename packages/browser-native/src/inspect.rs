@@ -10,8 +10,8 @@ use trowser_browser::{InspectRequest, InspectedElement, InspectedNode, PxRect};
 const MAX_DEPTH: usize = 512;
 
 /// The engine viewport an inspection lays the document out on: the
-/// request's CSS pixel size on the default cell grid, so cell rectangles
-/// scale back to CSS pixels exactly.
+/// request's CSS pixel size on the default cell grid, so the engine's CSS
+/// pixel viewport (cells times cell size) is the requested one.
 #[must_use]
 pub fn inspection_viewport(request: &InspectRequest) -> Viewport {
     let cell = CellPixels::DEFAULT;
@@ -26,26 +26,23 @@ pub fn inspection_viewport(request: &InspectRequest) -> Viewport {
 }
 
 /// Report the document element of a laid-out `page`, with the requested
-/// computed style properties and its border boxes scaled from `cell_px`
-/// cells to CSS pixels.
-pub fn inspect_document(
-    page: &mut dyn Page,
-    properties: &[String],
-    cell_px: CellPixels,
-) -> Option<InspectedElement> {
+/// computed style properties and its border boxes in CSS pixels, as the
+/// engine lays the page out for scripts (`LayoutEngine::node_rect_px`:
+/// unsnapped, with proportional font metrics). Engines without pixel
+/// geometry report no boxes.
+pub fn inspect_document(page: &mut dyn Page, properties: &[String]) -> Option<InspectedElement> {
     let document = page.document();
     let root = page.children(document).into_iter().find(|&node| {
         page.kind(node) == Some(NodeKind::Element)
             && page.tag_name(node).as_deref().map(str::to_ascii_lowercase) == Some("html".into())
     })?;
-    Some(inspect_element(page, root, properties, cell_px, 0))
+    Some(inspect_element(page, root, properties, 0))
 }
 
 fn inspect_element(
     page: &mut dyn Page,
     node: NodeId,
     properties: &[String],
-    cell_px: CellPixels,
     depth: usize,
 ) -> InspectedElement {
     let tag = page.tag_name(node).unwrap_or_default().to_ascii_lowercase();
@@ -64,11 +61,11 @@ fn inspect_element(
             Some((name.clone(), value))
         })
         .collect();
-    let rect = page.node_rect(node).map(|rect| PxRect {
-        x: f64::from(rect.col) * f64::from(cell_px.width),
-        y: f64::from(rect.row) * f64::from(cell_px.height),
-        width: f64::from(rect.width) * f64::from(cell_px.width),
-        height: f64::from(rect.height) * f64::from(cell_px.height),
+    let rect = page.node_rect_px(node).map(|[x, y, width, height]| PxRect {
+        x,
+        y,
+        width,
+        height,
     });
     let mut children = Vec::new();
     if depth < MAX_DEPTH {
@@ -78,7 +75,6 @@ fn inspect_element(
                     page,
                     child,
                     properties,
-                    cell_px,
                     depth + 1,
                 ))),
                 Some(NodeKind::Text) => children.push(InspectedNode::Text {

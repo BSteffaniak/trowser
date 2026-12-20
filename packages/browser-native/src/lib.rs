@@ -14,11 +14,13 @@
 //!
 //! # Features
 //!
-//! * `blitz`: the Blitz engine (html5ever, Stylo, Taffy) that loads
-//!   documents. Without it, `NativeBrowser::new` is unavailable and hosts
-//!   must pass an engine to [`NativeBrowser::with_engine`].
-//! * `quickjs`: page scripts on `QuickJS`.
-//! * `resvg`: inline SVG and images drawn for raster islands.
+//! * `native-engine` (default): the owned `bmux_html` engine
+//!   (`HtmlEngine::native()`: `bmux_html_parser`, `bmux_dom`, `bmux_css`,
+//!   `bmux_text`, `bmux_layout`) that loads documents. Without it,
+//!   `NativeBrowser::new` is unavailable and hosts must pass an engine to
+//!   [`NativeBrowser::with_engine`].
+//! * `native-scripts`: page scripts on `QuickJS` (through `bmux_web_api`).
+//! * `native-images`: inline SVG and SVG images drawn for raster islands.
 //!
 //! # Memory
 //!
@@ -47,7 +49,7 @@ pub mod host;
 pub mod inspect;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
-pub use extract::{ActionTarget, CellSize, TabIds, extract_page};
+pub use extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page};
 pub use fetch::{
     ContentKind, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
     path_to_file_url,
@@ -93,7 +95,7 @@ pub struct NativeBackendConfig {
     pub limits: FetchLimits,
     /// How tabs are isolated.
     pub isolation: IsolationMode,
-    /// Whether page scripts run (when built with `quickjs`).
+    /// Whether page scripts run (when built with `native-scripts`).
     pub scripts: bool,
     /// Which subresources pages may load.
     pub subresources: SubresourcePolicy,
@@ -157,14 +159,14 @@ impl std::fmt::Debug for NativeBrowser {
 }
 
 impl NativeBrowser {
-    /// A native browser on the Blitz engine.
+    /// A native browser on the owned `bmux_html` engine.
     ///
     /// # Errors
     ///
     /// * The configured isolation mode is not implemented.
-    #[cfg(feature = "blitz")]
+    #[cfg(feature = "native-engine")]
     pub fn new(config: &NativeBackendConfig) -> Result<Self, NativeError> {
-        Self::with_engine(HtmlEngine::blitz(), config)
+        Self::with_engine(HtmlEngine::native(), config)
     }
 
     /// A native browser loading documents with `engine` (its asset resolver
@@ -208,7 +210,7 @@ impl NativeBrowser {
     /// Whether this build includes an engine that loads documents.
     #[must_use]
     pub const fn engine_available() -> bool {
-        cfg!(feature = "blitz")
+        cfg!(feature = "native-engine")
     }
 
     /// The isolation the tab host provides.

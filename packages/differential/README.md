@@ -12,7 +12,9 @@ Both backends load the same page and report a backend-neutral
    (`trowser_browser::DEFAULT_STYLE_PROPERTIES`: display, position, float,
    visibility, width, height, margins, padding, font-size, font-weight, color,
    background-color, flex and grid properties);
-3. border boxes in CSS px at a fixed viewport (1024x768 by default);
+3. border boxes in CSS px at a fixed viewport (1024x768 by default; Chromium
+   runs with scrollbars hidden, since trowser's engines draw none, and the
+   native engine reports its unsnapped pixel layout, `node_rect_px`);
 4. trowser's extracted `SemanticPage`.
 
 Elements are matched by a stable path: tag plus `nth-of-type` index for every
@@ -56,10 +58,12 @@ TROWSER_DIFFERENTIAL=1 TROWSER_UPDATE_BASELINE=1 cargo test -p trowser_different
 ```
 
 Without `TROWSER_DIFFERENTIAL=1`, or when no Chromium is found, the gate
-skips and passes. The baseline was recorded with nixpkgs Chromium 159 on
-Linux; geometry and styles depend on installed fonts, so regenerate it on the
-machine that runs the gate if scores drift for reasons other than engine
-changes.
+skips and passes. The baseline was recorded for the owned native engine
+(`HtmlEngine::native()`) against nixpkgs Chromium 149 on Linux; geometry
+and styles depend on installed fonts, so regenerate it on the machine that
+runs the gate if scores drift for reasons other than engine changes. Run the
+test binary outside a shell that sets `LD_LIBRARY_PATH` (such as the dev
+shell), or nixpkgs Chromium may fail to start.
 
 ## Memory
 

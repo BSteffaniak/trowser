@@ -13,8 +13,9 @@ inside the daemon, with the semantic page built straight from the engine's DOM.
   counterpart of `trowser_browser_cdp`'s `extract.js` (same block shapes,
   regions and inline runs). All text is sanitized.
 
-Features: `blitz` (the engine; required to load pages), `quickjs` (page
-scripts), `resvg` (images and inline SVG). Defaults are empty.
+Features: `native-engine` (default; the owned `bmux_html` engine,
+`HtmlEngine::native()`, required to load pages), `native-scripts` (page scripts
+on QuickJS), `native-images` (inline SVG and SVG images as raster islands).
 
 Known differences from the CDP backend: no shadow DOM (custom elements that
 attach shadow roots render their light DOM only), no image previews, form

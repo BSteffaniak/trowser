@@ -18,7 +18,7 @@ use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
 
 use crate::NativeError;
-use crate::extract::{ActionTarget, CellSize, TabIds, extract_page};
+use crate::extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page};
 use crate::inspect::{inspect_document, inspection_viewport};
 
 /// How tabs are isolated from each other and from the daemon.
@@ -235,10 +235,13 @@ impl TabHost for ThreadTabHost {
         if let Some(error) = &snapshot.error {
             return Err(engine_error(error));
         }
-        let cell = CellSize {
-            width: f64::from(engine_viewport.cell_px.width),
-            height: f64::from(engine_viewport.cell_px.height),
-        };
+        let geometry = PageGeometry::from_snapshot(
+            &snapshot,
+            CellSize {
+                width: f64::from(engine_viewport.cell_px.width),
+                height: f64::from(engine_viewport.cell_px.height),
+            },
+        );
         let ids = std::mem::take(&mut *hosted.ids.lock().unwrap_or_else(PoisonError::into_inner));
         let (mut page, ids) = hosted
             .document
@@ -247,7 +250,7 @@ impl TabHost for ThreadTabHost {
                 let assets = hosted.assets.clone();
                 let resolve = move |href: &str| assets.resolve_href(href);
                 let mut page = hosted.page.borrow_mut();
-                let page = extract_page(&mut *page, &resolve, &mut ids, cell);
+                let page = extract_page(&mut *page, &resolve, &mut ids, &geometry);
                 (page, ids)
             })
             .map_err(|error| engine_error(&error))?;
@@ -291,7 +294,7 @@ impl TabHost for ThreadTabHost {
             .document
             .with_page(move |hosted| {
                 let mut page = hosted.page.borrow_mut();
-                inspect_document(&mut *page, &properties, viewport.cell_px)
+                inspect_document(&mut *page, &properties)
             })
             .map_err(|error| engine_error(&error))
     }
