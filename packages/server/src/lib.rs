@@ -17,10 +17,11 @@ use tokio::sync::{Mutex, Notify};
 use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpError, CdpResourcePolicy};
 use trowser_browser_native::{
     Activation, FetchLimits, HistoryMode, IsolationMode, NativeBackendConfig, NativeBrowser,
-    NativeError, SubresourcePolicy,
+    NativeError, SubresourcePolicy, page_is_empty,
 };
 use trowser_config::{
-    BackendSelection, ConfigPaths, IsolationConfig, TROWSER_DAEMON_READY_FILE_ENV, TrowserConfig,
+    BackendSelection, BrowserConfig, ConfigPaths, IsolationConfig, TROWSER_DAEMON_READY_FILE_ENV,
+    TrowserConfig,
 };
 use trowser_ipc::{
     BackendPreference, ClientHello, PROTOCOL_VERSION, ProtocolCapabilities, Request, Response,
@@ -53,15 +54,94 @@ enum TabEngine {
 }
 
 impl TabEngine {
-    /// The engine for a new tab on `url` under `selection`: `Auto` picks the
-    /// native backend for `file://` URLs and existing local paths.
-    fn select(selection: BackendSelection, url: &str) -> Self {
+    /// The engine for a new tab on `url` under `selection` in this build.
+    fn select(browser: &BrowserConfig, selection: BackendSelection, url: &str) -> Self {
+        Self::select_with(browser, selection, url, NATIVE_ENGINE)
+    }
+
+    /// The engine for a new tab on `url` under `selection`. `Auto` picks the
+    /// native backend for local files; for `http(s)` it follows the site
+    /// overrides in `browser.sites`, then uses the native backend when
+    /// `native_available`. Other schemes go to CDP.
+    fn select_with(
+        browser: &BrowserConfig,
+        selection: BackendSelection,
+        url: &str,
+        native_available: bool,
+    ) -> Self {
         match selection {
             BackendSelection::Native => Self::Native,
+            BackendSelection::Cdp => Self::Cdp,
             BackendSelection::Auto if is_local_target(url) => Self::Native,
-            BackendSelection::Cdp | BackendSelection::Auto => Self::Cdp,
+            BackendSelection::Auto => {
+                let Some(host) = http_host(url) else {
+                    return Self::Cdp;
+                };
+                match browser.site_backend(host) {
+                    Some(BackendSelection::Native) => Self::Native,
+                    Some(BackendSelection::Auto) | None if native_available => Self::Native,
+                    Some(BackendSelection::Cdp | BackendSelection::Auto) | None => Self::Cdp,
+                }
+            }
         }
     }
+}
+
+/// Time a page may take to open.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
+/// Time the native engine gets before an automatic choice falls back to CDP.
+const NATIVE_FALLBACK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Whether this build includes the native engine.
+const NATIVE_ENGINE: bool = cfg!(feature = "native");
+
+/// The host of an `http(s)` URL.
+fn http_host(url: &str) -> Option<&str> {
+    let url = url.trim();
+    let rest = ["http://", "https://"].iter().find_map(|scheme| {
+        url.get(..scheme.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(scheme))
+            .map(|_| &url[scheme.len()..])
+    })?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = if host.starts_with('[') {
+        host.split_inclusive(']').next()?
+    } else {
+        host.split(':').next()?
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+/// A URL typed without a scheme: an existing local path stays as it is, and
+/// anything that looks like a host (`example.com/docs`) gets `https://`.
+fn normalize_target(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.contains("://") || has_scheme(trimmed) || is_local_target(trimmed) {
+        return trimmed.to_string();
+    }
+    let host = trimmed.split(['/', '?', '#']).next().unwrap_or_default();
+    let name = host.split(':').next().unwrap_or_default();
+    let hostlike = !trimmed.contains(char::is_whitespace)
+        && (name.contains('.') || name.eq_ignore_ascii_case("localhost"));
+    if hostlike {
+        format!("https://{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Whether `text` starts with a URL scheme (`about:`, `data:`), not a
+/// `host:port`.
+fn has_scheme(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once(':') else {
+        return false;
+    };
+    scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+        && !rest.starts_with(|ch: char| ch.is_ascii_digit())
 }
 
 /// Whether `url` names a local document: a `file:` URL, or a path (no scheme)
@@ -161,6 +241,9 @@ struct ServerState {
     next_tab_id: u64,
     activity_seq: u64,
     canceled_requests: BTreeSet<String>,
+    /// Native tabs whose backend was chosen automatically, which move to
+    /// CDP when the native engine cannot show a page.
+    auto_tabs: BTreeSet<TabId>,
     /// The visual frame last sent per native tab.
     visual: BTreeMap<TabId, visual::VisualBase>,
     next_visual_generation: u64,
@@ -424,23 +507,22 @@ impl TrowserServer {
             };
         }
         let tab_id = self.allocate_tab_id().await;
+        let url = normalize_target(&url);
         let selection = backend.map_or(self.config.browser.backend, backend_selection);
-        let engine = TabEngine::select(selection, &url);
-        let page = match tokio::time::timeout(
-            Duration::from_secs(45),
-            self.open_engine_tab(
+        let engine = TabEngine::select(&self.config.browser, selection, &url);
+        let fallback = self.may_fall_back(selection, engine, &url);
+        let (page, engine) = self
+            .open_with_fallback(
                 engine,
+                fallback,
                 tab_id.clone(),
                 &url,
                 viewport.map(ViewportHint::semantic_viewport),
-            ),
-        )
-        .await
-        {
-            Ok(Ok(page)) => page,
-            Ok(Err(error)) => error_page(&url, &error.to_string()),
-            Err(_) => error_page(&url, "timed out while loading/extracting page"),
-        };
+            )
+            .await;
+        if fallback && engine == TabEngine::Native {
+            self.state.lock().await.auto_tabs.insert(tab_id.clone());
+        }
         if let Some(request_id) = request_id.as_ref()
             && self.take_canceled_request(request_id).await
         {
@@ -453,6 +535,74 @@ impl TrowserServer {
         self.sleep_excess_tabs().await;
         let _ = self.save_session_to_disk().await;
         Response::Opened { tab_id }
+    }
+
+    /// Whether a tab `selection` put on `engine` may move to CDP when the
+    /// native engine fails: only automatic choices, never local files.
+    fn may_fall_back(&self, selection: BackendSelection, engine: TabEngine, url: &str) -> bool {
+        selection == BackendSelection::Auto
+            && engine == TabEngine::Native
+            && self.config.browser.native_fallback
+            && !is_local_target(url)
+    }
+
+    /// Open `url` in a new tab on `engine`; with `fallback`, a native failure
+    /// (an error, a timeout, or a page with no content) reopens it on CDP.
+    /// Returns the page and the engine that shows it.
+    async fn open_with_fallback(
+        &self,
+        engine: TabEngine,
+        fallback: bool,
+        tab_id: TabId,
+        url: &str,
+        viewport: Option<SemanticViewport>,
+    ) -> (SemanticPage, TabEngine) {
+        let budget = if fallback {
+            NATIVE_FALLBACK_TIMEOUT
+        } else {
+            OPEN_TIMEOUT
+        };
+        let first = tokio::time::timeout(
+            budget,
+            self.open_engine_tab(engine, tab_id.clone(), url, viewport),
+        )
+        .await;
+        let failure = match first {
+            Ok(Ok(page)) if !(fallback && page_is_empty(&page)) => return (page, engine),
+            Ok(Ok(_)) => "the native engine found no content".to_string(),
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "timed out while loading/extracting page".to_string(),
+        };
+        if !fallback {
+            return (error_page(url, &failure), engine);
+        }
+        self.close_native_document(&tab_id).await;
+        match tokio::time::timeout(
+            OPEN_TIMEOUT,
+            self.open_engine_tab(TabEngine::Cdp, tab_id, url, viewport),
+        )
+        .await
+        {
+            Ok(Ok(page)) => (page, TabEngine::Cdp),
+            Ok(Err(error)) => (
+                error_page(url, &format!("native: {failure}; Chromium: {error}")),
+                TabEngine::Cdp,
+            ),
+            Err(_) => (
+                error_page(url, &format!("native: {failure}; Chromium: timed out")),
+                TabEngine::Cdp,
+            ),
+        }
+    }
+
+    async fn close_native_document(&self, tab_id: &TabId) {
+        let native = self.native.lock().await.clone();
+        if let Some(native) = native {
+            native.close_tab(tab_id);
+        }
+        let mut state = self.state.lock().await;
+        state.visual.remove(tab_id);
+        state.auto_tabs.remove(tab_id);
     }
 
     async fn open_engine_tab(
@@ -1211,6 +1361,13 @@ impl TrowserServer {
             .await
     }
 
+    async fn set_tab_engine(&self, tab_id: &TabId, engine: TabEngine) {
+        let mut state = self.state.lock().await;
+        if let Some(tab) = state.tabs.get_mut(tab_id) {
+            tab.engine = engine;
+        }
+    }
+
     async fn tab_engine(&self, tab_id: &TabId) -> TabEngine {
         let state = self.state.lock().await;
         let engine = state
@@ -1230,8 +1387,21 @@ impl TrowserServer {
         match self.tab_engine(tab_id).await {
             TabEngine::Cdp => Ok(self.navigate_browser_tab(tab_id, url, viewport).await?),
             TabEngine::Native => {
-                self.native_load(tab_id, url, HistoryMode::Push, viewport)
-                    .await
+                let fallback = self.state.lock().await.auto_tabs.contains(tab_id);
+                let result = self
+                    .native_load(tab_id, url, HistoryMode::Push, viewport)
+                    .await;
+                match result {
+                    Ok(page) if !(fallback && page_is_empty(&page)) => Ok(page),
+                    Err(error) if !fallback => Err(error),
+                    Ok(_) | Err(_) => {
+                        // An automatically chosen native tab moves to CDP when
+                        // the native engine cannot show the page.
+                        self.close_native_document(tab_id).await;
+                        self.set_tab_engine(tab_id, TabEngine::Cdp).await;
+                        Ok(self.open_browser_tab(tab_id.clone(), url, viewport).await?)
+                    }
+                }
             }
         }
     }
@@ -1528,7 +1698,11 @@ impl TrowserServer {
             let mut state = self.state.lock().await;
             for tab in &snapshot.tabs {
                 let seq = state.next_activity_seq();
-                let engine = TabEngine::select(self.config.browser.backend, &tab.url);
+                let engine =
+                    TabEngine::select(&self.config.browser, self.config.browser.backend, &tab.url);
+                if self.may_fall_back(self.config.browser.backend, engine, &tab.url) {
+                    state.auto_tabs.insert(tab.id.clone());
+                }
                 state.tabs.insert(
                     tab.id.clone(),
                     TabEntry::sleeping_from_summary(tab, seq, engine),
@@ -1695,37 +1869,89 @@ mod tests {
     use trowser_ipc::BackendPreference;
 
     #[test]
-    fn backend_selection_picks_native_for_local_targets_under_auto() {
+    fn auto_selection_prefers_native_and_honours_site_overrides() {
         let file = std::env::temp_dir();
         let local = file.to_str().unwrap();
+        let mut browser = trowser_config::BrowserConfig::default();
+        browser
+            .sites
+            .insert("cdp-only.test".to_string(), BackendSelection::Cdp);
+        let select =
+            |selection, url, native| TabEngine::select_with(&browser, selection, url, native);
         assert_eq!(
-            TabEngine::select(BackendSelection::Cdp, "file:///x"),
+            select(BackendSelection::Cdp, "file:///x", true),
             TabEngine::Cdp
         );
         assert_eq!(
-            TabEngine::select(BackendSelection::Native, "https://example.com/"),
+            select(BackendSelection::Native, "https://cdp-only.test/", false),
             TabEngine::Native
         );
         assert_eq!(
-            TabEngine::select(BackendSelection::Auto, "file:///x.html"),
+            select(BackendSelection::Auto, "file:///x.html", false),
             TabEngine::Native
         );
         assert_eq!(
-            TabEngine::select(BackendSelection::Auto, local),
+            select(BackendSelection::Auto, local, false),
             TabEngine::Native
         );
         assert_eq!(
-            TabEngine::select(BackendSelection::Auto, "https://example.com/"),
+            select(BackendSelection::Auto, "https://example.com/", true),
+            TabEngine::Native
+        );
+        assert_eq!(
+            select(BackendSelection::Auto, "https://example.com/", false),
+            TabEngine::Cdp,
+            "builds without the native engine use CDP"
+        );
+        assert_eq!(
+            select(
+                BackendSelection::Auto,
+                "https://www.cdp-only.test/app",
+                true
+            ),
             TabEngine::Cdp
         );
         assert_eq!(
-            TabEngine::select(BackendSelection::Auto, "example.com"),
+            select(BackendSelection::Auto, "about:blank", true),
             TabEngine::Cdp
         );
         assert_eq!(
             backend_selection(BackendPreference::Auto),
             BackendSelection::Auto
         );
+    }
+
+    #[test]
+    fn hosts_and_typed_urls_are_normalized() {
+        use super::{http_host, normalize_target};
+        assert_eq!(
+            http_host("https://user@Example.com:8443/a?b"),
+            Some("Example.com")
+        );
+        assert_eq!(http_host("http://[::1]:8080/"), Some("[::1]"));
+        assert_eq!(http_host("file:///tmp/x"), None);
+        assert_eq!(
+            normalize_target("example.com/docs"),
+            "https://example.com/docs"
+        );
+        assert_eq!(normalize_target("localhost:3000"), "https://localhost:3000");
+        assert_eq!(normalize_target(" https://x.test/ "), "https://x.test/");
+        assert_eq!(normalize_target("about:blank"), "about:blank");
+        assert_eq!(normalize_target("not a url"), "not a url");
+    }
+
+    #[test]
+    fn only_automatic_remote_native_tabs_fall_back() {
+        let server = TrowserServer::new(ConfigPaths::resolve(), TrowserConfig::default());
+        let remote = "https://example.com/";
+        assert!(server.may_fall_back(BackendSelection::Auto, TabEngine::Native, remote));
+        assert!(!server.may_fall_back(BackendSelection::Native, TabEngine::Native, remote));
+        assert!(!server.may_fall_back(BackendSelection::Auto, TabEngine::Cdp, remote));
+        assert!(!server.may_fall_back(BackendSelection::Auto, TabEngine::Native, "file:///x.html"));
+        let mut config = TrowserConfig::default();
+        config.browser.native_fallback = false;
+        let server = TrowserServer::new(ConfigPaths::resolve(), config);
+        assert!(!server.may_fall_back(BackendSelection::Auto, TabEngine::Native, remote));
     }
 
     #[tokio::test]
@@ -1823,7 +2049,11 @@ mod tests {
         config.browser.native_scripts = false;
         let server = TrowserServer::new(ConfigPaths::resolve(), config);
         let tab = TabId::new("tab-0");
-        let engine = TabEngine::select(server.config.browser.backend, &index);
+        let engine = TabEngine::select(
+            &server.config.browser,
+            server.config.browser.backend,
+            &index,
+        );
         assert_eq!(engine, TabEngine::Native);
         let page = server
             .open_engine_tab(engine, tab.clone(), &index, None)

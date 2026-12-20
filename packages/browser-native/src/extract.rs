@@ -184,6 +184,16 @@ impl PageGeometry {
     }
 }
 
+/// The only block of a page with no text content.
+const EMPTY_PAGE_TEXT: &str = "No text content was found on this page.";
+
+/// Whether `page` is what extraction produces for a document without text
+/// content (often a page that needs features the native engine lacks).
+#[must_use]
+pub fn page_is_empty(page: &SemanticPage) -> bool {
+    matches!(page.blocks.as_slice(), [block] if block.plain_text() == EMPTY_PAGE_TEXT)
+}
+
 /// Extract the semantic page of a laid-out document.
 ///
 /// `page` must have been laid out (block geometry and the visibility checks
@@ -223,7 +233,7 @@ pub fn extract_page(
     if blocks.is_empty() {
         blocks.push(Block::new(
             BlockId(0),
-            BlockKind::paragraph("No text content was found on this page."),
+            BlockKind::paragraph(EMPTY_PAGE_TEXT),
         ));
     }
     sanitize_page(&SemanticPage {

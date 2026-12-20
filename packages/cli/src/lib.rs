@@ -1064,6 +1064,8 @@ fn run_doctor(config: &TrowserConfig, json: bool) -> u8 {
             "{}",
             serde_json::json!({
                 "browser_backend": config.browser.backend.as_str(),
+                "native_engine": cfg!(feature = "native"),
+                "native_scripts": cfg!(feature = "native-scripts"),
                 "semantic_first": config.render.semantic_first,
                 "terminal_images": image_protocols,
                 "chromium_binary": browser.binary.as_ref(),
@@ -1071,6 +1073,14 @@ fn run_doctor(config: &TrowserConfig, json: bool) -> u8 {
         );
     } else {
         println!("backend: {}", config.browser.backend);
+        println!(
+            "native engine: {}",
+            match (cfg!(feature = "native"), cfg!(feature = "native-scripts")) {
+                (true, true) => "built in, with page scripts",
+                (true, false) => "built in, without page scripts",
+                (false, _) => "not in this build (auto uses Chromium)",
+            }
+        );
         println!("semantic first: {}", config.render.semantic_first);
         println!("terminal images: {image_protocols}");
         match &browser.binary {

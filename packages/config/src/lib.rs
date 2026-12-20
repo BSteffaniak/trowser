@@ -60,7 +60,10 @@ pub enum BackendSelection {
     Cdp,
     /// trowser's own engine (`bmux_html`) hosted in the daemon.
     Native,
-    /// Native for `file://` URLs and local paths, CDP otherwise.
+    /// The native engine when the build has it (and `browser.sites` does not
+    /// send the site to CDP), with a CDP fallback when the native engine
+    /// cannot load or render a page. Builds without the native engine use
+    /// CDP for everything but local files.
     Auto,
 }
 
@@ -73,6 +76,28 @@ impl BackendSelection {
             Self::Native => "native",
             Self::Auto => "auto",
         }
+    }
+}
+
+impl BrowserConfig {
+    /// The `sites` override for `host`: the longest configured host equal to
+    /// it or a parent domain of it.
+    #[must_use]
+    pub fn site_backend(&self, host: &str) -> Option<BackendSelection> {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.sites
+            .iter()
+            .filter_map(|(site, backend)| {
+                let site = site.trim_start_matches("*.").trim_end_matches('.');
+                let site = site.to_ascii_lowercase();
+                let matches = host == site
+                    || host
+                        .strip_suffix(&site)
+                        .is_some_and(|prefix| prefix.ends_with('.'));
+                matches.then_some((site.len(), *backend))
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, backend)| backend)
     }
 }
 
@@ -97,9 +122,17 @@ pub enum IsolationConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BrowserConfig {
-    /// Backend for new tabs: `cdp` (default), `native`, or `auto`
-    /// (native for local files). `chromium-cdp` is accepted for `cdp`.
+    /// Backend for new tabs: `auto` (default; native with a CDP fallback),
+    /// `native`, or `cdp`. `chromium-cdp` is accepted for `cdp`.
     pub backend: BackendSelection,
+    /// Per-site backend overrides for `auto`: host (`example.com` also
+    /// matches its subdomains; a leading `*.` is accepted) to `cdp` or
+    /// `native`. The most specific matching host wins.
+    pub sites: BTreeMap<String, BackendSelection>,
+    /// Under `auto`, reopen a page on CDP when the native engine fails to
+    /// load it, or loads it with no content (a page that needs features the
+    /// native engine lacks).
+    pub native_fallback: bool,
     /// Optional browser binary path.
     pub binary: Option<PathBuf>,
     /// Launch backend in headless mode when supported.
@@ -115,7 +148,9 @@ pub struct BrowserConfig {
 impl Default for BrowserConfig {
     fn default() -> Self {
         Self {
-            backend: BackendSelection::Cdp,
+            backend: BackendSelection::Auto,
+            sites: BTreeMap::new(),
+            native_fallback: true,
             binary: None,
             headless: true,
             profile: "default".to_string(),
@@ -275,11 +310,12 @@ mod tests {
     };
 
     #[test]
-    fn backend_defaults_to_cdp_and_accepts_every_selection() {
+    fn backend_defaults_to_auto_and_accepts_every_selection() {
         assert_eq!(
             TrowserConfig::default().browser.backend,
-            BackendSelection::Cdp
+            BackendSelection::Auto
         );
+        assert!(TrowserConfig::default().browser.native_fallback);
         for (text, expected) in [
             ("cdp", BackendSelection::Cdp),
             ("chromium-cdp", BackendSelection::Cdp),
@@ -296,6 +332,33 @@ mod tests {
             );
         }
         assert!(toml::from_str::<TrowserConfig>("[browser]\nbackend = \"gecko\"\n").is_err());
+    }
+
+    #[test]
+    fn site_overrides_match_hosts_and_subdomains() {
+        let config = toml::from_str::<TrowserConfig>(
+            "[browser.sites]\n\"example.com\" = \"cdp\"\n\"*.docs.example.com\" = \"native\"\n",
+        )
+        .expect("config should parse");
+        let browser = &config.browser;
+        assert_eq!(
+            browser.site_backend("example.com"),
+            Some(BackendSelection::Cdp)
+        );
+        assert_eq!(
+            browser.site_backend("WWW.Example.com"),
+            Some(BackendSelection::Cdp)
+        );
+        assert_eq!(
+            browser.site_backend("api.docs.example.com"),
+            Some(BackendSelection::Native)
+        );
+        assert_eq!(
+            browser.site_backend("docs.example.com"),
+            Some(BackendSelection::Native)
+        );
+        assert_eq!(browser.site_backend("notexample.com"), None);
+        assert_eq!(browser.site_backend("example.org"), None);
     }
 
     #[test]

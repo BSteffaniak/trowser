@@ -22,8 +22,8 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub json: bool,
     /// Browser backend for tabs this command opens: `cdp`, `native`, or
-    /// `auto` (native for local files). Defaults to the config's
-    /// `browser.backend`.
+    /// `auto` (native with a CDP fallback). Defaults to the config's
+    /// `browser.backend` (`auto`).
     #[arg(long, global = true, value_enum)]
     pub backend: Option<BackendArg>,
     /// Command to run. With no command, trowser opens interactive terminal browser mode.
@@ -207,7 +207,8 @@ pub enum BackendArg {
     Cdp,
     /// trowser's own engine (`bmux_html`) in the daemon.
     Native,
-    /// Native for `file://` URLs and local paths, CDP otherwise.
+    /// Native (unless `browser.sites` sends the site to CDP), reopening on
+    /// CDP when the native engine cannot load or render the page.
     Auto,
 }
 

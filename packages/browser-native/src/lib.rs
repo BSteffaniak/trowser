@@ -53,7 +53,7 @@ pub mod inspect;
 pub mod visual;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
-pub use extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page};
+pub use extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page, page_is_empty};
 pub use fetch::{
     ContentKind, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
     path_to_file_url,

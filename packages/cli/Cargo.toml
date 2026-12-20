@@ -63,7 +63,9 @@ trowser_terminal = { workspace = true }
 trowser_browser_native = { workspace = true, features = ["native-engine"] }
 
 [features]
-default = []
+# The native engine is the default backend (`auto`), so the binary carries it,
+# with page scripts.
+default = ["native", "native-scripts"]
 fail-on-warnings = [
     "bmux_image/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
