@@ -292,20 +292,16 @@ impl Block {
                 let runs = table.cell_runs().cloned().collect::<Vec<_>>();
                 from_runs(&runs)
             }
-            BlockKind::Image(image) => image
-                .link
-                .as_ref()
-                .map(|link| {
-                    vec![(
-                        None,
-                        LinkTarget {
-                            text: image.alt.clone(),
-                            url: link.url.clone(),
-                            action_id: link.action_id.clone(),
-                        },
-                    )]
-                })
-                .unwrap_or_default(),
+            BlockKind::Image(image) => image.link.as_ref().map_or_default(|link| {
+                vec![(
+                    None,
+                    LinkTarget {
+                        text: image.alt.clone(),
+                        url: link.url.clone(),
+                        action_id: link.action_id.clone(),
+                    },
+                )]
+            }),
             BlockKind::Code { .. }
             | BlockKind::Rule
             | BlockKind::Media(_)

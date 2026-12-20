@@ -4,6 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     cargoMacheteSrc = {
       url = "github:BSteffaniak/cargo-machete/ignored-dirs";
       flake = false;
@@ -15,12 +19,25 @@
       self,
       nixpkgs,
       flake-utils,
+      rust-overlay,
       cargoMacheteSrc,
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
       let
-        pkgs = import nixpkgs { inherit system; };
+        pkgs = import nixpkgs {
+          inherit system;
+          overlays = [ (import rust-overlay) ];
+        };
+        # Latest stable, matching bmux and MoosicBox, which track current Rust.
+        rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+          extensions = [
+            "clippy"
+            "rust-analyzer"
+            "rust-src"
+            "rustfmt"
+          ];
+        };
         cargoMachete = pkgs.rustPlatform.buildRustPackage {
           pname = "cargo-machete";
           version = "ignored-dirs";
@@ -36,11 +53,7 @@
           buildInputs =
             with pkgs;
             [
-              rustc
-              cargo
-              rustfmt
-              clippy
-              rust-analyzer
+              rustToolchain
               cargo-deny
               cargoMachete
               pkg-config
