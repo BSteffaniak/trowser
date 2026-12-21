@@ -51,13 +51,14 @@ impl Default for TerminalRenderOptions {
 pub enum RenderMode {
     /// The main content: the article without navigation, header, footer
     /// and sidebars.
-    #[default]
     Reader,
     /// The whole page, with each run of navigation, header, footer and
     /// sidebar collapsed into one expandable line.
     Page,
     /// The page as the native engine lays it out on the terminal grid
-    /// (native tabs only), painted from its cell layout.
+    /// (native tabs only), painted from its cell layout. The default; tabs
+    /// that can't be shown visually fall back to reader mode.
+    #[default]
     Visual,
 }
 
@@ -66,9 +67,9 @@ impl RenderMode {
     #[must_use]
     pub const fn next(self) -> Self {
         match self {
+            Self::Visual => Self::Reader,
             Self::Reader => Self::Page,
             Self::Page => Self::Visual,
-            Self::Visual => Self::Reader,
         }
     }
 

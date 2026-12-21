@@ -47,6 +47,11 @@ pub async fn run(
     let keymap = Keymap::with_overrides(&config.keys)?;
     let mut program = BrowserProgram::new(initial_page, size);
     program.set_keymap(keymap);
+    program.set_render_mode_preference(match config.render.mode {
+        trowser_config::RenderModeConfig::Visual => trowser_terminal::RenderMode::Visual,
+        trowser_config::RenderModeConfig::Reader => trowser_terminal::RenderMode::Reader,
+        trowser_config::RenderModeConfig::Page => trowser_terminal::RenderMode::Page,
+    });
     program.set_effect(effect_factory(client.clone(), backend));
     let startup =
         Some(initial_url.map_or(BrowserAction::LoadActiveSnapshot, BrowserAction::OpenUrl));

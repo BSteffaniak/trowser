@@ -160,10 +160,26 @@ impl Default for BrowserConfig {
     }
 }
 
+/// The render mode pages open in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderModeConfig {
+    /// The page as the native engine lays it out on the terminal grid. Tabs
+    /// that can't be shown visually (CDP tabs) fall back to reader mode.
+    #[default]
+    Visual,
+    /// The main content as semantic blocks.
+    Reader,
+    /// Every block, with page chrome collapsed.
+    Page,
+}
+
 /// Rendering configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderConfig {
+    /// The render mode pages open in (`m` cycles modes at runtime).
+    pub mode: RenderModeConfig,
     /// Prefer semantic/accessibility extraction before visual fallbacks.
     pub semantic_first: bool,
     /// Enable terminal image protocols when supported.
@@ -181,6 +197,7 @@ pub struct RenderConfig {
 impl Default for RenderConfig {
     fn default() -> Self {
         Self {
+            mode: RenderModeConfig::Visual,
             semantic_first: true,
             images: true,
             max_width: 100,
