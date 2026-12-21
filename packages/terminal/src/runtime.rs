@@ -298,6 +298,13 @@ pub struct BrowserProgram {
     revision: u64,
     /// Active render mode.
     pub render_mode: RenderMode,
+    /// The mode the user wants: the configured default until `m` changes it.
+    /// A tab that can't be shown visually falls back to reader mode for that
+    /// page only; the next page returns to this mode.
+    preferred_mode: RenderMode,
+    /// Title and URL of the document the latest visual frame showed (the
+    /// semantic page lags behind navigations made in visual mode).
+    visual_header: Option<(String, String)>,
     /// Chrome runs expanded in page mode, keyed by their first block.
     expanded: BTreeSet<BlockId>,
     list: RefCell<VirtualListState<ItemKey>>,
@@ -400,6 +407,8 @@ impl BrowserProgram {
             synced_y,
             visual: None,
             sync: VisualSync::default(),
+            preferred_mode: render_mode,
+            visual_header: None,
         };
         program.restore_page_position();
         program
@@ -428,9 +437,38 @@ impl BrowserProgram {
     pub const fn layout(&self) -> BrowserLayout {
         BrowserLayout::new(
             Rect::new(0, 0, self.terminal_size.width, self.terminal_size.height),
-            !self.tabs.is_empty(),
+            self.shows_tab_bar(),
             self.show_help,
         )
+    }
+
+    /// Whether the tab bar row is shown: only when several tabs are open.
+    /// The renderer and every input / scroll calculation must agree on this,
+    /// or the document body is off by a row.
+    #[must_use]
+    pub const fn shows_tab_bar(&self) -> bool {
+        self.tabs.len() > 1
+    }
+
+    /// Set the render mode pages open in (the configured default).
+    pub fn set_render_mode_preference(&mut self, mode: RenderMode) {
+        self.preferred_mode = mode;
+        if self.render_mode != mode {
+            self.render_mode = mode;
+            self.rebuild_document();
+        }
+    }
+
+    /// The title and URL the header shows: the visual frame's while in visual
+    /// mode, else the semantic page's.
+    #[must_use]
+    pub fn header_title_url(&self) -> (&str, &str) {
+        if self.render_mode == RenderMode::Visual
+            && let Some((title, url)) = &self.visual_header
+        {
+            return (title, url);
+        }
+        (&self.page.title, &self.page.url)
     }
 
     /// Install the CLI-owned browser/daemon effect factory.
@@ -1312,6 +1350,7 @@ impl BrowserProgram {
     fn cycle_render_mode(&mut self) -> Update<BrowserMessage> {
         let leaving_visual = self.render_mode == RenderMode::Visual;
         self.render_mode = self.render_mode.next();
+        self.preferred_mode = self.render_mode;
         self.rebuild_document();
         self.status = format!("{} mode", self.render_mode.label());
         if self.render_mode == RenderMode::Visual {
@@ -1379,6 +1418,7 @@ impl BrowserProgram {
             .get_or_insert_with(|| VisualPage::new(loaded.base.clone()));
         visual.set_graphics(self.graphics);
         visual.update(&loaded, rows);
+        self.visual_header = Some((loaded.title.clone(), loaded.url.clone()));
         let find = self.sync.in_flight_find.take();
         if find.is_some() && self.sync.find_jump == find {
             self.sync.find_jump = None;
@@ -1806,6 +1846,15 @@ impl Program for BrowserProgram {
                 self.status.clear();
                 self.loading = false;
                 self.sync.semantic_stale = false;
+                self.visual_header = None;
+                if self.preferred_mode == RenderMode::Visual
+                    && self.render_mode != RenderMode::Visual
+                {
+                    // The last page fell back to reader mode; try this one
+                    // visually again.
+                    self.render_mode = RenderMode::Visual;
+                    self.rebuild_document();
+                }
                 let update = if self.render_mode == RenderMode::Visual {
                     // A new document (or tab) in visual mode: lay it out.
                     self.visual_request(VisualRequest::Snapshot)
@@ -1907,6 +1956,8 @@ mod tests {
 
     fn program_with(paragraphs: u32) -> (BrowserProgram, Recorded) {
         let mut program = BrowserProgram::new(page(paragraphs), Size::new(40, 12));
+        // These tests start from reader mode and cycle into the others.
+        program.set_render_mode_preference(crate::RenderMode::Reader);
         let recorded = Recorded::default();
         let sink = std::sync::Arc::clone(&recorded);
         program.set_effect(std::sync::Arc::new(move |action, _, _| {
@@ -2327,6 +2378,82 @@ mod tests {
             .unwrap();
         assert_eq!(program.render_mode, crate::RenderMode::Reader);
         assert!(program.status.contains("native backend"));
+    }
+
+    #[test]
+    fn one_tab_shows_no_tab_bar_so_clicks_land_on_the_painted_row() {
+        use crate::visual::VisualRequest;
+        use bmux_html_models::{CellPoint, InputEvent};
+
+        let (mut program, recorded) = program_with(3);
+        program.set_tabs(vec![trowser_session_models::TabSummary {
+            active: true,
+            ..trowser_session_models::TabSummary::default()
+        }]);
+        // The renderer draws no tab row for a single tab, so the body starts
+        // right under the header.
+        assert_eq!(program.layout().body.y, 1);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        load_visual(&mut program, visual_snapshot(40), 1);
+        let buffer = paint(&mut program);
+        assert_eq!(row_text(&buffer, 1), "visual row 0");
+        let click = bmux_tui::event::MouseEvent {
+            kind: bmux_tui::event::MouseEventKind::Up(bmux_tui::event::MouseButton::Left),
+            position: bmux_tui::geometry::Point::new(3, 1),
+            modifiers: bmux_tui::event::MouseModifiers::default(),
+        };
+        program
+            .update(RuntimeEvent::Terminal(bmux_tui::event::Event::Mouse(click)))
+            .unwrap();
+        assert!(matches!(
+            last_visual(&recorded),
+            Some(VisualRequest::Input(events))
+                if events == vec![InputEvent::Click { point: CellPoint::new(3, 0) }]
+        ));
+
+        // Two tabs show the tab bar, and the body moves down a row.
+        program.set_tabs(vec![
+            trowser_session_models::TabSummary::default(),
+            trowser_session_models::TabSummary::default(),
+        ]);
+        assert_eq!(program.layout().body.y, 2);
+    }
+
+    #[test]
+    fn pages_open_visually_by_default_and_return_after_a_fallback() {
+        let mut program = BrowserProgram::new(page(3), Size::new(40, 12));
+        assert_eq!(program.render_mode, crate::RenderMode::Visual);
+        let generation = program.sync.generation;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::VisualFailed {
+                message: "visual mode needs a tab on the native backend".to_string(),
+                generation,
+            }))
+            .unwrap();
+        assert_eq!(program.render_mode, crate::RenderMode::Reader);
+        // The next page is tried visually again.
+        let generation = program.request_generation;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::PageLoaded {
+                page: Box::new(page(2)),
+                tabs: Vec::new(),
+                generation,
+            }))
+            .unwrap();
+        assert_eq!(program.render_mode, crate::RenderMode::Visual);
+        // Choosing a mode with `m` makes it the preference.
+        key(&mut program, KeyCode::Char('m'));
+        assert_eq!(program.render_mode, crate::RenderMode::Reader);
+        let generation = program.request_generation;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::PageLoaded {
+                page: Box::new(page(2)),
+                tabs: Vec::new(),
+                generation,
+            }))
+            .unwrap();
+        assert_eq!(program.render_mode, crate::RenderMode::Reader);
     }
 
     #[test]

@@ -73,7 +73,7 @@ pub fn render_browser_frame(
         return None;
     }
 
-    let layout = BrowserLayout::new(area, program.tabs.len() > 1, program.show_help);
+    let layout = BrowserLayout::new(area, program.shows_tab_bar(), program.show_help);
     render_header(program, layout.header, frame);
 
     if let Some(tabs_area) = layout.tabs {
@@ -117,16 +117,13 @@ pub fn render_browser_frame(
 /// Title on the left; host and render mode on the right.
 fn render_header(program: &BrowserProgram, header: Rect, frame: &mut PaintCx<'_, '_>) {
     let base = Style::new().fg(Color::Black).bg(Color::Cyan);
-    let title = if program.page.title.is_empty() {
-        program.page.url.as_str()
+    let (page_title, page_url) = program.header_title_url();
+    let title = if page_title.is_empty() {
+        page_url
     } else {
-        program.page.title.as_str()
+        page_title
     };
-    let right = format!(
-        " {} · {} ",
-        host_of(&program.page.url),
-        program.render_mode.label()
-    );
+    let right = format!(" {} · {} ", host_of(page_url), program.render_mode.label());
     frame.write_line_with_fallback_style(
         LocalRect::terminal(header),
         &Line::from_spans([Span::styled(
@@ -357,6 +354,7 @@ mod tests {
     #[test]
     fn composes_header_document_and_status() {
         let mut program = BrowserProgram::new(page(), Size::new(40, 5));
+        program.set_render_mode_preference(crate::RenderMode::Reader);
         let (rows, hits) = render(&mut program);
         assert!(rows[0].starts_with(" Docs"), "{rows:?}");
         assert!(rows[0].ends_with("example.com · reader"), "{rows:?}");
@@ -374,6 +372,7 @@ mod tests {
     #[test]
     fn hint_mode_draws_labels_over_targets() {
         let mut program = BrowserProgram::new(page(), Size::new(40, 5));
+        program.set_render_mode_preference(crate::RenderMode::Reader);
         render(&mut program);
         bmux_tui_runtime::Program::update(
             &mut program,
@@ -389,6 +388,7 @@ mod tests {
     #[test]
     fn prompt_replaces_status_line() {
         let mut program = BrowserProgram::new(page(), Size::new(40, 5));
+        program.set_render_mode_preference(crate::RenderMode::Reader);
         program.prompt = Some(PromptState::Search);
         let (rows, _) = render(&mut program);
         assert!(rows[4].starts_with("Search:"), "{rows:?}");
