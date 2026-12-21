@@ -305,6 +305,7 @@ async fn visual_request(
         navigated: update.navigated,
         notice: update.notice,
         reveal: update.reveal,
+        unconsumed_scroll: update.unconsumed_scroll,
         matches: update
             .matches
             .into_iter()

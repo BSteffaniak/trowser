@@ -96,6 +96,9 @@ pub struct VisualLoaded {
     pub notice: Option<String>,
     /// Cells to scroll into view.
     pub reveal: Option<CellRect>,
+    /// Scrolling the page's own scroll panes could not take: the view of the
+    /// page scrolls by it.
+    pub unconsumed_scroll: Option<bmux_html_models::ScrollRequest>,
     /// Matches of the search query sent with the request.
     pub matches: Vec<PageMatch>,
     /// The document has timers scheduled: ask for the next frame after
@@ -196,9 +199,36 @@ impl VisualPage {
         }
         self.set_matches(loaded.matches.clone());
         self.take_rasters(&loaded.rasters);
+        if let Some(request) = loaded.unconsumed_scroll {
+            self.state
+                .scroll_request(&self.base.snapshot, view_rows, request);
+        }
         if let Some(rect) = loaded.reveal {
             self.state.scroll_to(&self.base.snapshot, view_rows, rect);
         }
+    }
+
+    /// Whether the page scrolls panes of its own (`overflow: auto` boxes, or
+    /// a page whose `<body>` is the scroller), so scrolling must go to the
+    /// document rather than move this view.
+    #[must_use]
+    pub fn scrolls_itself(&self) -> bool {
+        self.base
+            .snapshot
+            .scroll_containers
+            .iter()
+            .any(|pane| pane.scrolls_y || pane.scrolls_x)
+    }
+
+    /// The document cell under terminal cell `at` inside `body`.
+    #[must_use]
+    pub fn document_point_at(&self, body: Rect, at: Point) -> Option<bmux_html_models::CellPoint> {
+        let body = content_area(body);
+        if !body.contains(at) {
+            return None;
+        }
+        let local = Point::new(at.x - body.x, at.y - body.y);
+        Some(self.state.document_point(local))
     }
 
     /// Paint the page into `body`: the page in [`content_area`], and a

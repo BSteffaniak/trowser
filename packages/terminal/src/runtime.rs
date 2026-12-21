@@ -1492,6 +1492,34 @@ impl BrowserProgram {
         update
     }
 
+    /// The document scroll a scrolling key means on a page that scrolls
+    /// panes of its own (its content scrolls inside `overflow: auto` boxes,
+    /// as on pages whose `<html>` and `<body>` fill the viewport): the
+    /// document scrolls the focused or main pane, and hands back what it
+    /// cannot take for this view to scroll. `None` for other keys, and on
+    /// pages without panes, which scroll this view directly.
+    fn document_scroll_for(&self, action: KeyAction) -> Option<InputEvent> {
+        use bmux_html_models::ScrollGranularity::{Document, Line, Page};
+        if !self.visual.as_ref()?.scrolls_itself() {
+            return None;
+        }
+        let (delta_rows, granularity) = match action {
+            KeyAction::ScrollDown => (1, Line),
+            KeyAction::ScrollUp => (-1, Line),
+            KeyAction::PageDown => (1, Page),
+            KeyAction::PageUp => (-1, Page),
+            KeyAction::Top => (-1, Document),
+            KeyAction::Bottom => (1, Document),
+            _ => return None,
+        };
+        Some(InputEvent::Scroll {
+            point: None,
+            delta_cols: 0,
+            delta_rows,
+            granularity,
+        })
+    }
+
     /// Wheel scrolling and clicks on the visual page.
     fn handle_visual_mouse(&mut self, mouse: MouseEvent) -> Option<Update<BrowserMessage>> {
         if !self.visual_active() {
@@ -1500,6 +1528,25 @@ impl BrowserProgram {
         let body = self.layout().body;
         if !body.contains(mouse.position) {
             return None;
+        }
+        if let (MouseEventKind::ScrollUp | MouseEventKind::ScrollDown, Some(visual)) =
+            (mouse.kind, self.visual.as_ref())
+            && visual.scrolls_itself()
+        {
+            // The pane under the pointer scrolls (or the page, with what the
+            // pane can't take).
+            let point = visual.document_point_at(body, mouse.position)?;
+            let rows = bmux_html_view::WHEEL_ROWS;
+            return Some(self.visual_input(InputEvent::Wheel {
+                point,
+                delta_cols: 0,
+                delta_rows: if mouse.kind == MouseEventKind::ScrollUp {
+                    -rows
+                } else {
+                    rows
+                },
+                modifiers: bmux_html_models::Modifiers::default(),
+            }));
         }
         let rows = self.visual_rows();
         let visual = self.visual.as_mut()?;
@@ -1601,6 +1648,9 @@ impl BrowserProgram {
     /// and search are local, focus moves through the page's focus targets
     /// and activation goes to the document.
     fn visual_key_action(&mut self, action: KeyAction) -> Option<Update<BrowserMessage>> {
+        if let Some(event) = self.document_scroll_for(action) {
+            return Some(self.visual_input(event));
+        }
         let rows = self.visual_rows();
         let page = i64::from(rows.saturating_sub(2).max(1));
         let visual = self.visual.as_mut()?;
@@ -2281,6 +2331,35 @@ mod tests {
         wake: Option<std::time::Duration>,
         rasters: Vec<crate::visual::IslandPixels>,
     ) {
+        load_visual_frame_full(program, snapshot, frame, matches, wake, rasters, None);
+    }
+
+    fn load_visual_frame_with_scroll(
+        program: &mut BrowserProgram,
+        snapshot: bmux_html_models::LayoutSnapshot,
+        frame: u64,
+        unconsumed: bmux_html_models::ScrollRequest,
+    ) {
+        load_visual_frame_full(
+            program,
+            snapshot,
+            frame,
+            Vec::new(),
+            None,
+            Vec::new(),
+            Some(unconsumed),
+        );
+    }
+
+    fn load_visual_frame_full(
+        program: &mut BrowserProgram,
+        snapshot: bmux_html_models::LayoutSnapshot,
+        frame: u64,
+        matches: Vec<crate::visual::PageMatch>,
+        wake: Option<std::time::Duration>,
+        rasters: Vec<crate::visual::IslandPixels>,
+        unconsumed_scroll: Option<bmux_html_models::ScrollRequest>,
+    ) {
         let generation = program.sync.generation;
         program
             .update(RuntimeEvent::Message(BrowserMessage::VisualLoaded {
@@ -2295,6 +2374,7 @@ mod tests {
                     navigated: false,
                     notice: None,
                     reveal: None,
+                    unconsumed_scroll,
                     matches,
                     wake,
                     rasters,
@@ -2418,6 +2498,67 @@ mod tests {
             trowser_session_models::TabSummary::default(),
         ]);
         assert_eq!(program.layout().body.y, 2);
+    }
+
+    #[test]
+    fn pages_with_scroll_panes_scroll_through_the_document() {
+        use crate::visual::VisualRequest;
+        use bmux_html_models::{
+            CellPoint, CellRect, InputEvent, NodeId, ScrollContainer, ScrollGranularity,
+            ScrollRequest,
+        };
+
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        // A page whose content scrolls inside a pane of its own, like a docs
+        // site whose html and body fill the viewport.
+        let mut snapshot = visual_snapshot(10);
+        snapshot.scroll_containers.push(ScrollContainer {
+            node: NodeId(7),
+            rect: CellRect::new(0, 0, 30, 8),
+            clip: None,
+            offset: CellPoint::new(0, 0),
+            extent: CellPoint::new(30, 80),
+            scrolls_x: false,
+            scrolls_y: true,
+        });
+        load_visual(&mut program, snapshot.clone(), 1);
+        key(&mut program, KeyCode::Char('j'));
+        assert_eq!(
+            last_visual(&recorded),
+            Some(VisualRequest::Input(vec![InputEvent::Scroll {
+                point: None,
+                delta_cols: 0,
+                delta_rows: 1,
+                granularity: ScrollGranularity::Line,
+            }]))
+        );
+        load_visual(&mut program, snapshot.clone(), 2);
+        key(&mut program, KeyCode::Char('G'));
+        assert!(matches!(
+            last_visual(&recorded),
+            Some(VisualRequest::Input(events)) if matches!(
+                events.as_slice(),
+                [InputEvent::Scroll { delta_rows: 1, granularity: ScrollGranularity::Document, .. }]
+            )
+        ));
+
+        // Scrolling the panes can't take moves this view of the page.
+        let mut long = visual_snapshot(40);
+        long.scroll_containers = snapshot.scroll_containers.clone();
+        load_visual_frame_with_scroll(
+            &mut program,
+            long,
+            3,
+            ScrollRequest {
+                delta_cols: 0,
+                delta_rows: 2,
+                granularity: ScrollGranularity::Line,
+            },
+        );
+        let buffer = paint(&mut program);
+        assert_eq!(row_text(&buffer, program.layout().body.y), "visual row 2");
     }
 
     #[test]

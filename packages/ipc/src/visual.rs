@@ -17,7 +17,7 @@ use std::ops::Range;
 pub use bmux_html_models as layout;
 use bmux_html_models::{
     Anchor, Band, CellRect, Focusable, HtmlError, IslandId, LayoutBox, LayoutSnapshot, LinkRegion,
-    NodeId, RasterImage, RasterIsland, Rule, TextRun, Viewport,
+    NodeId, RasterImage, RasterIsland, Rule, ScrollContainer, ScrollRequest, TextRun, Viewport,
 };
 use serde::{Deserialize, Serialize};
 use trowser_session_models::TabId;
@@ -44,6 +44,8 @@ pub struct VisualHeader {
     pub error: Option<HtmlError>,
     /// Whether the document's source is still arriving.
     pub streaming: bool,
+    /// Elements the document scrolls itself (the page's own scroll panes).
+    pub scroll_containers: Vec<ScrollContainer>,
 }
 
 /// The items painted in one row band.
@@ -189,6 +191,7 @@ impl VisualFrame {
                 anchors: snapshot.anchors.clone(),
                 error: snapshot.error.clone(),
                 streaming: snapshot.streaming,
+                scroll_containers: snapshot.scroll_containers.clone(),
             },
             bands,
         }
@@ -225,6 +228,7 @@ impl VisualFrame {
             anchors: header.anchors,
             error: header.error,
             streaming: header.streaming,
+            scroll_containers: header.scroll_containers,
             ..LayoutSnapshot::default()
         };
         let mut previous = Band::default();
@@ -286,6 +290,10 @@ pub struct VisualUpdate {
     /// each with its content hash; pixels are left out when the client
     /// already holds that hash.
     pub rasters: Vec<IslandRaster>,
+    /// Scrolling the request asked for that the document's own scroll panes
+    /// could not take: the client scrolls its view of the page by it.
+    #[serde(default)]
+    pub unconsumed_scroll: Option<ScrollRequest>,
 }
 
 /// The raster islands a client wants pixels for, sent with a visual request
@@ -426,6 +434,48 @@ pub(crate) mod tests {
             ],
             ..LayoutSnapshot::default()
         }
+    }
+
+    #[test]
+    fn scroll_panes_and_unconsumed_scroll_survive_the_wire() {
+        use super::{ScrollRequest, VisualUpdate};
+        use bmux_html_models::{CellPoint, ScrollContainer, ScrollGranularity};
+        use trowser_session_models::TabId;
+
+        let mut original = snapshot("second band");
+        original.scroll_containers.push(ScrollContainer {
+            node: NodeId(9),
+            rect: CellRect::new(0, 1, 20, 3),
+            clip: None,
+            offset: CellPoint::new(0, 4),
+            extent: CellPoint::new(20, 40),
+            scrolls_x: false,
+            scrolls_y: true,
+        });
+        let frame = VisualFrame::full(&original, 1);
+        let update = VisualUpdate {
+            tab_id: TabId::new("tab-1"),
+            url: "https://example.com/".to_string(),
+            title: "Visual".to_string(),
+            frame,
+            focus: None,
+            navigated: false,
+            notice: None,
+            reveal: None,
+            matches: Vec::new(),
+            wake_ms: None,
+            rasters: Vec::new(),
+            unconsumed_scroll: Some(ScrollRequest {
+                delta_cols: 0,
+                delta_rows: -1,
+                granularity: ScrollGranularity::Page,
+            }),
+        };
+        let bytes = bmux_codec::to_vec(&update).expect("encode");
+        let decoded: VisualUpdate = bmux_codec::from_bytes(&bytes).expect("decode");
+        assert_eq!(decoded, update);
+        let rebuilt = decoded.frame.apply(None).expect("apply");
+        assert_eq!(rebuilt.scroll_containers, original.scroll_containers);
     }
 
     #[test]

@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 use trowser_browser_native::{FormSubmission, HistoryMode, find_in_layout};
-use trowser_ipc::layout::{Activation, CellRect, InputEvent, LayoutSnapshot, NodeId};
+use trowser_ipc::layout::{
+    Activation, CellRect, InputEvent, LayoutSnapshot, NodeId, ScrollRequest,
+};
 use trowser_ipc::{
     IslandRaster, Response, ViewportHint, VisualFrame, VisualImages, VisualMatch, VisualUpdate,
 };
@@ -75,6 +77,8 @@ struct InputResult {
     notice: Option<String>,
     reveal: Option<CellRect>,
     focus: Option<NodeId>,
+    /// Scrolling the document's own scroll panes could not take.
+    unconsumed: Option<ScrollRequest>,
 }
 
 /// Where visual input sends the tab.
@@ -174,6 +178,12 @@ impl TrowserServer {
                 };
                 result.focus = outcome.focus;
                 changed |= !outcome.dirty.is_clean();
+                if outcome.reveal.is_some() {
+                    result.reveal = outcome.reveal;
+                }
+                if let Some(rest) = outcome.unconsumed_scroll {
+                    result.unconsumed = Some(add_scroll(result.unconsumed, rest));
+                }
                 target = self
                     .follow_activations(&tab_id, &current, outcome.activations, &mut result)
                     .await;
@@ -394,6 +404,7 @@ impl TrowserServer {
             matches,
             wake_ms,
             rasters,
+            unconsumed_scroll: result.unconsumed,
         })
     }
 
@@ -557,6 +568,20 @@ async fn draw_islands(
 }
 
 /// How many milliseconds the client should wait before asking for the next
+/// Unconsumed scrolling from two events in one request: deltas of the same
+/// unit add up; a different unit replaces what came before (the later event
+/// wins, as the user's last intent).
+fn add_scroll(previous: Option<ScrollRequest>, next: ScrollRequest) -> ScrollRequest {
+    match previous {
+        Some(previous) if previous.granularity == next.granularity => ScrollRequest {
+            delta_cols: previous.delta_cols.saturating_add(next.delta_cols),
+            delta_rows: previous.delta_rows.saturating_add(next.delta_rows),
+            granularity: next.granularity,
+        },
+        _ => next,
+    }
+}
+
 /// How soon the client should ask for `tab_id`'s next frame: when its next
 /// timer is due, and at least every [`MIN_POLL`] while input is settling (a
 /// fetch the input started schedules no timer).

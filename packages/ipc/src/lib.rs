@@ -23,7 +23,7 @@ pub use visual::{
 /// [`Request::VisualSnapshot`], [`Request::VisualInput`], [`Response::Visual`]
 /// and the `visual_frames` capability. Version 7 added each tab's backend
 /// to [`trowser_session_models::TabSummary`].
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,6 +435,7 @@ mod tests {
                         rgba: vec![255, 0, 0, 255].into(),
                     }),
                 }],
+                unconsumed_scroll: None,
             }));
             let encoded = encode_response(&response).expect("encode response");
             let decoded = decode_response(&encoded).expect("decode response");
