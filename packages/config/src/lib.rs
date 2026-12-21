@@ -277,6 +277,56 @@ impl Default for NetworkConfig {
     }
 }
 
+/// Color theme of the interactive browser's chrome.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiThemeConfig {
+    /// Light when the terminal says its background is light (`COLORFGBG`),
+    /// else dark.
+    #[default]
+    Auto,
+    /// Dark chrome.
+    Dark,
+    /// Light chrome.
+    Light,
+}
+
+/// Glyphs the interactive browser's chrome uses for icons.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiIconsConfig {
+    /// Unicode symbols found in common terminal fonts.
+    #[default]
+    Unicode,
+    /// Nerd Font icons (needs a patched font).
+    Nerd,
+    /// Plain ASCII.
+    Ascii,
+}
+
+/// Interactive browser chrome configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Color theme.
+    pub theme: UiThemeConfig,
+    /// Icon glyphs.
+    pub icons: UiIconsConfig,
+    /// Search URL for omnibox input that is not an address; `{}` is replaced
+    /// by the URL-encoded query.
+    pub search_url: String,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: UiThemeConfig::Auto,
+            icons: UiIconsConfig::Unicode,
+            search_url: "https://lite.duckduckgo.com/lite/?q={}".to_string(),
+        }
+    }
+}
+
 /// Top-level trowser config.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -289,6 +339,8 @@ pub struct TrowserConfig {
     pub resources: ResourcePolicyConfig,
     /// Network limits for the native backend.
     pub network: NetworkConfig,
+    /// Interactive browser chrome.
+    pub ui: UiConfig,
     /// Interactive key binding overrides: action name to key strokes such as
     /// `"ctrl+r"` or `"shift+g"`. Listed actions replace their defaults; an
     /// empty list unbinds the action.
@@ -323,8 +375,24 @@ impl TrowserConfig {
 mod tests {
     use super::{
         BackendSelection, IsolationConfig, NetworkConfig, RenderConfig, ResourcePolicyConfig,
-        TrowserConfig,
+        TrowserConfig, UiConfig, UiIconsConfig, UiThemeConfig,
     };
+
+    #[test]
+    fn ui_config_defaults_and_overrides() {
+        let defaults = TrowserConfig::default().ui;
+        assert_eq!(defaults, UiConfig::default());
+        assert_eq!(defaults.theme, UiThemeConfig::Auto);
+        assert_eq!(defaults.icons, UiIconsConfig::Unicode);
+        assert!(defaults.search_url.contains("{}"));
+        let config =
+            toml::from_str::<TrowserConfig>("[ui]\ntheme = \"light\"\nicons = \"ascii\"\n")
+                .expect("config should parse");
+        assert_eq!(config.ui.theme, UiThemeConfig::Light);
+        assert_eq!(config.ui.icons, UiIconsConfig::Ascii);
+        assert_eq!(config.ui.search_url, defaults.search_url);
+        assert!(toml::from_str::<TrowserConfig>("[ui]\ntheme = \"neon\"\n").is_err());
+    }
 
     #[test]
     fn backend_defaults_to_auto_and_accepts_every_selection() {
