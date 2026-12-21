@@ -1,29 +1,28 @@
 # Visual page mode on a native tab: an image island's text fallback, find
-# through the engine (matches counted and selected with n), link hints over
-# the page's links and focus targets, a POST form submission that navigates
-# with a history entry, and line scrolling.
+# through the engine (counted in the find bar, the next match with Enter),
+# link hints over the page's links and focus targets, a POST form
+# submission that navigates with a history entry, and line scrolling.
 #
 #   bmux drive run tests/drive/visual.drive --size 100x30,60x20
 start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/drive/pages/visual.html
 wait --text 'Needle one' --timeout 60
-press m m
-wait --text 'local file · visual' --timeout 30
+wait --text 'Visual|◧' --timeout 30
 # No graphics in drive's terminal: the image shows its alt text.
 expect --text '[Red square]'
 press /
-type 'needle' --enter
-wait --text 'match 1 of 2' --timeout 30
-press n
-wait --text 'match 2 of 2' --timeout 30
+type 'needle'
+wait --text '1/2' --timeout 30
+press Enter
+wait --text '2/2' --timeout 30
+press Esc
 expect --text 'Needle two is at the bottom'
 expect --styled 'Needle' --style bg=yellow
 expect --no-text 'Jump to'
 press g
 press f
-expect --text 'follow: type a hint'
+expect --text 'Type a hint'
 press d
 wait --text 'Form received' --timeout 30
-expect --text 'local file · visual'
 press b
 wait --text 'Needle one' --timeout 30
 # Line scrolls move the rows on screen (a terminal scroll region).

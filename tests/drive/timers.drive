@@ -6,13 +6,12 @@
 #   bmux drive run tests/drive/timers.drive --size 100x30,60x20
 start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/drive/pages/timers.html
 wait --text 'Timers' --timeout 60
-press m m
-wait --text 'local file · visual' --timeout 30
+wait --text 'Visual|◧' --timeout 30
 wait --text 'tick [1-9]' --timeout 30
 # Two digits: at least ten intervals ran while idle.
 wait --text 'tick [1-9][0-9]' --timeout 30
 press m
-wait --text 'local file · reader' --timeout 30
+wait --text 'Reader|≡' --timeout 30
 wait --text 'tick [1-9]' --timeout 10
 press q
 wait --exit

@@ -12,9 +12,11 @@
 pub mod application;
 pub mod components;
 pub mod document;
+pub mod icons;
 pub mod items;
 pub mod keymap;
 pub mod layout;
+pub mod omnibox;
 pub mod runtime;
 pub mod theme;
 pub mod visual;

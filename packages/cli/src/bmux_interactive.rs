@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use bmux_image::ImageConfig;
+use bmux_tui::capabilities::{TerminalCapabilities, TerminalColorDepth};
 use bmux_tui::geometry::Rect;
 use bmux_tui::terminal::{ScrollRegionAcceleration, Terminal};
 use bmux_tui::terminal_io::{TerminalGuard, terminal_size};
@@ -12,14 +13,16 @@ use bmux_tui_runtime::{
     ImageTerminalPresenter, Runtime, RuntimeConfig, RuntimeError, TerminalInput,
 };
 use trowser_client::TrowserClient;
-use trowser_config::TrowserConfig;
+use trowser_config::{TrowserConfig, UiIconsConfig, UiThemeConfig};
 use trowser_ipc::{BackendPreference, Request, Response, ViewportHint, VisualImages};
 use trowser_terminal::application::BrowserApplicationRenderer;
+use trowser_terminal::icons::IconSet;
 use trowser_terminal::keymap::Keymap;
-use trowser_terminal::layout::document_width;
+use trowser_terminal::layout::{BrowserLayout, document_width};
 use trowser_terminal::runtime::{
-    BrowserAction, BrowserEffect, BrowserMessage, BrowserProgram, SCROLL_SYNC_DELAY,
+    BrowserAction, BrowserEffect, BrowserMessage, BrowserProgram, SCROLL_SYNC_DELAY, UiOptions,
 };
+use trowser_terminal::theme::{ChromeTheme, ThemeVariant};
 use trowser_terminal::visual::{
     IslandPixels, PageMatch, RasterWant, VisualBase, VisualLoaded, VisualRequest,
 };
@@ -45,13 +48,9 @@ pub async fn run(
     }
     // Validate key bindings before taking over the terminal.
     let keymap = Keymap::with_overrides(&config.keys)?;
-    let mut program = BrowserProgram::new(initial_page, size);
-    program.set_keymap(keymap);
-    program.set_render_mode_preference(match config.render.mode {
-        trowser_config::RenderModeConfig::Visual => trowser_terminal::RenderMode::Visual,
-        trowser_config::RenderModeConfig::Reader => trowser_terminal::RenderMode::Reader,
-        trowser_config::RenderModeConfig::Page => trowser_terminal::RenderMode::Page,
-    });
+    let terminal_caps = TerminalCapabilities::detect();
+    let mut program = configured_program(initial_page, size, keymap, config, terminal_caps);
+    program.about = about_rows(config, terminal_caps, backend);
     program.set_effect(effect_factory(client.clone(), backend));
     let startup =
         Some(initial_url.map_or(BrowserAction::LoadActiveSnapshot, BrowserAction::OpenUrl));
@@ -59,10 +58,15 @@ pub async fn run(
     let mut guard = TerminalGuard::enter(stdout())?;
     let capabilities = bmux_image::host_caps::detect_from_env();
     program.graphics = config.render.images && capabilities.any_supported();
+    let graphics = graphics_label(program.graphics);
+    program.about.push(("Graphics".to_string(), graphics));
     let writer = guard
         .writer_mut()
         .ok_or_else(|| anyhow::anyhow!("terminal writer unavailable"))?;
     let mut terminal = Terminal::new(writer, Rect::new(0, 0, size.width, size.height));
+    // Chrome colors are truecolor; BMUX reduces them for 256- and 16-color
+    // terminals (the theme already picked ANSI colors for 16).
+    terminal.set_color_depth(terminal_caps.color_depth);
     // The presenter spans the whole terminal, as `Auto` requires. Left/right
     // margins (`AutoWithMargins`) stay off: not every terminal implements them.
     terminal.set_scroll_region_acceleration(if config.render.scroll_regions {
@@ -102,7 +106,7 @@ pub async fn run(
         generation: u64::MAX,
     });
     // The runtime restores presentation state (images, pointer) before returning.
-    let result = runtime.run().await;
+    let result = Box::pin(runtime.run()).await;
     let mut input = input;
     input.shutdown().await;
     let presenter_error = match result {
@@ -139,6 +143,86 @@ pub async fn run(
     Ok(0)
 }
 
+/// The browser state for `page` with the configured keys, mode and chrome.
+fn configured_program(
+    page: trowser_render::SemanticPage,
+    size: bmux_tui::geometry::Size,
+    keymap: Keymap,
+    config: &TrowserConfig,
+    caps: TerminalCapabilities,
+) -> BrowserProgram {
+    let mut program = BrowserProgram::new(page, size);
+    program.set_keymap(keymap);
+    program.set_render_mode_preference(match config.render.mode {
+        trowser_config::RenderModeConfig::Visual => trowser_terminal::RenderMode::Visual,
+        trowser_config::RenderModeConfig::Reader => trowser_terminal::RenderMode::Reader,
+        trowser_config::RenderModeConfig::Page => trowser_terminal::RenderMode::Page,
+    });
+    program.set_ui(ui_options(config, caps));
+    program
+}
+
+/// Chrome theme, icons and search URL from the `[ui]` config.
+fn ui_options(config: &TrowserConfig, caps: TerminalCapabilities) -> UiOptions {
+    let variant = match config.ui.theme {
+        UiThemeConfig::Dark => ThemeVariant::Dark,
+        UiThemeConfig::Light => ThemeVariant::Light,
+        UiThemeConfig::Auto => ThemeVariant::for_background(caps.background),
+    };
+    UiOptions {
+        theme: ChromeTheme::new(variant, caps.color_depth),
+        icons: match config.ui.icons {
+            UiIconsConfig::Unicode => IconSet::Unicode,
+            UiIconsConfig::Nerd => IconSet::Nerd,
+            UiIconsConfig::Ascii => IconSet::Ascii,
+        },
+        search_url: config.ui.search_url.clone(),
+    }
+}
+
+/// Rows of the About panel.
+fn about_rows(
+    config: &TrowserConfig,
+    caps: TerminalCapabilities,
+    backend: Option<BackendPreference>,
+) -> Vec<(String, String)> {
+    let engine = match backend {
+        Some(BackendPreference::Native) => "native".to_string(),
+        Some(BackendPreference::Cdp) => "chromium (CDP)".to_string(),
+        Some(BackendPreference::Auto) | None => {
+            format!("{} (configured)", config.browser.backend.as_str())
+        }
+    };
+    let colors = match caps.color_depth {
+        TerminalColorDepth::TrueColor => "truecolor",
+        TerminalColorDepth::Ansi256 => "256 colors",
+        TerminalColorDepth::Ansi16 => "16 colors",
+        TerminalColorDepth::Monochrome => "monochrome",
+    };
+    vec![
+        ("Version".to_string(), env!("CARGO_PKG_VERSION").to_string()),
+        ("Engine".to_string(), engine),
+        ("Colors".to_string(), colors.to_string()),
+        (
+            "Scroll regions".to_string(),
+            if config.render.scroll_regions {
+                "on"
+            } else {
+                "off"
+            }
+            .to_string(),
+        ),
+    ]
+}
+
+fn graphics_label(graphics: bool) -> String {
+    if graphics {
+        "terminal images".to_string()
+    } else {
+        "text fallback".to_string()
+    }
+}
+
 fn show_cursor() -> std::io::Result<()> {
     let mut out = stdout();
     out.write_all(b"\x1b[?25h")?;
@@ -162,6 +246,21 @@ fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> 
         {
             let query = VisualQuery { find, images };
             return visual_command(client, request, (cols, rows), base, query, generation);
+        }
+        if let BrowserAction::CloseBackgroundTab(tab_id) = action {
+            return bmux_tui_runtime::Command::replace(
+                bmux_tui_runtime::CommandKey::new("browser.navigation"),
+                async move {
+                    let result = close_background_tab(&client, tab_id).await;
+                    Some(match result {
+                        Ok(tabs) => BrowserMessage::TabsUpdated { tabs, generation },
+                        Err(error) => BrowserMessage::Failed {
+                            message: error.to_string(),
+                            generation,
+                        },
+                    })
+                },
+            );
         }
         bmux_tui_runtime::Command::replace(
             bmux_tui_runtime::CommandKey::new("browser.navigation"),
@@ -327,11 +426,21 @@ async fn visual_request(
     })
 }
 
+/// Close a tab other than the active one and list the tabs left.
+async fn close_background_tab(
+    client: &TrowserClient,
+    tab_id: trowser_session_models::TabId,
+) -> Result<Vec<trowser_session_models::TabSummary>> {
+    match client.send(&Request::CloseTab { tab_id }).await? {
+        Response::Error { message } => anyhow::bail!(message),
+        _ => list_tabs(client).await,
+    }
+}
+
+/// The document viewport of a terminal of `size`: the body under the chrome.
 fn viewport_for(size: bmux_tui::geometry::Size) -> ViewportHint {
-    ViewportHint::from_terminal_cells(
-        document_width(size.width),
-        size.height.saturating_sub(2).max(1),
-    )
+    let body = BrowserLayout::for_size(size).body;
+    ViewportHint::from_terminal_cells(document_width(size.width), body.height.max(1))
 }
 
 async fn execute_action(
@@ -346,7 +455,7 @@ async fn execute_action(
         BrowserAction::OpenUrl(url) => {
             let response = client
                 .send(&Request::Open {
-                    url,
+                    url: crate::resolve_url(&url),
                     viewport,
                     backend,
                 })
@@ -355,6 +464,10 @@ async fn execute_action(
                 anyhow::bail!("unexpected open response: {response:?}");
             };
             snapshot_tab(client, tab_id).await
+        }
+        BrowserAction::NavigateActive(url) => {
+            let url = crate::resolve_url(&url);
+            navigation_and_snapshot(client, Request::NavigateActive { url, viewport }).await
         }
         BrowserAction::Back => navigation_and_snapshot(client, Request::Back { viewport }).await,
         BrowserAction::Forward => {
@@ -387,11 +500,11 @@ async fn execute_action(
         BrowserAction::CloseTab => crate::close_active_tab_and_snapshot(client).await,
         BrowserAction::CloseAllTabs => {
             crate::close_all_tabs(client).await?;
-            Ok(crate::empty_page("Press o to open a URL."))
+            Ok(crate::empty_page("Press Ctrl-T or o to open a page."))
         }
-        // Routed through `visual_command`.
-        BrowserAction::Visual { .. } => {
-            anyhow::bail!("visual requests are not page navigations")
+        // Routed through `visual_command` and `close_background_tab`.
+        BrowserAction::Visual { .. } | BrowserAction::CloseBackgroundTab(_) => {
+            anyhow::bail!("not a page navigation")
         }
         BrowserAction::ActivateAction(action_id) => {
             navigation_and_snapshot(

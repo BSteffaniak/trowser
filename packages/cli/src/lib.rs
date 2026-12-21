@@ -306,11 +306,11 @@ async fn close_active_tab_and_snapshot(
         })
         .await?;
     let Response::ActiveSnapshot { tab_id, .. } = active else {
-        return Ok(empty_page("Press o to open a URL."));
+        return Ok(empty_page("Press Ctrl-T or o to open a page."));
     };
     match client.send(&Request::CloseTab { tab_id }).await? {
         Response::Opened { tab_id } => snapshot_tab(client, tab_id).await,
-        Response::Ok => Ok(empty_page("Press o to open a URL.")),
+        Response::Ok => Ok(empty_page("Press Ctrl-T or o to open a page.")),
         Response::Error { message } => anyhow::bail!(message),
         unexpected => anyhow::bail!("unexpected close response: {unexpected:?}"),
     }

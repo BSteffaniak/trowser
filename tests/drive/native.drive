@@ -5,9 +5,8 @@
 #   bmux drive run tests/drive/native.drive --size 100x30,60x20
 start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/fixtures/pages/form.html
 wait --text 'Create an account' --timeout 60
-press m m
-wait --text 'local file · visual' --timeout 30
-expect --text 'Name └──'
+wait --text 'Visual|◧' --timeout 30
+wait --text 'Name │ Ada ' --timeout 30
 press Tab
 type 'X'
 wait --text '│ AdaX' --timeout 30
@@ -16,7 +15,7 @@ press j j j
 expect --no-text 'Create an account'
 press m
 wait --text 'Name \[AdaX' --timeout 30
-expect --text 'local file · reader'
+wait --text 'Reader|≡' --timeout 30
 press q
 wait --exit
 expect --exit-code 0

@@ -1,0 +1,64 @@
+# The browser chrome by mouse and keyboard: a new tab from the tab strip's
+# omnibox, switching and closing tabs, editing the address of the current
+# tab, back / forward / reload buttons, the find bar's buttons, the menu
+# and the key reference.
+#
+#   bmux drive run tests/drive/chrome.drive --size 100x30
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/fixtures/pages/article.html
+wait --text 'Teletype terminal' --timeout 60
+# Start from one tab (the shared drive profile restores earlier runs' tabs):
+# close them all, then open the article again from a new tab.
+press X
+expect --text 'Close every open tab'
+press y
+wait --text 'Press Ctrl-T' --timeout 30
+press C-t
+type 'tests/fixtures/pages/article.html' --enter
+wait --text 'Teletype terminal' --timeout 30
+expect --text '×  +'
+# Ctrl-T: a new tab with the omnibox focused; Enter opens it.
+press C-t
+expect --text 'New tab'
+type 'tests/drive/pages/done.html' --enter
+wait --text 'Form received' --timeout 30
+expect --text 'Done'
+# Click the first tab.
+click 1 6
+wait --text 'Teletype terminal' --timeout 30
+# Click the omnibox and go somewhere else in this tab.
+click 2 30
+wait --text 'article.html' --timeout 10
+press C-u
+type 'tests/drive/pages/visual.html' --enter
+wait --text 'Needle one' --timeout 30
+# Back, forward and reload buttons.
+click 2 3
+wait --text 'Teletype terminal' --timeout 30
+click 2 6
+wait --text 'Needle one' --timeout 30
+click 2 9
+wait --text 'Needle one' --timeout 30
+# The find bar: type, then its next and close buttons.
+press C-f
+type 'needle'
+wait --text '1/2' --timeout 30
+click 5 93
+wait --text '2/2' --timeout 30
+click 5 96
+wait --gone '2/2' --timeout 10
+# The menu button, then Esc.
+click 2 98
+expect --text 'Keyboard shortcuts'
+press Esc
+expect --no-text 'About trowser'
+# Close the second tab with its close button.
+click 1 56
+wait --gone 'Done' --timeout 30
+# The key reference.
+press ?
+expect --text 'Keyboard shortcuts'
+expect --text 'Ctrl-T'
+press Esc
+press q
+wait --exit
+expect --exit-code 0

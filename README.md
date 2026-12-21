@@ -91,26 +91,57 @@ The interactive client uses `bmux_tui_runtime` for input, command scheduling, re
 
 Three render modes, cycled with `m`:
 
-- **reader** (default): the main content, without navigation, header, footer and sidebars;
+- **reader**: the main content, without navigation, header, footer and sidebars;
 - **page**: everything, with each run of page chrome collapsed into one line that `Enter` or a click expands;
-- **visual** (native tabs): the page as the native engine lays it out on the terminal grid (boxes, borders, tables, form controls, colors), painted from its cell layout with `bmux_html_view`. The daemon owns the document and sends the layout as band-level deltas (only row bands that paint differently are resent). Images (and SVG with `native-images`) in view are drawn by the engine in the daemon and sent with a content hash, once: the client asks for the islands it shows and lists the hashes it holds, and BMUX paints them with Kitty, Sixel or iTerm2 graphics; without graphics they show their alt text or a labelled box. Scrolling is local; `/` searches the laid-out text with the engine (matches are highlighted and marked on the scrollbar, `n`/`N` select the next or previous one); `Tab`/`Shift-Tab` move through the page's focus targets, `f` labels the links and focus targets in view, `Enter` activates, a focused text field takes keys and pastes until `Esc`, and clicks go to the document (links, buttons, checkboxes, disclosures, script handlers, and forms: GET, and POST url-encoded, multipart or text/plain through the native fetcher with redirects and a history entry; file inputs are not sent). While a page is shown in visual mode its timers and animation frames keep running: the daemon ticks the active tab when they are due (at most about 30 times a second) and the client asks for a frame when they are (at most 10 a second; unchanged bands are not resent). Background tabs and tabs shown in reader or page mode are paused, so idle tabs cost no CPU. Leaving visual mode refreshes the reader view with the edited document. CDP tabs stay in reader mode.
+- **visual** (the default; native tabs): the page as the native engine lays it out on the terminal grid (boxes, borders, tables, form controls, colors), painted from its cell layout with `bmux_html_view`. The daemon owns the document and sends the layout as band-level deltas (only row bands that paint differently are resent). Images (and SVG with `native-images`) in view are drawn by the engine in the daemon and sent with a content hash, once: the client asks for the islands it shows and lists the hashes it holds, and BMUX paints them with Kitty, Sixel or iTerm2 graphics; without graphics they show their alt text or a labelled box. Scrolling is local on plain pages; a page that scrolls parts of itself (a docs site whose `html` and `body` are 100% tall and whose sidebar and main column are `overflow: auto`) gets the keys and the wheel instead: the engine scrolls the container in the focused element's scroll chain (or the main column; the wheel scrolls the container under the pointer) and sends back what it could not take for the view, `g`/`G` go to the main column's ends, and those containers get slim scrollbars; `/` searches the laid-out text with the engine (matches are highlighted and marked on the scrollbar, `n`/`N` select the next or previous one); `Tab`/`Shift-Tab` move through the page's focus targets, `f` labels the links and focus targets in view, `Enter` activates, a focused text field takes keys and pastes until `Esc`, and clicks go to the document (links, buttons, checkboxes, disclosures, script handlers, and forms: GET, and POST url-encoded, multipart or text/plain through the native fetcher with redirects and a history entry; file inputs are not sent). While a page is shown in visual mode its timers and animation frames keep running: the daemon ticks the active tab when they are due (at most about 30 times a second) and the client asks for a frame when they are (at most 10 a second; unchanged bands are not resent). Background tabs and tabs shown in reader or page mode are paused, so idle tabs cost no CPU. Leaving visual mode refreshes the reader view with the edited document. CDP tabs stay in reader mode.
 
-Default keys (override them in the `[keys]` table of the config file):
+### The browser window
+
+The interactive client looks and works like a desktop browser:
+
+- **Tab strip** (top row): every tab with a site initial (or a file or page glyph), its title and a close button; a spinner replaces the initial while the tab loads, sleeping tabs are dimmed, and the active tab shares the toolbar's surface. Click a tab to switch, click `×` or middle-click to close, click `+` for a new tab, and turn the wheel over the strip to move between tabs. When tabs do not fit they narrow, then scroll around the active one with `‹`/`›` at the edges.
+- **Toolbar**: back, forward (dimmed when there is no history that way) and reload, which becomes stop while a page loads; the **omnibox**, a rounded well showing a security indicator (green for `https`, amber with "Not secure" for `http`, a file glyph for local pages), the host emphasized and the path dimmed; the render mode (segments for visual, reader and page on wide terminals, the current mode's name or glyph on narrower ones; click to change); the engine badge (`native` or `chromium`, on wide terminals); and `⋮`, the menu (new tab, find, reload, render modes, close tab, keyboard shortcuts, about, quit).
+- **Omnibox**: click it, or press `o`, `Ctrl-L` or `F6`, to edit the address (it opens with the URL selected, so typing replaces it); `Ctrl-T` or `t` edits the address of a new tab. Suggestions come from what was typed, open tabs and pages visited this session: arrows or the mouse pick one, Enter goes, Esc cancels. Text with a scheme, a host (`example.com/docs`, `localhost:8080`) or a path goes there (`https://` is added to hosts); anything else is searched with `[ui] search_url`.
+- **Loading**: a thin line under the toolbar sweeps while a page loads (it is driven by runtime ticks that stop when nothing loads) and the tab shows a spinner.
+- **Status bubble**: the URL of the link under the pointer or focused, "Loading host…", or the prompt of link hints and typing into a page, at the bottom left of the page. Notices and errors appear as toasts at the bottom right and go away by themselves (click one to dismiss it).
+- **Find bar**: `/` or `Ctrl-F` opens it at the top right of the page. It searches as you type and shows `3/17`; Enter or `↓` goes to the next match, `Shift-Enter` or `↑` to the previous, and its buttons do the same. Esc closes it; the matches stay highlighted for `n`/`N` until a second Esc.
+- **Keyboard shortcuts**: `?` or `F1` shows every key, grouped, with the keys from your config.
+
+The chrome takes three rows (tab strip, toolbar, the thin progress line) on terminals at least 8 rows tall, fewer on shorter ones. Everything else floats over the page, so the page never moves for it, and scrolling only redraws the page (with terminal scroll regions where they help). The layout collapses at narrow widths (icon-only mode control, no engine badge, narrower tabs, the omnibox shows only the host) and stays usable at 60x20.
+
+Page text in the chrome (titles, URLs) is reduced to one line without control characters.
+
+```toml
+[ui]
+theme = "auto"     # auto (light when the terminal says its background is light), dark or light
+icons = "unicode"  # unicode, nerd (Nerd Font glyphs) or ascii
+search_url = "https://lite.duckduckgo.com/lite/?q={}"
+```
+
+Colors are truecolor and reduced by BMUX for 256-color terminals; 16-color terminals get an ANSI palette.
+
+Default keys (override them in the `[keys]` table of the config file; `?` lists them):
 
 | Key | Action |
 | --- | --- |
 | `j`/`k`, `↓`/`↑`, `PgDn`/`PgUp`, `Space`, `g`/`G` | scroll |
-| `Tab`/`Shift-Tab` | focus the next/previous link or control (its URL shows in the status line) |
+| `Tab`/`Shift-Tab` | focus the next/previous link or control (its URL shows in the status bubble) |
 | `Enter` | activate the focused link or control |
 | `f` | label the visible links and controls; type a label to activate it |
-| `/`, `n`/`N` | search the page; matches are marked on the scrollbar |
-| `o` | open a URL |
-| `b`/`←`, `Shift-F`/`→`, `r` | back, forward, reload |
-| `K`/`J` or `]`/`[` | next/previous tab |
-| `x`, `X` | close the tab, close all tabs |
-| `m` | switch render mode (reader, page, visual) |
-| `?` | show key hints |
+| `/` or `Ctrl-F`, `n`/`N` | find in the page; matches are marked on the scrollbar |
+| `o`, `Ctrl-L`, `F6` | edit the address |
+| `t`, `Ctrl-T` | new tab |
+| `b`/`←`/`Alt-←`, `Shift-F`/`→`/`Alt-→` | back, forward |
+| `r`, `Ctrl-R`, `F5` | reload (stop while loading) |
+| `K`/`J`, `]`/`[`, `Ctrl-Tab`/`Ctrl-Shift-Tab`, `Ctrl-PgDn`/`Ctrl-PgUp` | next/previous tab |
+| `Alt-1`…`Alt-8` (or `Ctrl-1`…), `Alt-9` | switch to a tab, to the last tab |
+| `x`, `Ctrl-W`, `X` | close the tab, close all tabs |
+| `m` | switch render mode (visual, reader, page) |
+| `F10` | menu |
+| `?`, `F1` | keyboard shortcuts |
 | `q` | quit |
+
+Some terminals do not send `Ctrl-Tab`, `Ctrl-1`… or `Ctrl-PgDn`; the other keys of the same row work everywhere.
 
 `doctor` reports BMUX terminal image capabilities and looks for a Chromium-compatible binary. CDP extraction currently launches a short-lived Chromium instance per navigation and uses DOM-based semantic extraction; accessibility-tree extraction and persistent browser process reuse are next.
 
@@ -126,7 +157,7 @@ Rendering is checked two ways:
 
 - `packages/terminal/tests/fixtures.rs` renders the page models in `tests/fixtures/pages/*.json` (captured from the HTML fixtures beside them) and compares them with the `*.reader.txt`/`*.page.txt` snapshots. `TROWSER_UPDATE_SNAPSHOTS=1 cargo test -p trowser_terminal --test fixtures` accepts new output.
 - `packages/cli/tests/native_fixtures.rs` loads the HTML fixtures into the native backend and checks the same snapshots; where the engines legitimately differ (cell-rounded spacing, no shadow DOM) it checks `*.native.reader.txt`/`*.native.page.txt` instead. `packages/browser-native/tests/extraction.rs` compares block outlines with the CDP captures the same way (`*.native.outline.txt`).
-- `tests/drive/*.drive` drive the real interactive browser with [`bmux drive`](https://github.com/BSteffaniak/bmux/blob/master/docs/agent-driving.md) and fail on wrong screens or a terminal left in a bad state. After `cargo build --release`, from the repository root: `rm -rf /tmp/trowser-drive && bmux drive run tests/drive/article.drive --size 100x30,60x20` (the scripts share an isolated profile in `/tmp/trowser-drive`; clearing it keeps tabs from earlier runs out of the way). Local files open on the native engine under the default `auto` backend, so these scripts exercise it; `native.drive`, `visual.drive` and `timers.drive` cover visual mode (typing, find, link hints, a POST form, timers running while idle).
+- `tests/drive/*.drive` drive the real interactive browser with [`bmux drive`](https://github.com/BSteffaniak/bmux/blob/master/docs/agent-driving.md) and fail on wrong screens or a terminal left in a bad state. After `cargo build --release`, from the repository root: `rm -rf /tmp/trowser-drive && bmux drive run tests/drive/article.drive --size 100x30,60x20` (the scripts share an isolated profile in `/tmp/trowser-drive`; clearing it keeps tabs from earlier runs out of the way). Local files open on the native engine under the default `auto` backend, so these scripts exercise it; `native.drive`, `visual.drive`, `timers.drive` and `scroll.drive` cover visual mode (typing, find, link hints, a POST form, timers running while idle, a page that scrolls inside its own containers), and `chrome.drive` (at 100x30) drives the tab strip, the omnibox, the toolbar buttons and the find bar by mouse and keyboard.
 
 The native engine is also measured against Chromium with the differential harness in `packages/differential`. It loads each page through both backends and compares the DOM after scripts, computed styles, border-box geometry at 1024x768 (±1 px) and the extracted semantic blocks, matching elements by tag, `nth-of-type` and id path:
 

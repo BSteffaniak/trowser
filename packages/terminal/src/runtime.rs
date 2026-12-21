@@ -25,6 +25,7 @@ use bmux_tui_components::text_input::{
     EdgePolicy, KeyboardPolicy, TextInputControl, TextInputOutcome, TextInputPolicy,
     TextInputState, ViewportPolicy,
 };
+use bmux_tui_components::toast_stack::ToastSeverity;
 use bmux_tui_components::virtual_list::{
     AnchorOffset, Edge, ListAnchor, ListPosition, NoSourceMap, PageStep, ScrollInputSource,
     ScrollbarMark, ScrollbarMarkPosition, StickyHeaders, VirtualListAction, VirtualListChrome,
@@ -36,13 +37,22 @@ use trowser_session_models::ActionId;
 
 use crate::RenderMode;
 use crate::document::{Document, ItemKey, ItemKind};
+use crate::icons::Icons;
 use crate::items::{DocumentSource, Focus, ItemContext};
 use crate::keymap::{KeyAction, Keymap};
 use crate::layout::BrowserLayout;
-use crate::theme::DocumentTheme;
+use crate::omnibox::History;
+use crate::theme::{ChromeTheme, DocumentTheme};
 use crate::visual::{
     RasterWant, VisualBase, VisualLoaded, VisualPage, VisualRequest, VisualSync, content_area,
     dom_key,
+};
+
+mod ui;
+
+pub use ui::{
+    Bubble, FindState, MenuCommand, OmniboxState, Overlay, PointerState, Toast, UiOptions, fit,
+    menu_commands,
 };
 
 /// Hit-id prefix of the close-all confirmation dialog's buttons.
@@ -142,6 +152,16 @@ pub enum BrowserMessage {
         /// Visual request generation, to reject stale completions.
         generation: u64,
     },
+    /// Daemon tab summaries changed without the active page changing (a
+    /// background tab was closed).
+    TabsUpdated {
+        /// Current daemon-owned tab summaries.
+        tabs: Vec<trowser_session_models::TabSummary>,
+        /// Request generation, to reject stale completions.
+        generation: u64,
+    },
+    /// Time to drop expired toasts.
+    ToastTick,
     /// A browser command failed.
     Failed {
         /// Human-readable failure text.
@@ -156,8 +176,10 @@ pub enum BrowserMessage {
 pub enum BrowserAction {
     /// Load the daemon's active tab snapshot during application startup.
     LoadActiveSnapshot,
-    /// Open a URL entered through the local prompt.
+    /// Open a URL in a new tab.
     OpenUrl(String),
+    /// Navigate the active tab to a URL (a new tab when none is active).
+    NavigateActive(String),
     /// Navigate backward.
     Back,
     /// Navigate forward.
@@ -199,6 +221,9 @@ pub enum BrowserAction {
     PreviousTab,
     /// Close the active daemon-owned browser tab.
     CloseTab,
+    /// Close a daemon-owned browser tab that is not the active one; answered
+    /// with [`BrowserMessage::TabsUpdated`].
+    CloseBackgroundTab(trowser_session_models::TabId),
     /// Close every daemon-owned browser tab.
     CloseAllTabs,
     /// Visual page mode: lay the active native tab out on `cols` x `rows`
@@ -226,10 +251,6 @@ pub enum BrowserAction {
 /// Editable text lives in [`BrowserProgram::prompt_input`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptState {
-    /// URL entry prompt.
-    OpenUrl,
-    /// In-document search prompt.
-    Search,
     /// Text entry for one form control.
     ControlInput {
         /// Control number.
@@ -246,8 +267,6 @@ impl PromptState {
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
-            Self::OpenUrl => "Open URL: ",
-            Self::Search => "Search: ",
             Self::ControlInput { .. } => "Text: ",
             Self::ConfirmCloseAll => "Close all tabs? [y/N] ",
         }
@@ -325,9 +344,9 @@ pub struct BrowserProgram {
     pub status: String,
     /// Current in-document search query.
     pub search_query: String,
+    /// The selected search match and the match count, once a search ran.
+    pub search_position: Option<(Option<usize>, usize)>,
     search_marks: Vec<ScrollbarMark<ItemKey>>,
-    /// Compact tab status rendered in application chrome.
-    pub tab_status: String,
     /// Current daemon tab summaries.
     pub tabs: Vec<trowser_session_models::TabSummary>,
     /// Prompt state, when the application is collecting local input.
@@ -342,13 +361,37 @@ pub struct BrowserProgram {
     pub loading_started: Instant,
     /// Loading indicator animation.
     pub spinner: Spinner,
-    /// Whether the key hint bar is shown.
-    pub show_help: bool,
+    /// A visual-mode request that may navigate (a link click) is in flight
+    /// since this instant: the chrome shows it as loading.
+    pub visual_loading: Option<Instant>,
     /// Focus state of the close-all confirmation dialog buttons.
     pub confirm_actions: Cell<ActionRowState>,
     keymap: Keymap,
-    key_hints: Vec<(String, &'static str)>,
     interaction_router: InteractionRouter,
+    /// Chrome colors.
+    pub chrome_theme: ChromeTheme,
+    /// Chrome glyphs.
+    pub icons: Icons,
+    /// Search URL for omnibox text that is not an address.
+    pub search_url: String,
+    /// Pages visited this session, for omnibox suggestions.
+    pub history: History,
+    /// The omnibox.
+    pub omnibox: OmniboxState,
+    /// The find bar.
+    pub find: FindState,
+    /// What the pointer is over and pressing.
+    pub pointer: PointerState,
+    /// The open browser menu.
+    pub menu: Option<Cell<bmux_tui_components::menu::MenuState>>,
+    /// The open modal panel.
+    pub overlay: Option<Overlay>,
+    /// Transient notices, newest first.
+    pub toasts: Vec<Toast>,
+    next_toast: u64,
+    toasts_changed: bool,
+    /// Rows of the about panel: label and value.
+    pub about: Vec<(String, String)>,
     /// Last known terminal size.
     pub terminal_size: Size,
     /// Product action awaiting execution by the CLI integration layer.
@@ -387,19 +430,31 @@ impl BrowserProgram {
             graphics: false,
             status: String::new(),
             search_query: String::new(),
+            search_position: None,
             search_marks: Vec::new(),
-            tab_status: String::new(),
             tabs: Vec::new(),
             prompt: None,
             prompt_input: RefCell::new(TextInputState::default()),
             loading: false,
             loading_started: Instant::now(),
             spinner: Spinner::braille(),
-            show_help: false,
+            visual_loading: None,
             confirm_actions: Cell::new(ActionRowState::default()),
-            key_hints: keymap.hints(),
             keymap,
             interaction_router: InteractionRouter::new(),
+            chrome_theme: ChromeTheme::default(),
+            icons: Icons::default(),
+            search_url: ui::DEFAULT_SEARCH_URL.to_string(),
+            history: History::default(),
+            omnibox: OmniboxState::default(),
+            find: FindState::default(),
+            pointer: PointerState::default(),
+            menu: None,
+            overlay: None,
+            toasts: Vec::new(),
+            next_toast: 0,
+            toasts_changed: false,
+            about: Vec::new(),
             terminal_size,
             pending_action: None,
             effect: None,
@@ -422,32 +477,21 @@ impl BrowserProgram {
 
     /// Install key bindings (for example built from config overrides).
     pub fn set_keymap(&mut self, keymap: Keymap) {
-        self.key_hints = keymap.hints();
         self.keymap = keymap;
     }
 
-    /// Key hint pairs (key label, action label) for the hint bar.
+    /// The key bindings.
     #[must_use]
-    pub fn key_hints(&self) -> &[(String, &'static str)] {
-        &self.key_hints
+    pub const fn keymap(&self) -> &Keymap {
+        &self.keymap
     }
 
-    /// Frame layout for the current terminal size and visible chrome.
+    /// Frame rows for the current terminal size. The chrome always takes the
+    /// same rows (transient UI floats over the body), so the renderer and
+    /// every input and scroll calculation agree on where the body is.
     #[must_use]
     pub const fn layout(&self) -> BrowserLayout {
-        BrowserLayout::new(
-            Rect::new(0, 0, self.terminal_size.width, self.terminal_size.height),
-            self.shows_tab_bar(),
-            self.show_help,
-        )
-    }
-
-    /// Whether the tab bar row is shown: only when several tabs are open.
-    /// The renderer and every input / scroll calculation must agree on this,
-    /// or the document body is off by a row.
-    #[must_use]
-    pub const fn shows_tab_bar(&self) -> bool {
-        self.tabs.len() > 1
+        BrowserLayout::for_size(self.terminal_size)
     }
 
     /// Set the render mode pages open in (the configured default).
@@ -476,17 +520,8 @@ impl BrowserProgram {
         self.effect = Some(effect);
     }
 
-    /// Replace daemon tab state and its compact status label.
+    /// Replace daemon tab state.
     pub fn set_tabs(&mut self, tabs: Vec<trowser_session_models::TabSummary>) {
-        let active = tabs
-            .iter()
-            .position(|tab| tab.active)
-            .map_or(0, |index| index + 1);
-        self.tab_status = if tabs.is_empty() {
-            "no tabs".to_string()
-        } else {
-            format!("tab {active}/{}", tabs.len())
-        };
         self.tabs = tabs;
     }
 
@@ -736,33 +771,49 @@ impl BrowserProgram {
                 // The runtime already resizes and resets the presenter; the
                 // list keeps its keyed position across the reflow.
                 self.terminal_size = *size;
+                self.pointer = PointerState::default();
                 if self.render_mode == RenderMode::Visual {
                     return self.visual_request(VisualRequest::Snapshot);
                 }
                 Update::redraw()
             }
+            Event::Key(stroke) if stroke.modifiers.ctrl && stroke.key == KeyCode::Char('c') => {
+                Update::exit()
+            }
+            _ if self.overlay.is_some() => self.handle_overlay_event(event),
+            Event::Mouse(_) if matches!(self.prompt, Some(PromptState::ConfirmCloseAll)) => {
+                self.handle_confirm_event(event)
+            }
             Event::Key(_) | Event::Paste(_) if self.prompt.is_some() => {
                 self.handle_prompt_event(event)
             }
+            _ if self.menu.is_some() => self.handle_menu_event(event),
+            Event::Key(_) | Event::Paste(_) if self.omnibox.editing => {
+                self.handle_omnibox_event(event)
+            }
+            Event::Key(_) | Event::Paste(_) if self.find.focused => self.handle_find_event(event),
             Event::Key(stroke) if self.visual_typing() => self.handle_visual_typing(*stroke),
             Event::Paste(text) if self.visual_typing() => {
                 self.visual_input(InputEvent::Text { text: text.clone() })
             }
             Event::Key(stroke) if self.hints.is_some() => self.handle_hint_key(*stroke),
             Event::Key(stroke) => self.handle_unprompted_key(*stroke),
-            Event::Mouse(_) if matches!(self.prompt, Some(PromptState::ConfirmCloseAll)) => {
-                self.handle_confirm_event(event)
-            }
             Event::Mouse(mouse) => self.handle_mouse(*mouse),
             Event::Paste(_) | Event::Focus(_) | Event::Tick | Event::User(_) => Update::none(),
         }
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> Update<BrowserMessage> {
+        if let Some(update) = self.handle_chrome_mouse(mouse) {
+            return update;
+        }
         if let Some(update) = self.handle_visual_mouse(mouse) {
             return update;
         }
         let route = self.interaction_router.route(Event::Mouse(mouse));
+        if matches!(mouse.kind, MouseEventKind::Move) {
+            return self.hover_link(mouse.position);
+        }
         if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
             // Links and controls sit inside list items whose own hit regions
             // cover them, so test the click against the targets directly.
@@ -776,16 +827,8 @@ impl BrowserProgram {
                 self.focus = Some(focus);
                 return self.activate(focus);
             }
-            if let Some(tab_id) = route
-                .target
-                .as_ref()
-                .and_then(|target| target.as_str().strip_prefix("chrome.tabs."))
-            {
-                return self.action(BrowserAction::SwitchTab(
-                    trowser_session_models::TabId::new(tab_id),
-                ));
-            }
         }
+        drop(route);
         if self.route_to_list(mouse) {
             return self.scroll_update();
         }
@@ -816,8 +859,9 @@ impl BrowserProgram {
     }
 
     fn handle_unprompted_key(&mut self, stroke: KeyStroke) -> Update<BrowserMessage> {
-        if stroke.modifiers.ctrl && stroke.key == KeyCode::Char('c') {
-            return Update::exit();
+        if stroke.key == KeyCode::Escape && self.find.open {
+            self.find.close();
+            return Update::redraw();
         }
         if stroke.key == KeyCode::Escape {
             if self.render_mode == RenderMode::Visual
@@ -831,6 +875,7 @@ impl BrowserProgram {
                 if let Some(visual) = self.visual.as_mut() {
                     visual.clear_matches();
                 }
+                self.search_position = None;
                 self.refresh_search_marks();
                 return Update::redraw();
             }
@@ -851,6 +896,10 @@ impl BrowserProgram {
         }
         match action {
             KeyAction::Quit => Update::exit(),
+            KeyAction::NewTab => self.focus_omnibox(true),
+            KeyAction::OpenMenu => self.open_menu(),
+            KeyAction::SelectTab(number) => self.select_tab(number),
+            KeyAction::Reload if self.is_loading() => self.stop_loading(),
             KeyAction::NextTab => self.action(BrowserAction::NextTab),
             KeyAction::PreviousTab => self.action(BrowserAction::PreviousTab),
             KeyAction::ScrollDown => self.scroll(&scroll_rows(1)),
@@ -860,11 +909,8 @@ impl BrowserProgram {
             KeyAction::Top => self.scroll(&VirtualListAction::EdgeRequested(Edge::Top)),
             KeyAction::Bottom => self.scroll(&VirtualListAction::EdgeRequested(Edge::Bottom)),
             KeyAction::CycleRenderMode => self.cycle_render_mode(),
-            KeyAction::OpenUrl => self.open_prompt(PromptState::OpenUrl, &self.page.url.clone()),
-            KeyAction::Search => {
-                let query = self.search_query.clone();
-                self.open_prompt(PromptState::Search, &query)
-            }
+            KeyAction::OpenUrl => self.focus_omnibox(false),
+            KeyAction::Search => self.open_find(),
             KeyAction::SearchNext => self.repeat_search(false),
             KeyAction::SearchPrevious => self.repeat_search(true),
             KeyAction::NextAction => self.move_focus(true),
@@ -884,7 +930,7 @@ impl BrowserProgram {
             KeyAction::Forward => self.action(BrowserAction::Forward),
             KeyAction::Reload => self.action(BrowserAction::Reload),
             KeyAction::ToggleHelp => {
-                self.show_help = !self.show_help;
+                self.overlay = Some(Overlay::Help);
                 Update::redraw()
             }
         }
@@ -939,7 +985,7 @@ impl BrowserProgram {
     fn move_focus(&mut self, forward: bool) -> Update<BrowserMessage> {
         let targets = self.focus_targets();
         if targets.is_empty() {
-            self.status = "nothing to focus".to_string();
+            self.notify("Nothing to focus on this page", ToastSeverity::Info);
             return Update::redraw();
         }
         let current = self
@@ -972,7 +1018,7 @@ impl BrowserProgram {
             return self.start_visual_hints();
         }
         if self.visible_targets.is_empty() {
-            self.status = "no links or controls in view".to_string();
+            self.notify("No links or controls in view", ToastSeverity::Info);
             return Update::redraw();
         }
         let labels = hint_labels(self.visible_targets.len());
@@ -1031,7 +1077,7 @@ impl BrowserProgram {
             .any(|hint| hint.label.starts_with(&typed))
         {
             self.hints = None;
-            self.status = "no such hint".to_string();
+            self.notify("No such hint", ToastSeverity::Warning);
         }
         Update::redraw()
     }
@@ -1145,8 +1191,24 @@ impl BrowserProgram {
     fn search(&mut self, reverse: bool, from_view: bool) -> Update<BrowserMessage> {
         let hits = self.search_hits();
         if hits.is_empty() {
-            self.status = format!("not found: {}", self.search_query);
+            self.set_match(None, 0);
             return Update::redraw();
+        }
+        // Step from the selected match when there is one, so n and N walk
+        // the matches in order even when several are in view.
+        if !from_view
+            && let Some((Some(index), count)) = self.search_position
+            && count == hits.len()
+        {
+            let index = if reverse {
+                (index + count - 1) % count
+            } else {
+                (index + 1) % count
+            };
+            let position = self.anchor_at(hits[index]);
+            self.list.get_mut().set_position(position);
+            self.set_match(Some(index), count);
+            return self.scroll_update();
         }
         let list = self.list.get_mut();
         let current = list.resolved().map(|resolved| resolved.top_offset);
@@ -1176,20 +1238,14 @@ impl BrowserProgram {
             let index = hits.iter().position(|hit| *hit == key).unwrap_or(0);
             let position = self.anchor_at(key);
             self.list.get_mut().set_position(position);
-            self.status = format!(
-                "match {} of {}: {}",
-                index + 1,
-                hits.len(),
-                self.search_query
-            );
+            self.set_match(Some(index), hits.len());
         }
         self.scroll_update()
     }
 
     fn repeat_search(&mut self, reverse: bool) -> Update<BrowserMessage> {
         if self.search_query.is_empty() {
-            self.status = "no search query".to_string();
-            return Update::redraw();
+            return self.open_find();
         }
         self.search(reverse, false)
     }
@@ -1256,7 +1312,7 @@ impl BrowserProgram {
         if confirmed {
             self.action(BrowserAction::CloseAllTabs)
         } else {
-            self.status = "close all canceled".to_string();
+            self.notify("Kept all tabs open", ToastSeverity::Info);
             Update::redraw()
         }
     }
@@ -1264,28 +1320,6 @@ impl BrowserProgram {
     fn submit_prompt(&mut self) -> Update<BrowserMessage> {
         let input = self.prompt_text();
         match self.prompt.take() {
-            Some(PromptState::OpenUrl) if !input.trim().is_empty() => {
-                self.status.clone_from(&input);
-                self.action(BrowserAction::OpenUrl(input.trim().to_string()))
-            }
-            Some(PromptState::Search) => {
-                self.search_query = input.trim().to_lowercase();
-                self.refresh_search_marks();
-                if self.search_query.is_empty() {
-                    self.status.clear();
-                    return Update::redraw();
-                }
-                if self.visual_active() {
-                    // The next frame carries the engine's matches; jump to the
-                    // first one below the view when it arrives.
-                    if let Some(visual) = self.visual.as_mut() {
-                        visual.clear_matches();
-                    }
-                    self.sync.find_jump = Some(self.search_query.clone());
-                    return self.visual_request(VisualRequest::Snapshot);
-                }
-                self.search(false, true)
-            }
             Some(PromptState::ControlInput {
                 control_id,
                 action_id,
@@ -1294,8 +1328,50 @@ impl BrowserProgram {
                 action_id,
                 text: input,
             }),
-            Some(PromptState::OpenUrl | PromptState::ConfirmCloseAll) | None => Update::redraw(),
+            Some(PromptState::ConfirmCloseAll) | None => Update::redraw(),
         }
+    }
+
+    /// Search the page for `query` (lowercased): select the first match from
+    /// the view, or, in visual mode, ask the engine for the matches and jump
+    /// to the first one when its frame arrives.
+    fn run_search(&mut self, query: &str) -> Update<BrowserMessage> {
+        let query = query.trim().to_lowercase();
+        if query == self.search_query && !query.is_empty() && self.search_position.is_some() {
+            return Update::redraw();
+        }
+        self.search_query = query;
+        self.refresh_search_marks();
+        if self.search_query.is_empty() {
+            self.search_position = None;
+            if let Some(visual) = self.visual.as_mut() {
+                visual.clear_matches();
+            }
+            return Update::redraw();
+        }
+        if self.visual_active() {
+            if let Some(visual) = self.visual.as_mut() {
+                visual.clear_matches();
+            }
+            self.search_position = None;
+            self.sync.find_jump = Some(self.search_query.clone());
+            return self.visual_request(VisualRequest::Snapshot);
+        }
+        self.search(false, true)
+    }
+
+    /// Record the selected match `found` of `count`: the find bar shows it,
+    /// and a toast does when the bar is closed.
+    fn set_match(&mut self, found: Option<usize>, count: usize) {
+        self.search_position = Some((found, count));
+        if !self.find.open {
+            let text = found.map_or_else(
+                || format!("No matches for “{}”", self.search_query),
+                |index| format!("Match {} of {count}", index + 1),
+            );
+            self.notify_in("find", text, ToastSeverity::Info);
+        }
+        self.status = match_status(found, count, &self.search_query);
     }
 
     /// Scrolling is local: redraw immediately and, once the view moved far
@@ -1348,11 +1424,20 @@ impl BrowserProgram {
     /// for the layout; leaving it refreshes the semantic page when visual
     /// input may have changed the document.
     fn cycle_render_mode(&mut self) -> Update<BrowserMessage> {
+        self.switch_render_mode(self.render_mode.next())
+    }
+
+    /// Show the page in `mode` and make it the preference.
+    fn switch_render_mode(&mut self, mode: RenderMode) -> Update<BrowserMessage> {
+        if mode == self.render_mode {
+            return Update::none();
+        }
         let leaving_visual = self.render_mode == RenderMode::Visual;
-        self.render_mode = self.render_mode.next();
+        self.render_mode = mode;
         self.preferred_mode = self.render_mode;
         self.rebuild_document();
         self.status = format!("{} mode", self.render_mode.label());
+        self.pointer.link = None;
         if self.render_mode == RenderMode::Visual {
             return self.visual_request(VisualRequest::Snapshot);
         }
@@ -1423,13 +1508,18 @@ impl BrowserProgram {
         if find.is_some() && self.sync.find_jump == find {
             self.sync.find_jump = None;
             let found = visual.select_match(rows, false, true);
-            self.status = match_status(found, visual.matches.len(), &self.search_query);
+            let count = visual.matches.len();
+            self.set_match(found, count);
         }
         if !loaded.tabs.is_empty() {
             self.set_tabs(loaded.tabs);
         }
+        if loaded.navigated {
+            self.history.record(&loaded.url, &loaded.title);
+            self.pointer.link = None;
+        }
         if let Some(notice) = loaded.notice {
-            self.status = notice;
+            self.notify(notice, ToastSeverity::Info);
         } else if loaded.navigated {
             self.status = loaded.title;
         }
@@ -1467,7 +1557,13 @@ impl BrowserProgram {
             self.visual = None;
             self.rebuild_document();
         }
-        self.status = message;
+        // A layout asked for while the first page still opens finds no tab;
+        // the page's arrival asks again.
+        if !self.loading && !self.tabs.is_empty() {
+            self.notify(message, ToastSeverity::Warning);
+        } else {
+            self.status = message;
+        }
         Update::redraw()
     }
 
@@ -1560,11 +1656,20 @@ impl BrowserProgram {
                 Some(self.fetch_rasters_after(Update::redraw()))
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                if let Some(href) = visual.link_at(body, mouse.position) {
-                    self.status = href.to_string();
-                }
+                let link = visual.link_at(body, mouse.position).map(str::to_string);
                 let click = self.visual.as_ref()?.click_at(body, mouse.position)?;
-                Some(self.visual_input(click))
+                let update = self.visual_input(click);
+                Some(match link {
+                    Some(href) => {
+                        self.status = href;
+                        self.start_visual_loading(update)
+                    }
+                    None => update,
+                })
+            }
+            MouseEventKind::Move => {
+                let link = visual.link_at(body, mouse.position).map(str::to_string);
+                Some(self.set_hovered_link(link))
             }
             _ => Some(Update::none()),
         }
@@ -1578,7 +1683,7 @@ impl BrowserProgram {
             .as_ref()
             .map_or_else(Vec::new, |visual| visual.hint_targets(body));
         if targets.is_empty() {
-            self.status = "no links or controls in view".to_string();
+            self.notify("No links or controls in view", ToastSeverity::Info);
             return Update::redraw();
         }
         let labels = hint_labels(targets.len());
@@ -1610,13 +1715,18 @@ impl BrowserProgram {
             self.status = "typing: Esc to stop, Tab for the next field".to_string();
             return self.visual_input(InputEvent::Focus { node: Some(node) });
         }
-        if let Some(href) = visual.link_href(node) {
-            self.status = href.to_string();
-        }
-        self.visual_request(VisualRequest::Input(vec![
+        let href = visual.link_href(node).map(str::to_string);
+        let update = self.visual_request(VisualRequest::Input(vec![
             InputEvent::Focus { node: Some(node) },
             InputEvent::Activate { node },
-        ]))
+        ]));
+        match href {
+            Some(href) => {
+                self.status = href;
+                self.start_visual_loading(update)
+            }
+            None => update,
+        }
     }
 
     /// Keys while a text control has focus go to the document; Escape stops
@@ -1682,7 +1792,7 @@ impl BrowserProgram {
             KeyAction::NextAction | KeyAction::PreviousAction => {
                 let backwards = action == KeyAction::PreviousAction;
                 let Some(event) = visual.focus_next(rows, backwards) else {
-                    self.status = "nothing to focus".to_string();
+                    self.notify("Nothing to focus on this page", ToastSeverity::Info);
                     return Some(Update::redraw());
                 };
                 self.status = if visual.typing {
@@ -1703,12 +1813,11 @@ impl BrowserProgram {
             }
             KeyAction::SearchNext | KeyAction::SearchPrevious => {
                 if self.search_query.is_empty() {
-                    self.status = "no search query".to_string();
-                } else {
-                    let found =
-                        visual.select_match(rows, action == KeyAction::SearchPrevious, false);
-                    self.status = match_status(found, visual.matches.len(), &self.search_query);
+                    return Some(self.open_find());
                 }
+                let found = visual.select_match(rows, action == KeyAction::SearchPrevious, false);
+                let count = visual.matches.len();
+                self.set_match(found, count);
                 Update::redraw()
             }
             _ => return None,
@@ -1856,7 +1965,7 @@ fn loading_subscription(generation: u64, interval: Duration) -> Subscription<Bro
 const fn action_status(action: &BrowserAction) -> &'static str {
     match action {
         BrowserAction::LoadActiveSnapshot => "loading active tab",
-        BrowserAction::OpenUrl(_) => "opening URL",
+        BrowserAction::OpenUrl(_) | BrowserAction::NavigateActive(_) => "opening URL",
         BrowserAction::Back => "back",
         BrowserAction::Forward => "forward",
         BrowserAction::Reload => "reloading",
@@ -1868,7 +1977,7 @@ const fn action_status(action: &BrowserAction) -> &'static str {
         BrowserAction::SwitchTab(_) | BrowserAction::NextTab | BrowserAction::PreviousTab => {
             "switching tab"
         }
-        BrowserAction::CloseTab => "closing tab",
+        BrowserAction::CloseTab | BrowserAction::CloseBackgroundTab(_) => "closing tab",
         BrowserAction::CloseAllTabs => "closing all tabs",
         BrowserAction::Visual { .. } => "rendering",
     }
@@ -1882,7 +1991,14 @@ impl Program for BrowserProgram {
         &mut self,
         event: RuntimeEvent<Self::Message>,
     ) -> Result<Update<Self::Message>, Self::Error> {
-        let update = match event {
+        let update = self.dispatch(event);
+        Ok(self.finish_update(update))
+    }
+}
+
+impl BrowserProgram {
+    fn dispatch(&mut self, event: RuntimeEvent<BrowserMessage>) -> Update<BrowserMessage> {
+        match event {
             RuntimeEvent::Terminal(event) => self.handle_terminal(&event),
             RuntimeEvent::Message(BrowserMessage::StartAction(action)) => self.action(action),
             RuntimeEvent::Message(BrowserMessage::PageLoaded {
@@ -1892,6 +2008,11 @@ impl Program for BrowserProgram {
             }) if generation == self.request_generation => {
                 self.show_new_page(*page);
                 self.set_tabs(tabs);
+                self.history.record(&self.page.url, &self.page.title);
+                if self.tabs.is_empty() {
+                    // Every tab closed: nothing is left to show visually.
+                    self.visual = None;
+                }
                 self.pending_action = None;
                 self.status.clear();
                 self.loading = false;
@@ -1905,14 +2026,24 @@ impl Program for BrowserProgram {
                     self.render_mode = RenderMode::Visual;
                     self.rebuild_document();
                 }
-                let update = if self.render_mode == RenderMode::Visual {
+                let update = if self.render_mode == RenderMode::Visual && !self.tabs.is_empty() {
                     // A new document (or tab) in visual mode: lay it out.
                     self.visual_request(VisualRequest::Snapshot)
                 } else {
                     Update::redraw()
                 };
-                update.cancel_subscription(SubscriptionKey::new("browser.loading"))
+                self.stop_loading_animation(update)
             }
+            RuntimeEvent::Message(BrowserMessage::TabsUpdated { tabs, generation })
+                if generation == self.request_generation =>
+            {
+                self.set_tabs(tabs);
+                self.pending_action = None;
+                self.status.clear();
+                self.loading = false;
+                self.stop_loading_animation(Update::redraw())
+            }
+            RuntimeEvent::Message(BrowserMessage::ToastTick) => self.expire_toasts(),
             RuntimeEvent::Message(BrowserMessage::ScrollSynced { page, generation })
                 if generation == self.request_generation && !self.loading =>
             {
@@ -1925,15 +2056,18 @@ impl Program for BrowserProgram {
                 Update::redraw()
             }
             // The spinner frame derives from elapsed time; ticks only request redraws.
-            RuntimeEvent::Message(BrowserMessage::LoadingTick { generation })
-                if generation == self.request_generation && self.loading =>
-            {
+            RuntimeEvent::Message(BrowserMessage::LoadingTick { .. }) if self.is_loading() => {
                 Update::redraw()
+            }
+            RuntimeEvent::Message(BrowserMessage::LoadingTick { .. }) => {
+                self.stop_loading_animation(Update::none())
             }
             RuntimeEvent::Message(BrowserMessage::VisualLoaded { loaded, generation })
                 if generation == self.sync.generation =>
             {
-                self.visual_loaded(*loaded)
+                self.visual_loading = None;
+                let update = self.visual_loaded(*loaded);
+                self.stop_loading_animation(update)
             }
             RuntimeEvent::Message(BrowserMessage::VisualTick { generation })
                 if generation == self.sync.generation
@@ -1945,19 +2079,23 @@ impl Program for BrowserProgram {
             RuntimeEvent::Message(BrowserMessage::VisualFailed {
                 message,
                 generation,
-            }) if generation == self.sync.generation => self.visual_failed(message),
+            }) if generation == self.sync.generation => {
+                self.visual_loading = None;
+                let update = self.visual_failed(message);
+                self.stop_loading_animation(update)
+            }
             RuntimeEvent::Message(BrowserMessage::Failed {
                 message,
                 generation,
             }) if generation == self.request_generation => {
                 self.pending_action = None;
-                self.status = message;
+                self.status.clone_from(&message);
                 self.loading = false;
-                Update::redraw().cancel_subscription(SubscriptionKey::new("browser.loading"))
+                self.notify(message, ToastSeverity::Error);
+                self.stop_loading_animation(Update::redraw())
             }
             RuntimeEvent::Message(_) | RuntimeEvent::Timer(_) => Update::none(),
-        };
-        Ok(update)
+        }
     }
 }
 
@@ -2461,26 +2599,25 @@ mod tests {
     }
 
     #[test]
-    fn one_tab_shows_no_tab_bar_so_clicks_land_on_the_painted_row() {
+    fn the_body_starts_under_the_chrome_whatever_the_tab_count() {
         use crate::visual::VisualRequest;
         use bmux_html_models::{CellPoint, InputEvent};
 
         let (mut program, recorded) = program_with(3);
-        program.set_tabs(vec![trowser_session_models::TabSummary {
-            active: true,
-            ..trowser_session_models::TabSummary::default()
-        }]);
-        // The renderer draws no tab row for a single tab, so the body starts
-        // right under the header.
-        assert_eq!(program.layout().body.y, 1);
+        let body_y = program.layout().body.y;
+        assert_eq!(body_y, 3, "tab strip, toolbar and edge rows");
+        for count in [0, 1, 2, 9] {
+            program.set_tabs(vec![trowser_session_models::TabSummary::default(); count]);
+            assert_eq!(program.layout().body.y, body_y);
+        }
         key(&mut program, KeyCode::Char('m'));
         key(&mut program, KeyCode::Char('m'));
         load_visual(&mut program, visual_snapshot(40), 1);
         let buffer = paint(&mut program);
-        assert_eq!(row_text(&buffer, 1), "visual row 0");
+        assert_eq!(row_text(&buffer, body_y), "visual row 0");
         let click = bmux_tui::event::MouseEvent {
             kind: bmux_tui::event::MouseEventKind::Up(bmux_tui::event::MouseButton::Left),
-            position: bmux_tui::geometry::Point::new(3, 1),
+            position: bmux_tui::geometry::Point::new(3, body_y),
             modifiers: bmux_tui::event::MouseModifiers::default(),
         };
         program
@@ -2491,13 +2628,6 @@ mod tests {
             Some(VisualRequest::Input(events))
                 if events == vec![InputEvent::Click { point: CellPoint::new(3, 0) }]
         ));
-
-        // Two tabs show the tab bar, and the body moves down a row.
-        program.set_tabs(vec![
-            trowser_session_models::TabSummary::default(),
-            trowser_session_models::TabSummary::default(),
-        ]);
-        assert_eq!(program.layout().body.y, 2);
     }
 
     #[test]
@@ -2612,6 +2742,9 @@ mod tests {
             key(&mut program, KeyCode::Char(ch));
         }
         key(&mut program, KeyCode::Enter);
+        // The page is searched as the query is typed: the first request
+        // (for "r") is still out, so the full query follows its answer.
+        load_visual(&mut program, visual_snapshot(40), 2);
         let find = recorded
             .lock()
             .unwrap()
@@ -2630,8 +2763,12 @@ mod tests {
                 rects: vec![CellRect::new(7, row, 5, 1)],
             })
             .collect();
-        load_visual_with(&mut program, visual_snapshot(40), 2, matches);
+        load_visual_with(&mut program, visual_snapshot(40), 3, matches);
         assert_eq!(program.status, "match 1 of 4: row 1");
+        assert_eq!(program.search_position, Some((Some(0), 4)));
+        // Escape leaves the find bar; the matches stay for n and N.
+        key(&mut program, KeyCode::Escape);
+        assert!(!program.find.open);
         let body = program.layout().body;
         let buffer = paint(&mut program);
         let bg = |buffer: &Buffer, x: u16, y: u16| {

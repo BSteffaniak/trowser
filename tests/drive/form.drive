@@ -1,9 +1,11 @@
-# Form controls: focus a text field, type into it through the prompt, and
-# see the browser's new value.
+# Form controls in reader mode: focus a text field, type into it through the
+# text bar, and see the browser's new value.
 #
 #   bmux drive run tests/drive/form.drive --size 100x30
 start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser open tests/fixtures/pages/form.html
 wait --text 'Create an account' --timeout 60
+press m
+wait --text 'Reader|≡' --timeout 30
 expect --text 'Country [Norway ▾]'
 expect --text '(•) Free'
 press Tab
