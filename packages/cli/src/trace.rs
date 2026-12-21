@@ -6,8 +6,7 @@ pub fn init_trace() {
     use tracing_subscriber::{EnvFilter, fmt};
 
     let enabled = std::env::var("TROWSER_TRACE")
-        .ok()
-        .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "on" | "yes"));
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "on" | "yes"));
 
     if !enabled {
         return;

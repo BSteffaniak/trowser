@@ -142,3 +142,68 @@ fn typing_into_a_focused_field_changes_only_its_band() {
         "{outcome:?}"
     );
 }
+
+/// A page whose text continues inside a short scroll pane.
+fn hosted_pane(items: &str) -> (NativeBrowser, TabId) {
+    let config = NativeBackendConfig {
+        scripts: false,
+        subresources: SubresourcePolicy {
+            local: false,
+            network: false,
+            block_images: false,
+            block_fonts: false,
+        },
+        ..NativeBackendConfig::default()
+    };
+    let native = NativeBrowser::with_engine(HtmlEngine::native(), &config).expect("native");
+    let tab = TabId::new("tab-0");
+    let document = FetchedDocument {
+        headers: Vec::new(),
+        url: "https://fixtures.test/pane.html".to_string(),
+        status: 200,
+        kind: ContentKind::Html,
+        source: format!(
+            "<!doctype html><title>Pane</title><h1>Docs</h1>\
+             <div id=\"pane\" style=\"overflow:auto; height:5em\">{items}</div><p>After the pane.</p>"
+        ),
+    };
+    native
+        .commit(&tab, &document, HistoryMode::Push, None)
+        .expect("commit");
+    (native, tab)
+}
+
+#[test]
+fn find_reaches_into_a_scroll_pane_and_reveals_the_match() {
+    let filler = "<p>Pane line.</p>".repeat(30);
+    let (native, tab) = hosted_pane(&format!("{filler}<p>The buried needle.</p>"));
+    let snapshot = native.visual_layout(&tab, 60, 20).expect("layout");
+    assert!(
+        !text(&snapshot).contains("needle"),
+        "the pane clips the match at first"
+    );
+    let found = native.find(&tab, "needle").expect("find");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(!found[0].shown(), "the pane must scroll to show it");
+    let (context, source) = (found[0].found.context, found[0].found.source.clone());
+
+    let rect = native
+        .reveal_match(&tab, "needle", context, &source)
+        .expect("reveal")
+        .expect("the match's cells");
+    let snapshot = native.visual_layout(&tab, 60, 20).expect("layout");
+    assert!(text(&snapshot).contains("needle"), "{}", text(&snapshot));
+    let pane = snapshot
+        .scroll_containers
+        .iter()
+        .find(|pane| pane.offset.row > 0)
+        .expect("the pane scrolled");
+    assert!(
+        pane.rect.row <= rect.row && rect.row < pane.rect.row + pane.rect.height,
+        "{rect:?} inside {:?}",
+        pane.rect
+    );
+    let found = native.find(&tab, "needle").expect("find");
+    assert!(found[0].shown(), "{found:?}");
+    assert_eq!(found[0].found.rects.first().map(|r| r.row), Some(rect.row));
+}

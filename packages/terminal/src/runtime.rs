@@ -1471,6 +1471,7 @@ impl BrowserProgram {
             match request {
                 VisualRequest::Snapshot => self.sync.refresh = true,
                 VisualRequest::Input(events) => self.sync.pending.extend(events),
+                VisualRequest::RevealMatch(key) => self.sync.pending_reveal = Some(key),
             }
             return Update::redraw();
         }
@@ -1520,7 +1521,11 @@ impl BrowserProgram {
             self.sync.find_jump = None;
             let found = visual.select_match(rows, false, true);
             let count = visual.matches.len();
+            let hidden = visual.hidden_selection();
             self.set_match(found, count);
+            if let Some(key) = hidden {
+                return self.visual_request(VisualRequest::RevealMatch(key));
+            }
         }
         if !loaded.tabs.is_empty() {
             self.set_tabs(loaded.tabs);
@@ -1543,6 +1548,9 @@ impl BrowserProgram {
         if !self.sync.pending.is_empty() {
             let events = std::mem::take(&mut self.sync.pending);
             return self.visual_request(VisualRequest::Input(events));
+        }
+        if let Some(key) = self.sync.pending_reveal.take() {
+            return self.visual_request(VisualRequest::RevealMatch(key));
         }
         if self.sync.refresh {
             return self.visual_request(VisualRequest::Snapshot);
@@ -1835,8 +1843,12 @@ impl BrowserProgram {
                 }
                 let found = visual.select_match(rows, action == KeyAction::SearchPrevious, false);
                 let count = visual.matches.len();
+                let hidden = visual.hidden_selection();
                 self.set_match(found, count);
-                Update::redraw()
+                // A match in a scroll pane: the daemon scrolls the pane to it.
+                hidden.map_or_else(Update::redraw, |key| {
+                    self.visual_request(VisualRequest::RevealMatch(key))
+                })
             }
             _ => return None,
         };
@@ -2899,6 +2911,11 @@ mod tests {
             .into_iter()
             .map(|row| crate::visual::PageMatch {
                 rects: vec![CellRect::new(7, row, 5, 1)],
+                key: crate::visual::MatchKey {
+                    context: bmux_html_models::NodeId(u64::from(row)),
+                    source: 8..13,
+                },
+                hidden: false,
             })
             .collect();
         load_visual_with(&mut program, visual_snapshot(40), 3, matches);
@@ -2942,6 +2959,72 @@ mod tests {
     }
 
     #[test]
+    fn a_match_hidden_in_a_scroll_pane_asks_the_daemon_to_reveal_it() {
+        use bmux_html_models::{CellRect, NodeId};
+
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        load_visual(&mut program, visual_snapshot(40), 1);
+        key(&mut program, KeyCode::Char('/'));
+        key(&mut program, KeyCode::Char('x'));
+        key(&mut program, KeyCode::Enter);
+        let found = |row: u32, hidden: bool| crate::visual::PageMatch {
+            rects: vec![CellRect::new(2, row, 1, 1)],
+            key: crate::visual::MatchKey {
+                context: NodeId(u64::from(row)),
+                source: 0..1,
+            },
+            hidden,
+        };
+        // The second match is inside a pane that has scrolled it away.
+        load_visual_with(
+            &mut program,
+            visual_snapshot(40),
+            2,
+            vec![found(1, false), found(3, true)],
+        );
+        assert_eq!(program.search_position, Some((Some(0), 2)));
+        key(&mut program, KeyCode::Escape);
+        key(&mut program, KeyCode::Char('n'));
+        assert_eq!(program.search_position, Some((Some(1), 2)));
+        // Behind the request in flight (the query's refresh), then sent.
+        assert!(program.sync.pending_reveal.is_some());
+        load_visual_with(
+            &mut program,
+            visual_snapshot(40),
+            3,
+            vec![found(1, false), found(3, true)],
+        );
+        assert_eq!(
+            last_visual(&recorded),
+            Some(crate::visual::VisualRequest::RevealMatch(
+                crate::visual::MatchKey {
+                    context: NodeId(3),
+                    source: 0..1,
+                }
+            ))
+        );
+        // The daemon scrolled the pane: the match shows, and the view follows it.
+        load_visual_with(
+            &mut program,
+            visual_snapshot(40),
+            4,
+            vec![found(1, false), found(3, false)],
+        );
+        assert_eq!(program.search_position, Some((Some(1), 2)));
+        assert_eq!(program.visual.as_ref().unwrap().current_match, Some(1));
+        assert!(
+            program
+                .visual
+                .as_ref()
+                .unwrap()
+                .hidden_selection()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn visual_hints_label_links_and_focus_targets_in_view() {
         use crate::visual::VisualRequest;
         use bmux_html_models::{CellRect, InputEvent, LinkRegion, NodeId};
@@ -2953,13 +3036,13 @@ mod tests {
         snapshot.links = vec![
             LinkRegion {
                 node: NodeId(50),
-                href: "https://example.com/next".to_string(),
+                href: "https://example.com/next".into(),
                 rects: vec![CellRect::new(3, 4, 6, 1)],
             },
             // Below the view: no label.
             LinkRegion {
                 node: NodeId(51),
-                href: "https://example.com/far".to_string(),
+                href: "https://example.com/far".into(),
                 rects: vec![CellRect::new(0, 30, 6, 1)],
             },
         ];

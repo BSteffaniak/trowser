@@ -37,8 +37,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bmux_html::models::{
-    CellPixels, DispatchOutcome, InputEvent, IslandId, IslandSource, LayoutSnapshot, NetworkPolicy,
-    NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy, Viewport,
+    CellPixels, CellRect, DispatchOutcome, InputEvent, IslandId, IslandSource, LayoutSnapshot,
+    NetworkPolicy, NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy,
+    Viewport,
 };
 use bmux_html::{HtmlEngine, NetworkHooks};
 use switchy_thread::sync::{Mutex, PoisonError};
@@ -60,7 +61,7 @@ pub mod net;
 pub mod visual;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
-pub use bmux_html::FindMatch;
+pub use bmux_html::{DocumentMatch, FindMatch, ScrollTarget};
 pub use extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page, page_is_empty};
 pub use fetch::{
     ContentKind, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
@@ -74,7 +75,7 @@ pub use net::{
     HttpTransport, NativeFetchHost, ProfileCookies, document_fetch_config,
     subresource_fetch_config, subresource_policy,
 };
-pub use visual::{find_in_layout, sanitize_snapshot};
+pub use visual::sanitize_snapshot;
 
 /// Most islands [`NativeBrowser::visual_rasters`] draws for one frame.
 pub const MAX_FRAME_ISLANDS: usize = 32;
@@ -317,6 +318,7 @@ impl NativeBrowser {
                 url: document.url.clone(),
                 html: document.html(),
                 headers: document.headers.clone(),
+                status: document.status,
             },
         )?;
         self.record(tab, &document.url, history);
@@ -579,6 +581,43 @@ impl NativeBrowser {
         let mut snapshot = LayoutSnapshot::clone(&snapshot);
         sanitize_snapshot(&mut snapshot);
         Ok(snapshot)
+    }
+
+    /// The matches of `query` (ASCII case-insensitive) anywhere in `tab`'s
+    /// latest visual layout, in document order: text scroll panes have
+    /// scrolled away or clip included, each with the pane offsets that bring
+    /// it into view (matches may span runs and wrapped lines of one block).
+    /// Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn find(&self, tab: &TabId, query: &str) -> Result<Vec<DocumentMatch>, NativeError> {
+        self.host.find(tab, query)
+    }
+
+    /// Bring the match of `query` in block `context` at byte range `source`
+    /// into view: the scroll panes around it scroll so it shows, and its
+    /// bounds in document cells come back for the view to scroll to (`None`
+    /// when no such match exists any more). Lay the tab out again afterwards.
+    /// Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn reveal_match(
+        &self,
+        tab: &TabId,
+        query: &str,
+        context: NodeId,
+        source: &std::ops::Range<u32>,
+    ) -> Result<Option<CellRect>, NativeError> {
+        let found = self
+            .host
+            .find(tab, query)?
+            .into_iter()
+            .find(|found| found.found.context == context && found.found.source == *source);
+        found.map_or(Ok(None), |found| self.host.reveal_match(tab, &found))
     }
 
     /// Deliver visual-mode input to `tab`'s document: hit testing, default

@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bmux_html::models::{
-    Activation as DocumentActivation, DispatchOutcome, ErrorKind, InputEvent, IslandId, IslandKind,
-    LayoutSnapshot, NodeId, PagePolicy, PixelSize, RasterImage, RasterIsland, Viewport,
+    Activation as DocumentActivation, CellRect, DispatchOutcome, ErrorKind, InputEvent, IslandId,
+    IslandKind, LayoutSnapshot, NodeId, PagePolicy, PixelSize, RasterImage, RasterIsland, Viewport,
 };
-use bmux_html::{Document, DocumentResponse, HtmlEngine, Page};
+use bmux_html::{Document, DocumentMatch, DocumentResponse, HtmlEngine, Page, SnapshotOffsets};
 use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_browser::{InspectRequest, InspectedElement};
 use trowser_render::{SemanticPage, SemanticViewport};
@@ -47,6 +47,8 @@ pub struct LoadRequest {
     /// The response's header fields; its `Content-Security-Policy` and
     /// `Referrer-Policy` govern the document's fetches.
     pub headers: Vec<(String, String)>,
+    /// The HTTP status (CSP violation reports carry it).
+    pub status: u16,
 }
 
 /// A change made to a hosted document on the user's behalf.
@@ -145,6 +147,28 @@ pub trait TabHost: Send + Sync {
     ///
     /// * The tab has no document, or the engine fails or has crashed.
     fn dispatch(&self, tab: &TabId, event: InputEvent) -> Result<DispatchOutcome, NativeError>;
+
+    /// Find `query` (ASCII case-insensitive) anywhere in `tab`'s latest
+    /// layout, text that scroll panes have scrolled away or clip included,
+    /// each match with the pane offsets that bring it into view.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn find(&self, tab: &TabId, query: &str) -> Result<Vec<DocumentMatch>, NativeError>;
+
+    /// Scroll the panes around `found` (from [`Self::find`]) so it shows, and
+    /// give its bounds in document cells for the view to scroll to. Lay the
+    /// document out again afterwards.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn reveal_match(
+        &self,
+        tab: &TabId,
+        found: &DocumentMatch,
+    ) -> Result<Option<CellRect>, NativeError>;
 
     /// The value of attribute `name` of element `node` in `tab`'s document.
     ///
@@ -295,6 +319,27 @@ fn engine_viewport(viewport: Option<SemanticViewport>) -> Viewport {
     )
 }
 
+/// Lay `document` out on `viewport` and read the geometry extraction needs
+/// from the whole document: the layout snapshot holds only what clips show,
+/// and list markers inside a scroll pane (clipped, or scrolled away) still
+/// count.
+fn page_geometry(document: &Document, viewport: Viewport) -> Result<PageGeometry, NativeError> {
+    let snapshot = document.layout(viewport);
+    if let Some(error) = &snapshot.error {
+        return Err(engine_error(error));
+    }
+    let full = document
+        .full_snapshot(SnapshotOffsets::Origin)
+        .map_err(|error| engine_error(&error))?;
+    Ok(PageGeometry::from_snapshot(
+        full.as_deref().unwrap_or(&snapshot),
+        CellSize {
+            width: f64::from(viewport.cell_px.width),
+            height: f64::from(viewport.cell_px.height),
+        },
+    ))
+}
+
 fn engine_error(error: &bmux_html::models::HtmlError) -> NativeError {
     match error.kind {
         ErrorKind::Crashed => {
@@ -317,9 +362,7 @@ impl TabHost for ThreadTabHost {
                 &request.html,
                 Some(&request.url),
                 self.policy.clone(),
-                &DocumentResponse {
-                    headers: request.headers,
-                },
+                &DocumentResponse::new(request.status, request.headers),
             )
             .map_err(|error| engine_error(&error))?;
         let hosted = Arc::new(HostedTab {
@@ -344,17 +387,7 @@ impl TabHost for ThreadTabHost {
     ) -> Result<SemanticPage, NativeError> {
         let hosted = self.tab(tab)?;
         let engine_viewport = engine_viewport(viewport);
-        let snapshot = hosted.document.layout(engine_viewport);
-        if let Some(error) = &snapshot.error {
-            return Err(engine_error(error));
-        }
-        let geometry = PageGeometry::from_snapshot(
-            &snapshot,
-            CellSize {
-                width: f64::from(engine_viewport.cell_px.width),
-                height: f64::from(engine_viewport.cell_px.height),
-            },
-        );
+        let geometry = page_geometry(&hosted.document, engine_viewport)?;
         let ids = std::mem::take(&mut *hosted.ids.lock().unwrap_or_else(PoisonError::into_inner));
         let (mut page, ids) = hosted
             .document
@@ -457,6 +490,27 @@ impl TabHost for ThreadTabHost {
             hosted.revision.fetch_add(1, Ordering::Relaxed);
         }
         Ok(outcome)
+    }
+
+    fn find(&self, tab: &TabId, query: &str) -> Result<Vec<DocumentMatch>, NativeError> {
+        profiling::scope!("native_find");
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .find_all(query)
+            .map_err(|error| engine_error(&error))
+    }
+
+    fn reveal_match(
+        &self,
+        tab: &TabId,
+        found: &DocumentMatch,
+    ) -> Result<Option<CellRect>, NativeError> {
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .reveal_match(found)
+            .map_err(|error| engine_error(&error))
     }
 
     fn attribute(
@@ -682,9 +736,77 @@ fn control_type(page: &dyn Page, node: NodeId) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
+    use bmux_html::models::{
+        CellPoint, InputEvent, PagePolicy, ScrollGranularity, TextRunKind, Viewport,
+    };
+    use bmux_html::{HtmlEngine, SnapshotOffsets};
     use trowser_render::SemanticViewport;
 
-    use super::engine_viewport;
+    use super::{engine_viewport, page_geometry};
+
+    #[test]
+    fn list_markers_inside_a_scrolled_pane_all_count() {
+        let items = (1..=30).fold(String::new(), |mut items, n| {
+            let _ = write!(items, "<li>Item {n}</li>");
+            items
+        });
+        let html = format!(
+            "<!doctype html><h1>Docs</h1>\
+             <div style=\"overflow:auto; height:5em\"><ul>{items}</ul></div>"
+        );
+        let document = HtmlEngine::native()
+            .load(&html, None, PagePolicy::default())
+            .expect("load");
+        let viewport = Viewport::new(100, 40);
+        let painted = |document: &bmux_html::Document| {
+            document
+                .layout(viewport)
+                .runs
+                .iter()
+                .filter(|run| run.kind == TextRunKind::Marker)
+                .count()
+        };
+        // Every item's marker, wherever the pane has it: one marker run each.
+        let whole = |document: &bmux_html::Document| {
+            document
+                .full_snapshot(SnapshotOffsets::Origin)
+                .unwrap()
+                .expect("the native engine gives the whole document")
+                .runs
+                .iter()
+                .filter(|run| run.kind == TextRunKind::Marker)
+                .count()
+        };
+        // The pane clips most items, and their markers are not in the layout snapshot.
+        assert!(painted(&document) < 30);
+        assert_eq!(whole(&document), 30);
+        let marked = page_geometry(&document, viewport).unwrap().marked.len();
+        assert!(marked >= 30, "{marked} marked");
+
+        // Scrolled to its end, the first items leave the pane's view.
+        let pane = document.layout(viewport).scroll_containers[0].rect;
+        document
+            .dispatch(InputEvent::Scroll {
+                point: Some(CellPoint::new(pane.col + 1, pane.row + 1)),
+                delta_cols: 0,
+                delta_rows: 1,
+                granularity: ScrollGranularity::Document,
+            })
+            .expect("scroll");
+        let snapshot = document.layout(viewport);
+        assert!(
+            snapshot.scroll_containers[0].offset.row > 0,
+            "the pane scrolled"
+        );
+        assert!(painted(&document) < 30);
+        assert_eq!(whole(&document), 30);
+        assert_eq!(
+            page_geometry(&document, viewport).unwrap().marked.len(),
+            marked
+        );
+    }
 
     #[test]
     fn viewports_map_onto_cells() {

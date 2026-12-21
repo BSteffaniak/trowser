@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use trowser_browser_native::{FormSubmission, HistoryMode, find_in_layout};
+use trowser_browser_native::{FormSubmission, HistoryMode};
 use trowser_ipc::layout::{
     Activation, CellRect, InputEvent, LayoutSnapshot, NodeId, ScrollRequest,
 };
@@ -81,6 +81,17 @@ struct InputResult {
     unconsumed: Option<ScrollRequest>,
 }
 
+/// A find match to scroll the document's panes to ([`trowser_ipc::Request::VisualRevealMatch`]).
+#[derive(Debug)]
+pub struct RevealMatch {
+    /// The find query.
+    pub find: String,
+    /// The block whose text matched.
+    pub context: NodeId,
+    /// Byte range of the match in the block's text.
+    pub source: std::ops::Range<u32>,
+}
+
 /// Where visual input sends the tab.
 #[derive(Debug)]
 enum Navigation {
@@ -130,6 +141,40 @@ impl TrowserServer {
             };
             self.follow_timer_activations(&tab_id, viewport, &mut result)
                 .await;
+            self.visual_update(&tab_id, viewport, base, result).await
+        }
+        .await;
+        visual_response(result)
+    }
+
+    pub(crate) async fn handle_visual_reveal_match(
+        &self,
+        viewport: ViewportHint,
+        base: Option<u64>,
+        target: RevealMatch,
+        images: Option<VisualImages>,
+    ) -> Response {
+        let result = async {
+            let tab_id = self.active_native_tab().await?;
+            self.renew_tick_lease(&tab_id).await;
+            let native = self.native_awake(&tab_id, None).await?;
+            let find = target.find.clone();
+            let reveal = {
+                let (native, tab) = (Arc::clone(&native), tab_id.clone());
+                let (cols, rows) = (viewport.width_cells, viewport.height_cells);
+                run_blocking(move || {
+                    // The match's panes as the client saw them: the layout on its cells.
+                    native.visual_layout(&tab, cols, rows)?;
+                    native.reveal_match(&tab, &target.find, target.context, &target.source)
+                })
+                .await?
+            };
+            let result = InputResult {
+                find: Some(find),
+                images,
+                reveal,
+                ..InputResult::default()
+            };
             self.visual_update(&tab_id, viewport, base, result).await
         }
         .await;
@@ -317,32 +362,34 @@ impl TrowserServer {
     ) -> TabResult<VisualUpdate> {
         let native = self.native_awake(tab_id, None).await?;
         // Catch up on timers due since the last tick, then lay out.
-        let (tick, snapshot, moved) = {
+        let find = result.find.clone().filter(|query| !query.is_empty());
+        let (tick, snapshot, moved, found) = {
             let (native, tab) = (Arc::clone(&native), tab_id.clone());
             let (cols, rows) = (viewport.width_cells, viewport.height_cells);
             run_blocking(move || {
                 let tick = native.tick(&tab)?;
                 // A single-page app may have moved to a new URL in place.
                 let moved = native.sync_script_location(&tab)?;
-                Ok((tick, native.visual_layout(&tab, cols, rows)?, moved))
+                let snapshot = native.visual_layout(&tab, cols, rows)?;
+                // Matches anywhere in the document, inside scroll panes too.
+                let found = match &find {
+                    Some(query) => native.find(&tab, query)?,
+                    None => Vec::new(),
+                };
+                Ok((tick, snapshot, moved, found))
             })
             .await?
         };
         let snapshot = Arc::new(snapshot);
-        let matches = result
-            .find
-            .as_deref()
-            .filter(|query| !query.is_empty())
-            .map_or_else(Vec::new, |query| {
-                find_in_layout(&snapshot, query)
-                    .into_iter()
-                    .map(|found| VisualMatch {
-                        context: found.context,
-                        source: found.source,
-                        rects: found.rects,
-                    })
-                    .collect()
-            });
+        let matches = found
+            .into_iter()
+            .map(|found| VisualMatch {
+                hidden: !found.shown(),
+                context: found.found.context,
+                source: found.found.source,
+                rects: found.found.rects,
+            })
+            .collect();
         let rasters = match result.images.take() {
             Some(images) => draw_islands(Arc::clone(&native), tab_id, &snapshot, images).await,
             None => Vec::new(),
@@ -414,7 +461,7 @@ impl TrowserServer {
             base.snapshot
                 .anchors
                 .iter()
-                .find(|anchor| anchor.name == fragment)
+                .find(|anchor| &*anchor.name == fragment)
                 .map(|anchor| anchor.rect)
         });
         drop(state);
@@ -793,6 +840,61 @@ mod native_tests {
             .store_page_state_with(tab, page, Some(TabEngine::Native))
             .await;
         (server, dir)
+    }
+
+    #[tokio::test]
+    async fn find_scrolls_a_pane_to_a_hidden_match() {
+        let lines = "<p>Pane line.</p>".repeat(30);
+        let (server, dir) = native_server(
+            "visual-find-pane",
+            &format!(
+                "<title>Docs</title><h1>Docs</h1>\
+                 <div style=\"overflow:auto; height:5em\">{lines}<p>The buried needle.</p></div>"
+            ),
+            false,
+        )
+        .await;
+        let viewport = ViewportHint::from_terminal_cells(60, 20);
+        let first = visual(
+            &server,
+            Request::VisualSnapshot {
+                viewport,
+                base: None,
+                find: Some("needle".to_string()),
+                images: None,
+            },
+        )
+        .await;
+        assert_eq!(first.matches.len(), 1, "{:?}", first.matches);
+        let found = first.matches[0].clone();
+        assert!(found.hidden, "the pane clips the match");
+
+        let revealed = visual(
+            &server,
+            Request::VisualRevealMatch {
+                viewport,
+                base: Some(first.frame.generation),
+                find: "needle".to_string(),
+                context: found.context,
+                source: found.source.clone(),
+                images: None,
+            },
+        )
+        .await;
+        let rect = revealed.reveal.expect("the match's cells");
+        assert_eq!(revealed.matches.len(), 1);
+        assert!(!revealed.matches[0].hidden, "{:?}", revealed.matches);
+        assert_eq!(revealed.matches[0].row(), rect.row);
+        let snapshot = revealed
+            .frame
+            .apply(Some(&first.frame.apply(None).unwrap()))
+            .unwrap();
+        assert!(
+            snapshot.runs.iter().any(|run| run.text.contains("needle")),
+            "the pane shows the match"
+        );
+        drop(server);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

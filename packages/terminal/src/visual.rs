@@ -42,6 +42,18 @@ pub enum VisualRequest {
     Snapshot,
     /// Dispatch these events in order, then the layout.
     Input(Vec<InputEvent>),
+    /// Scroll the page's panes to a hidden match of the search query, then
+    /// the layout.
+    RevealMatch(MatchKey),
+}
+
+/// Which match of the search query: its block and byte range there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchKey {
+    /// The block whose text matched.
+    pub context: NodeId,
+    /// Byte range of the match in the block's text.
+    pub source: std::ops::Range<u32>,
 }
 
 /// One island's pixels in a frame the daemon sent.
@@ -65,10 +77,17 @@ pub struct RasterWant {
 }
 
 /// One match of the search query in the visual page, found by the engine.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageMatch {
-    /// The cells it covers, one rectangle per row, in document cells.
+    /// The cells it covers, one rectangle per row, in document cells (for a
+    /// hidden match, where it shows once its panes scroll to it).
     pub rects: Vec<CellRect>,
+    /// Which match it is.
+    pub key: MatchKey,
+    /// It is inside a scroll pane that has scrolled it away or clips it:
+    /// selecting it asks the daemon to scroll the pane
+    /// ([`VisualRequest::RevealMatch`]).
+    pub hidden: bool,
 }
 
 impl PageMatch {
@@ -133,6 +152,9 @@ pub struct VisualSync {
     /// Islands whose pixels were asked for since the last navigation, so
     /// islands the daemon cannot draw are not asked for again and again.
     pub raster_asked: BTreeSet<IslandId>,
+    /// A hidden match to scroll the page's panes to once the in-flight
+    /// request finishes.
+    pub pending_reveal: Option<MatchKey>,
 }
 
 /// The client's visual page.
@@ -315,6 +337,10 @@ impl VisualPage {
         let top = self.state.scroll_row;
         let bottom = top.saturating_add(u32::from(content.height));
         for (index, found) in self.matches.iter().enumerate() {
+            // A hidden match's cells show other content until its pane scrolls.
+            if found.hidden {
+                continue;
+            }
             let style = if Some(index) == self.current_match {
                 theme.search_current
             } else {
@@ -551,7 +577,7 @@ impl VisualPage {
             .links
             .iter()
             .find(|link| link.node == node)
-            .map(|link| link.href.as_str())
+            .map(|link| &*link.href)
     }
 
     /// The href of the link under terminal cell `at`, if any.
@@ -574,7 +600,7 @@ impl VisualPage {
                         && (rect.col..rect.col + rect.width).contains(&point.col)
                 })
             })
-            .map(|link| link.href.as_str())
+            .map(|link| &*link.href)
     }
 
     /// Take the matches of a new frame. The current match is kept when it
@@ -598,7 +624,8 @@ impl VisualPage {
     /// Select the next (or previous) match and scroll it into view, wrapping
     /// around. Without a current match the search starts at the view's top
     /// (`from_view`: a match on the top row counts). Returns the selected
-    /// match's index.
+    /// match's index. A hidden match is not scrolled to: its pane must scroll
+    /// first ([`Self::hidden_selection`]).
     pub fn select_match(
         &mut self,
         view_rows: u32,
@@ -632,10 +659,22 @@ impl VisualPage {
             }
         };
         self.current_match = Some(index);
-        if let Some(rect) = self.matches[index].rects.first().copied() {
+        if !self.matches[index].hidden
+            && let Some(rect) = self.matches[index].rects.first().copied()
+        {
             self.state.scroll_to(&self.base.snapshot, view_rows, rect);
         }
         Some(index)
+    }
+
+    /// The selected match when it is hidden in a scroll pane, for the daemon
+    /// to scroll the pane to it.
+    #[must_use]
+    pub fn hidden_selection(&self) -> Option<MatchKey> {
+        self.current_match
+            .and_then(|index| self.matches.get(index))
+            .filter(|found| found.hidden)
+            .map(|found| found.key.clone())
     }
 }
 

@@ -85,12 +85,12 @@ dependencies = [
 [[package]]
 name = "bmux_arrange"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 
 [[package]]
 name = "bmux_attach_image_protocol"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_codec",
  "serde",
@@ -100,7 +100,7 @@ dependencies = [
 [[package]]
 name = "bmux_canvas"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_css",
  "bmux_fonts",
@@ -111,7 +111,7 @@ dependencies = [
 [[package]]
 name = "bmux_cell_geometry"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_unicode_segmentation",
 ]
@@ -119,7 +119,7 @@ dependencies = [
 [[package]]
 name = "bmux_codec"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "serde",
 ]
@@ -127,7 +127,7 @@ dependencies = [
 [[package]]
 name = "bmux_color"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "libm",
 ]
@@ -135,12 +135,12 @@ dependencies = [
 [[package]]
 name = "bmux_css"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 
 [[package]]
 name = "bmux_dom"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_css",
  "bmux_html_parser",
@@ -149,7 +149,7 @@ dependencies = [
 [[package]]
 name = "bmux_fonts"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_raster",
  "bmux_text",
@@ -160,12 +160,12 @@ dependencies = [
 [[package]]
 name = "bmux_gif"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 
 [[package]]
 name = "bmux_html"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_canvas",
  "bmux_cell_geometry",
@@ -186,7 +186,7 @@ dependencies = [
 [[package]]
 name = "bmux_html_models"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "serde",
 ]
@@ -194,12 +194,12 @@ dependencies = [
 [[package]]
 name = "bmux_html_parser"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 
 [[package]]
 name = "bmux_html_view"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_html_models",
@@ -209,7 +209,7 @@ dependencies = [
 [[package]]
 name = "bmux_image"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_ipc",
@@ -227,7 +227,7 @@ dependencies = [
 [[package]]
 name = "bmux_ipc"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
@@ -244,7 +244,7 @@ dependencies = [
 [[package]]
 name = "bmux_keyboard"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "serde",
 ]
@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "bmux_layout"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_css",
  "bmux_text",
@@ -261,7 +261,7 @@ dependencies = [
 [[package]]
 name = "bmux_named_pipe"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "windows-sys 0.61.2",
 ]
@@ -269,7 +269,7 @@ dependencies = [
 [[package]]
 name = "bmux_paint"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_css",
@@ -280,9 +280,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_plugin_ident"
+version = "0.0.1-alpha.5"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_named_pipe",
  "bmux_socket_path",
@@ -297,9 +305,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_plugin_schema"
+version = "0.0.1-alpha.5"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
+dependencies = [
+ "bmux_codec",
+ "bmux_toml",
+ "serde",
+ "serde_json",
+ "switchy_digest",
+ "switchy_error_derive",
+]
+
+[[package]]
 name = "bmux_raster"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_gif",
  "libm",
@@ -309,7 +330,7 @@ dependencies = [
 [[package]]
 name = "bmux_socket_path"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "libc",
  "switchy_digest",
@@ -318,7 +339,7 @@ dependencies = [
 [[package]]
 name = "bmux_svg"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_css",
  "bmux_dom",
@@ -331,7 +352,7 @@ dependencies = [
 [[package]]
 name = "bmux_terminal"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_keyboard",
  "libc",
@@ -342,7 +363,7 @@ dependencies = [
 [[package]]
 name = "bmux_terminal_grid"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
@@ -356,7 +377,7 @@ dependencies = [
 [[package]]
 name = "bmux_terminal_protocol"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "serde",
  "switchy_time",
@@ -365,7 +386,7 @@ dependencies = [
 [[package]]
 name = "bmux_text"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_unicode_segmentation",
@@ -374,7 +395,7 @@ dependencies = [
 [[package]]
 name = "bmux_text_edit"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_keyboard",
@@ -385,13 +406,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_toml"
+version = "0.0.1-alpha.5"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "bmux_tui"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_color",
  "bmux_keyboard",
+ "bmux_plugin_ident",
+ "bmux_plugin_schema",
  "bmux_raster",
  "bmux_terminal",
  "bmux_terminal_protocol",
@@ -400,6 +431,7 @@ dependencies = [
  "bmux_wipe",
  "libc",
  "libm",
+ "serde",
  "serde_json",
  "switchy_async",
  "web-time",
@@ -408,7 +440,7 @@ dependencies = [
 [[package]]
 name = "bmux_tui_components"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_arrange",
  "bmux_cell_geometry",
@@ -426,7 +458,7 @@ dependencies = [
 [[package]]
 name = "bmux_tui_runtime"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_image",
  "bmux_keyboard",
@@ -440,12 +472,12 @@ dependencies = [
 [[package]]
 name = "bmux_unicode_segmentation"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 
 [[package]]
 name = "bmux_web_api"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_html_models",
  "rquickjs",
@@ -456,7 +488,7 @@ dependencies = [
 [[package]]
 name = "bmux_web_fetch"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 dependencies = [
  "bmux_html_models",
  "switchy_digest",
@@ -469,7 +501,7 @@ dependencies = [
 [[package]]
 name = "bmux_wipe"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#5d96cc63998ec63f60e186efc377ab3195310ae2"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#ddbaf1a01a317d3f45754684abd96a4d78cc1ca4"
 
 [[package]]
 name = "bumpalo"

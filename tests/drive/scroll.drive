@@ -2,7 +2,8 @@
 # tall and the content scrolls inside a sidebar and a main column
 # (overflow: auto). Keys scroll the main column through the engine, the
 # wheel scrolls the column under the pointer, g / G stop at the main
-# column's ends, and the view never scrolls into blank space.
+# column's ends, and the view never scrolls into blank space. Find reaches
+# text the main column has scrolled away and scrolls the column to it.
 #
 #   bmux drive run tests/drive/scroll.drive --size 100x30,60x20
 start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser --backend native open tests/drive/pages/docs-layout.html
@@ -32,6 +33,17 @@ expect --text 'Paragraph'
 scroll down 10 --at 12 4
 wait --text 'Section 3[0-9]' --timeout 30
 expect --text 'Paragraph'
+expect --text 'Docs layout header'
+# Find a match below the main column's view: the column scrolls to it.
+press g
+wait --text 'Docs start' --timeout 30
+expect --no-text 'Docs end marker'
+press /
+type 'end marker'
+wait --text '1/1' --timeout 30
+wait --text 'Docs end marker' --timeout 30
+press Esc
+expect --styled 'end marker' --style bg=yellow
 expect --text 'Docs layout header'
 press q
 wait --exit

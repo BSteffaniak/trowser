@@ -24,7 +24,7 @@ use trowser_terminal::runtime::{
 };
 use trowser_terminal::theme::{ChromeTheme, ThemeVariant};
 use trowser_terminal::visual::{
-    IslandPixels, PageMatch, RasterWant, VisualBase, VisualLoaded, VisualRequest,
+    IslandPixels, MatchKey, PageMatch, RasterWant, VisualBase, VisualLoaded, VisualRequest,
 };
 
 use crate::{
@@ -377,6 +377,14 @@ async fn visual_request(
             find,
             images,
         },
+        VisualRequest::RevealMatch(key) => Request::VisualRevealMatch {
+            viewport,
+            base: base_frame,
+            find: find.unwrap_or_default(),
+            context: key.context,
+            source: key.source,
+            images,
+        },
     };
     let update = match client.send(&request).await? {
         Response::Visual(update) => *update,
@@ -408,7 +416,14 @@ async fn visual_request(
         matches: update
             .matches
             .into_iter()
-            .map(|found| PageMatch { rects: found.rects })
+            .map(|found| PageMatch {
+                rects: found.rects,
+                key: MatchKey {
+                    context: found.context,
+                    source: found.source,
+                },
+                hidden: found.hidden,
+            })
             .collect(),
         wake: update
             .wake_ms

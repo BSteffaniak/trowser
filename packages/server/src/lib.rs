@@ -6,6 +6,8 @@
 
 mod visual;
 
+use visual::RevealMatch;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -510,6 +512,26 @@ impl TrowserServer {
             } => {
                 self.handle_visual_input(events, viewport, base, find, images)
                     .await
+            }
+            Request::VisualRevealMatch {
+                viewport,
+                base,
+                find,
+                context,
+                source,
+                images,
+            } => {
+                self.handle_visual_reveal_match(
+                    viewport,
+                    base,
+                    RevealMatch {
+                        find,
+                        context,
+                        source,
+                    },
+                    images,
+                )
+                .await
             }
         }
     }

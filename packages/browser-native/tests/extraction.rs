@@ -372,3 +372,69 @@ fn dump_fixture() {
         println!("{:>4} {layout:<24} {line}", block.id.0);
     }
 }
+
+/// List markers the engine paints inside a scroll pane count for every item:
+/// the ones the pane clips and, once it scrolled, the ones above its view.
+#[test]
+fn list_markers_inside_a_scrolled_pane_are_kept() {
+    use bmux_html::models::{CellPoint, InputEvent, ScrollGranularity};
+    let items: String = (1..=30).map(|n| format!("<li>Item {n}</li>")).collect();
+    let document = FetchedDocument {
+        headers: Vec::new(),
+        url: "https://fixtures.test/pane-list.html".to_string(),
+        status: 200,
+        kind: ContentKind::Html,
+        source: format!(
+            "<!doctype html><title>List</title><h1>Docs</h1>\
+             <div style=\"overflow:auto; height:5em\"><ul>{items}</ul></div>"
+        ),
+    };
+    let native = browser();
+    let tab = TabId::new("tab-0");
+    let viewport = Some(SemanticViewport::from_terminal_cells(100, 40));
+    let markers = |page: &SemanticPage| -> Vec<String> {
+        page.blocks
+            .iter()
+            .filter(|block| block.plain_text().starts_with("Item "))
+            .map(|block| {
+                block
+                    .containers
+                    .iter()
+                    .find_map(|container| match container {
+                        Container::ListItem { marker, .. } => Some(marker.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    let page = native
+        .commit(&tab, &document, HistoryMode::Push, viewport)
+        .expect("commit");
+    let first = markers(&page);
+    assert_eq!(first.len(), 30, "{first:?}");
+    assert!(first.iter().all(|marker| !marker.is_empty()), "{first:?}");
+
+    // Scroll the pane to its end: the first items leave its view.
+    let snapshot = native.visual_layout(&tab, 100, 40).expect("layout");
+    let pane = snapshot.scroll_containers[0].rect;
+    native
+        .dispatch(
+            &tab,
+            InputEvent::Scroll {
+                point: Some(CellPoint::new(pane.col + 1, pane.row + 1)),
+                delta_cols: 0,
+                delta_rows: 1,
+                granularity: ScrollGranularity::Document,
+            },
+        )
+        .expect("scroll");
+    let snapshot = native.visual_layout(&tab, 100, 40).expect("layout");
+    assert!(
+        snapshot.scroll_containers[0].offset.row > 0,
+        "the pane scrolled"
+    );
+    let page = native.extract(&tab, viewport).expect("extract");
+    let scrolled = markers(&page);
+    assert_eq!(scrolled, first);
+}

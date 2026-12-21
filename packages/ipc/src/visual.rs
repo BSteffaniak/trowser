@@ -329,7 +329,12 @@ pub struct VisualMatch {
     /// Byte range of the match in the block's text.
     pub source: Range<u32>,
     /// The cells the match covers, one rectangle per row, in document cells.
+    /// For a `hidden` match, where it shows once its scroll panes scroll to it.
     pub rects: Vec<CellRect>,
+    /// The match is inside a scroll pane that has scrolled it away (or clips
+    /// it): [`crate::Request::VisualRevealMatch`] scrolls the pane to it.
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 impl VisualMatch {
@@ -407,7 +412,7 @@ pub(crate) mod tests {
             runs: vec![run(2, 0, "first band"), run(3, 2, second)],
             links: vec![LinkRegion {
                 node: NodeId(2),
-                href: "https://example.com/".to_string(),
+                href: "https://example.com/".into(),
                 rects: vec![CellRect::new(0, 0, 10, 1)],
             }],
             focusables: vec![Focusable {
@@ -438,7 +443,7 @@ pub(crate) mod tests {
 
     #[test]
     fn scroll_panes_and_unconsumed_scroll_survive_the_wire() {
-        use super::{ScrollRequest, VisualUpdate};
+        use super::{ScrollRequest, VisualMatch, VisualUpdate};
         use bmux_html_models::{CellPoint, ScrollContainer, ScrollGranularity};
         use trowser_session_models::TabId;
 
@@ -462,7 +467,12 @@ pub(crate) mod tests {
             navigated: false,
             notice: None,
             reveal: None,
-            matches: Vec::new(),
+            matches: vec![VisualMatch {
+                context: NodeId(5),
+                source: 0..4,
+                rects: vec![CellRect::new(1, 30, 4, 1)],
+                hidden: true,
+            }],
             wake_ms: None,
             rasters: Vec::new(),
             unconsumed_scroll: Some(ScrollRequest {

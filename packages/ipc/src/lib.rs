@@ -25,8 +25,9 @@ pub use visual::{
 /// to [`trowser_session_models::TabSummary`]. Version 8 added visual
 /// frames' scroll containers and updates' unconsumed scroll. Version 9 added
 /// [`Request::NavigateActive`] and each tab's history position
-/// (`TabSummary::history`).
-pub const PROTOCOL_VERSION: u16 = 9;
+/// (`TabSummary::history`). Version 10 added matches inside scroll panes:
+/// [`VisualMatch::hidden`] and [`Request::VisualRevealMatch`].
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,6 +223,19 @@ pub enum Request {
         find: Option<String>,
         images: Option<VisualImages>,
     },
+    /// Scrolls the active native tab's scroll panes so the match of `find`
+    /// in block `context` at byte range `source` (a [`VisualMatch`] marked
+    /// `hidden`) shows, and returns the new frame like
+    /// [`Request::VisualSnapshot`], with the match's cells to scroll the view
+    /// to in [`VisualUpdate::reveal`].
+    VisualRevealMatch {
+        viewport: ViewportHint,
+        base: Option<u64>,
+        find: String,
+        context: bmux_html_models::NodeId,
+        source: std::ops::Range<u32>,
+        images: Option<VisualImages>,
+    },
     /// Navigates the active tab to a URL, adding a history entry (a new tab
     /// when none is active). Answered like [`Request::Open`].
     NavigateActive {
@@ -410,6 +424,14 @@ mod tests {
                 find: Some("typed".to_string()),
                 images: None,
             },
+            Request::VisualRevealMatch {
+                viewport,
+                base: Some(9),
+                find: "pane".to_string(),
+                context: NodeId(17),
+                source: 4..8,
+                images: None,
+            },
         ] {
             let encoded = encode_request(&request).expect("encode request");
             assert_eq!(decode_request(&encoded).expect("decode request"), request);
@@ -438,6 +460,7 @@ mod tests {
                     context: bmux_html_models::NodeId(3),
                     source: 0..6,
                     rects: vec![bmux_html_models::CellRect::new(0, 2, 6, 1)],
+                    hidden: false,
                 }],
                 wake_ms: Some(250),
                 rasters: vec![crate::IslandRaster {

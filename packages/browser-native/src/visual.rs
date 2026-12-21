@@ -5,7 +5,6 @@
 //! Every page-controlled string is masked first, so nothing a page writes
 //! reaches the terminal raw.
 
-use bmux_html::FindMatch;
 use bmux_html::models::{IslandSource, LayoutSnapshot};
 use trowser_render::{mask_terminal_controls, sanitize_terminal_text};
 
@@ -21,12 +20,13 @@ fn strip(text: &mut String) {
     }
 }
 
-/// The matches of `query` (ASCII case-insensitive) in a visual layout, in
-/// document order, found by the engine's text search over the layout's
-/// runs (matches may span runs and wrapped lines of one block).
-#[must_use]
-pub fn find_in_layout(snapshot: &LayoutSnapshot, query: &str) -> Vec<FindMatch> {
-    bmux_html::snapshot::find(snapshot, query)
+/// [`strip`] for a shared string (link targets and anchor names are interned).
+fn strip_shared(text: &mut std::sync::Arc<str>) {
+    if text.chars().any(char::is_control) {
+        *text = sanitize_terminal_text(text)
+            .replace(['\n', '\t'], " ")
+            .into();
+    }
 }
 
 /// Remove terminal control characters from every page-controlled string in
@@ -40,10 +40,10 @@ pub fn sanitize_snapshot(snapshot: &mut LayoutSnapshot) {
         mask(&mut run.text);
     }
     for link in &mut snapshot.links {
-        strip(&mut link.href);
+        strip_shared(&mut link.href);
     }
     for anchor in &mut snapshot.anchors {
-        strip(&mut anchor.name);
+        strip_shared(&mut anchor.name);
     }
     for island in &mut snapshot.islands {
         for text in [&mut island.alt, &mut island.caption].into_iter().flatten() {
