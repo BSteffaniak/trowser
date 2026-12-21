@@ -291,11 +291,15 @@ Exit criteria:
   - Rope flattening into one-byte buffers where possible.
   - A string-builder fast path for `+=` in loops, and for `join` / template literals.
   - A number-to-string cache, and a single-character string table.
-- **RegExp.** A compiled regexp bytecode replaces the continuation-passing matcher:
-  - a backtracking VM with literal-prefix and first-character scanning;
-  - one-byte subject specialization;
-  - for patterns without back-references or lookaround, a linear-time engine (lazy DFA over
-    the same IR), which also removes catastrophic backtracking on hostile pages.
+- **RegExp.** Reuse MoosicBox's owned `switchy_regex` (Thompson NFA, lazy and reverse DFA,
+  one-pass DFA, Pike VM, bounded backtracker, SIMD literal prefilters) instead of a second
+  engine:
+  - factor it into a syntax-neutral core with front ends: the existing `regex`-1.x syntax
+    (unchanged) and a new ECMAScript syntax with ECMAScript semantics (Canonicalize case
+    folding, per-iteration capture reset, empty checks, `v`-mode sets, Annex B);
+  - search UTF-16 code-unit and Latin-1 haystacks directly, not only UTF-8 bytes;
+  - patterns with back-references or lookaround run on a spec-faithful backtracker; all
+    others run in linear time, which also removes catastrophic backtracking on hostile pages.
 
   Target: the regexp workload at or below QuickJS.
 - **JSON.**
