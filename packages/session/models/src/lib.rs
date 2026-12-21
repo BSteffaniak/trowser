@@ -90,6 +90,19 @@ pub struct TabSummary {
     /// Whether the backend was chosen automatically, so a native tab may
     /// still move to Chromium when the native engine cannot show a page.
     pub backend_fallback: bool,
+    /// Whether the tab can go back and forward in its history; `None` when
+    /// the backend does not report it (clients then offer both).
+    pub history: Option<TabHistory>,
+}
+
+/// Where a tab stands in its history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabHistory {
+    /// An earlier entry exists.
+    pub back: bool,
+    /// A later entry exists.
+    pub forward: bool,
 }
 
 impl Default for TabSummary {
@@ -102,13 +115,14 @@ impl Default for TabSummary {
             sleeping: false,
             backend: None,
             backend_fallback: false,
+            history: None,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionSnapshot, TabBackend, TabSummary};
+    use super::{SessionSnapshot, TabBackend, TabHistory, TabSummary};
 
     #[test]
     fn tab_summaries_without_a_backend_still_parse() {
@@ -118,6 +132,7 @@ mod tests {
         .expect("old session");
         assert_eq!(snapshot.tabs[0].backend, None);
         assert!(!snapshot.tabs[0].backend_fallback);
+        assert_eq!(snapshot.tabs[0].history, None);
     }
 
     #[test]
@@ -126,6 +141,10 @@ mod tests {
             tabs: vec![TabSummary {
                 backend: Some(TabBackend::Native),
                 backend_fallback: true,
+                history: Some(TabHistory {
+                    back: true,
+                    forward: false,
+                }),
                 ..TabSummary::default()
             }],
             active_tab: None,

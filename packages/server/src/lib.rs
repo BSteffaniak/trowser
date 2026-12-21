@@ -28,7 +28,9 @@ use trowser_ipc::{
     ServerHello, ServerStatus, ViewportHint,
 };
 use trowser_render::{Block, BlockId, BlockKind, SemanticPage, SemanticRegion, SemanticViewport};
-use trowser_session_models::{ActionId, SessionSnapshot, TabBackend, TabId, TabSummary};
+use trowser_session_models::{
+    ActionId, SessionSnapshot, TabBackend, TabHistory, TabId, TabSummary,
+};
 
 /// Daemon errors.
 #[derive(Debug, Error)]
@@ -449,6 +451,9 @@ impl TrowserServer {
                 self.handle_navigate(request_id, url, viewport, backend)
                     .await
             }
+            Request::NavigateActive { url, viewport } => {
+                self.handle_navigate_active(url, viewport).await
+            }
             Request::Cancel { request_id } => self.handle_cancel(request_id).await,
             Request::SwitchTab { tab_id } => self.handle_switch_tab(tab_id).await,
             Request::CloseTab { tab_id } => self.handle_close_tab(tab_id).await,
@@ -543,6 +548,24 @@ impl TrowserServer {
     ) -> Response {
         self.open_url(url, Some(request_id), viewport, backend)
             .await
+    }
+
+    /// Navigate the active tab (an omnibox entry), or open a tab when none
+    /// is active.
+    async fn handle_navigate_active(
+        &self,
+        url: String,
+        viewport: Option<ViewportHint>,
+    ) -> Response {
+        let Some(tab_id) = self.active_tab_id().await else {
+            return self.open_url(url, None, viewport, None).await;
+        };
+        let url = normalize_target(&url);
+        let page = self
+            .navigate_tab(&tab_id, &url, viewport.map(ViewportHint::semantic_viewport))
+            .await
+            .unwrap_or_else(|error| error_page(&url, &error.to_string()));
+        self.store_page(tab_id, page).await
     }
 
     async fn open_url(
@@ -1807,13 +1830,31 @@ impl TrowserServer {
                 sleeping: tab.lifecycle.is_sleeping(),
                 backend: Some(tab.engine.backend()),
                 backend_fallback: state.auto_tabs.contains(id),
+                history: None,
             })
-            .collect();
-
-        SessionSnapshot {
-            tabs,
-            active_tab: state.active_tab.clone(),
+            .collect::<Vec<_>>();
+        let native_tabs = state
+            .tabs
+            .iter()
+            .filter(|(_, tab)| tab.engine == TabEngine::Native)
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
+        let active_tab = state.active_tab.clone();
+        drop(state);
+        // Native tabs keep their history in the daemon; Chromium's is not
+        // queried, so those tabs leave it unknown.
+        let native = self.native.lock().await.clone();
+        let mut tabs = tabs;
+        if let Some(native) = native {
+            for tab in tabs.iter_mut().filter(|tab| native_tabs.contains(&tab.id)) {
+                tab.history = Some(TabHistory {
+                    back: native.history_entry(&tab.id, -1).is_some(),
+                    forward: native.history_entry(&tab.id, 1).is_some(),
+                });
+            }
         }
+
+        SessionSnapshot { tabs, active_tab }
     }
 }
 

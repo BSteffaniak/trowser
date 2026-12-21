@@ -22,8 +22,11 @@ pub use visual::{
 /// `native_backend` capability. Version 6 added visual page mode:
 /// [`Request::VisualSnapshot`], [`Request::VisualInput`], [`Response::Visual`]
 /// and the `visual_frames` capability. Version 7 added each tab's backend
-/// to [`trowser_session_models::TabSummary`].
-pub const PROTOCOL_VERSION: u16 = 8;
+/// to [`trowser_session_models::TabSummary`]. Version 8 added visual
+/// frames' scroll containers and updates' unconsumed scroll. Version 9 added
+/// [`Request::NavigateActive`] and each tab's history position
+/// (`TabSummary::history`).
+pub const PROTOCOL_VERSION: u16 = 9;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +222,12 @@ pub enum Request {
         find: Option<String>,
         images: Option<VisualImages>,
     },
+    /// Navigates the active tab to a URL, adding a history entry (a new tab
+    /// when none is active). Answered like [`Request::Open`].
+    NavigateActive {
+        url: String,
+        viewport: Option<ViewportHint>,
+    },
 }
 
 /// Server response sent to a client request.
@@ -303,6 +312,10 @@ mod tests {
             Request::ScrollTo {
                 y_px: 720,
                 viewport: Some(super::ViewportHint::from_terminal_cells(100, 40)),
+            },
+            Request::NavigateActive {
+                url: "https://example.com/next".to_string(),
+                viewport: Some(super::ViewportHint::from_terminal_cells(80, 24)),
             },
             Request::Open {
                 url: "file:///tmp/page.html".to_string(),
@@ -457,13 +470,17 @@ mod tests {
 
     #[test]
     fn tab_listings_with_backends_round_trip() {
-        use trowser_session_models::{SessionSnapshot, TabBackend, TabId, TabSummary};
+        use trowser_session_models::{SessionSnapshot, TabBackend, TabHistory, TabId, TabSummary};
         let response = Response::Tabs(SessionSnapshot {
             tabs: vec![
                 TabSummary {
                     id: TabId::new("tab-1"),
                     backend: Some(TabBackend::Native),
                     backend_fallback: true,
+                    history: Some(TabHistory {
+                        back: true,
+                        forward: true,
+                    }),
                     ..TabSummary::default()
                 },
                 TabSummary {
