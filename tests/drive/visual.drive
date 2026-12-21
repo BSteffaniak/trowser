@@ -4,7 +4,7 @@
 # submission that navigates with a history entry, and line scrolling.
 #
 #   bmux drive run tests/drive/visual.drive --size 100x30,60x20
-start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/drive/pages/visual.html
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser --backend native open tests/drive/pages/visual.html
 wait --text 'Needle one' --timeout 60
 wait --text 'Visual|◧' --timeout 30
 # No graphics in drive's terminal: the image shows its alt text.

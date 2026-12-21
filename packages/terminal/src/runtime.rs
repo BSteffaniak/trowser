@@ -1458,6 +1458,15 @@ impl BrowserProgram {
         if let VisualRequest::Input(_) = &request {
             self.sync.semantic_stale = true;
         }
+        if self.loading && request == VisualRequest::Snapshot {
+            // A page is opening (the startup URL, a new tab, a navigation):
+            // the daemon's active tab is still the previous one, a tab
+            // restored from the saved session, say, so a layout asked for
+            // now (on a resize) would show that page. The new page's
+            // arrival asks for its layout.
+            self.sync.refresh = true;
+            return Update::redraw();
+        }
         if self.sync.in_flight {
             match request {
                 VisualRequest::Snapshot => self.sync.refresh = true,
@@ -2050,7 +2059,16 @@ impl BrowserProgram {
                 self.pending_action = None;
                 self.status.clear();
                 self.loading = false;
-                self.stop_loading_animation(Update::redraw())
+                // A layout deferred while the request ran.
+                let update = if std::mem::take(&mut self.sync.refresh)
+                    && self.render_mode == RenderMode::Visual
+                    && !self.tabs.is_empty()
+                {
+                    self.visual_request(VisualRequest::Snapshot)
+                } else {
+                    Update::redraw()
+                };
+                self.stop_loading_animation(update)
             }
             RuntimeEvent::Message(BrowserMessage::ToastTick) => self.expire_toasts(),
             RuntimeEvent::Message(BrowserMessage::ScrollSynced { page, generation })
@@ -2530,6 +2548,60 @@ mod tests {
                 generation,
             }))
             .unwrap();
+    }
+
+    /// Launched with a URL on a profile with saved tabs: until the URL's page
+    /// arrives the daemon's active tab is a restored one, so no layout is
+    /// asked for (a resize meanwhile would otherwise show the restored page).
+    #[test]
+    fn a_page_still_opening_is_not_replaced_by_the_restored_tabs_layout() {
+        use crate::visual::VisualRequest;
+
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        assert_eq!(program.render_mode, crate::RenderMode::Visual);
+        load_visual(&mut program, visual_snapshot(10), 1);
+
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::StartAction(
+                BrowserAction::OpenUrl("file:///opened.html".to_string()),
+            )))
+            .unwrap();
+        program
+            .update(RuntimeEvent::Terminal(bmux_tui::event::Event::Resize(
+                Size::new(50, 14),
+            )))
+            .unwrap();
+        assert!(matches!(
+            recorded.lock().unwrap().last(),
+            Some(BrowserAction::OpenUrl(url)) if url == "file:///opened.html"
+        ));
+
+        let generation = program.request_generation;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::PageLoaded {
+                page: Box::new(page(2)),
+                tabs: vec![trowser_session_models::TabSummary {
+                    id: trowser_session_models::TabId::new("tab-2"),
+                    url: "file:///opened.html".to_string(),
+                    title: "Opened".to_string(),
+                    active: true,
+                    sleeping: false,
+                    backend: None,
+                    backend_fallback: false,
+                    history: None,
+                }],
+                generation,
+            }))
+            .unwrap();
+        assert!(matches!(
+            recorded.lock().unwrap().last(),
+            Some(BrowserAction::Visual {
+                request: VisualRequest::Snapshot,
+                ..
+            })
+        ));
     }
 
     #[test]

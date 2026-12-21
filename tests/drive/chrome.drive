@@ -4,7 +4,7 @@
 # and the key reference.
 #
 #   bmux drive run tests/drive/chrome.drive --size 100x30
-start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/fixtures/pages/article.html
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser --backend native open tests/fixtures/pages/article.html
 wait --text 'Teletype terminal' --timeout 60
 # Start from one tab (the shared drive profile restores earlier runs' tabs):
 # close them all, then open the article again from a new tab.

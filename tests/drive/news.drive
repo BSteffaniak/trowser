@@ -1,7 +1,7 @@
 # A layout-table link aggregator reads as a story list in reader mode.
 #
 #   bmux drive run tests/drive/news.drive --size 100x30,50x20
-start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser open tests/fixtures/pages/news.html
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser open tests/fixtures/pages/news.html
 wait --text 'How terminals draw text' --timeout 60
 press m
 wait --text 'Reader|≡' --timeout 30

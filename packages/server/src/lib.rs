@@ -2212,6 +2212,74 @@ mod tests {
         assert_eq!(active_lifecycle, Some(TabLifecycle::Awake));
     }
 
+    /// Launched with a URL on a profile with saved tabs: the session is
+    /// restored (its active tab sleeping), then the URL opens, and it is the
+    /// URL's tab that is active, shown, and saved as active.
+    #[cfg(feature = "native")]
+    #[tokio::test]
+    async fn an_opened_url_takes_focus_over_restored_tabs() {
+        use trowser_browser_native::path_to_file_url;
+        use trowser_session_models::{SessionSnapshot, TabBackend, TabSummary};
+
+        let root =
+            std::env::temp_dir().join(format!("trowser-server-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("old.html"), "<title>Old</title><p>Saved tab</p>").unwrap();
+        std::fs::write(root.join("new.html"), "<title>New</title><p>Opened now</p>").unwrap();
+        let paths = ConfigPaths::rooted(&root.join("profile"));
+        let saved = |id: &str, file: &str, active: bool| TabSummary {
+            id: TabId::new(id),
+            url: path_to_file_url(&root.join(file)),
+            title: file.to_string(),
+            active,
+            sleeping: true,
+            backend: Some(TabBackend::Native),
+            backend_fallback: false,
+            history: None,
+        };
+        let session = SessionSnapshot {
+            tabs: vec![
+                saved("tab-0", "old.html", false),
+                saved("tab-1", "old.html", true),
+            ],
+            active_tab: Some(TabId::new("tab-1")),
+        };
+        std::fs::create_dir_all(paths.session_file().parent().unwrap()).unwrap();
+        std::fs::write(paths.session_file(), serde_json::to_vec(&session).unwrap()).unwrap();
+
+        let mut config = TrowserConfig::default();
+        config.browser.backend = BackendSelection::Auto;
+        config.browser.native_scripts = false;
+        let server = TrowserServer::new(paths.clone(), config);
+        assert_eq!(
+            server.restore_session_from_disk().await.unwrap(),
+            Some(TabId::new("tab-1"))
+        );
+        let super::Response::Opened { tab_id } = server
+            .handle_open(path_to_file_url(&root.join("new.html")), None, None)
+            .await
+        else {
+            panic!("open failed");
+        };
+        assert_eq!(tab_id, TabId::new("tab-2"));
+        let super::Response::ActiveSnapshot {
+            tab_id: active,
+            page,
+        } = server.handle_active_snapshot(None).await
+        else {
+            panic!("no active snapshot");
+        };
+        assert_eq!(active, tab_id);
+        assert_eq!(page.title, "New");
+        let saved: SessionSnapshot =
+            serde_json::from_slice(&std::fs::read(paths.session_file()).unwrap()).unwrap();
+        assert_eq!(saved.active_tab, Some(tab_id));
+        assert_eq!(saved.tabs.len(), 3);
+        server.shutdown_browser().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A native tab through the daemon paths: open a local file, follow a
     /// link, go back, toggle a disclosure, and sleep and wake the tab.
     #[cfg(feature = "native")]

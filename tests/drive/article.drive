@@ -3,7 +3,7 @@
 #
 # From the repository root, after `cargo build --release`:
 #   bmux drive run tests/drive/article.drive --size 100x30,60x20
-start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser open tests/fixtures/pages/article.html
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser open tests/fixtures/pages/article.html
 wait --text 'Teletype terminal' --timeout 60
 # Pages open in visual mode; m switches to reader mode (the toolbar shows
 # the mode's name, or its glyph on narrow terminals).

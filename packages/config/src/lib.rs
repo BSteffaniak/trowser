@@ -374,9 +374,27 @@ impl TrowserConfig {
 #[cfg(test)]
 mod tests {
     use super::{
-        BackendSelection, IsolationConfig, NetworkConfig, RenderConfig, ResourcePolicyConfig,
-        TrowserConfig, UiConfig, UiIconsConfig, UiThemeConfig,
+        BackendSelection, ConfigPaths, IsolationConfig, NetworkConfig, RenderConfig,
+        ResourcePolicyConfig, TrowserConfig, UiConfig, UiIconsConfig, UiThemeConfig,
     };
+
+    #[test]
+    fn rooted_paths_stay_under_their_root() {
+        let root = std::path::Path::new("/tmp/trowser-profile");
+        let paths = ConfigPaths::rooted(root);
+        for path in [
+            paths.config_dir(),
+            paths.runtime_dir(),
+            paths.data_dir(),
+            paths.state_dir(),
+            paths.log_dir(),
+            paths.session_file(),
+            paths.server_socket_path(),
+        ] {
+            assert!(path.starts_with(root), "{}", path.display());
+        }
+        assert_ne!(paths.runtime_dir(), paths.state_dir());
+    }
 
     #[test]
     fn ui_config_defaults_and_overrides() {
@@ -570,6 +588,23 @@ impl ConfigPaths {
             data_dir,
             state_dir,
             log_dir,
+            runtime_name,
+        }
+    }
+
+    /// Paths of a profile isolated under `root` (config, runtime, data, state
+    /// and logs in subdirectories), ignoring the environment: for tests and
+    /// throwaway profiles.
+    #[must_use]
+    pub fn rooted(root: &std::path::Path) -> Self {
+        let runtime_name = "default".to_string();
+        let state_dir = root.join("state");
+        Self {
+            config_dir: root.join("config"),
+            runtime_dir: root.join("runtime").join(&runtime_name),
+            data_dir: root.join("data"),
+            log_dir: state_dir.join("logs"),
+            state_dir,
             runtime_name,
         }
     }

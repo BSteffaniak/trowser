@@ -5,7 +5,7 @@
 # column's ends, and the view never scrolls into blank space.
 #
 #   bmux drive run tests/drive/scroll.drive --size 100x30,60x20
-start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/drive/pages/docs-layout.html
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser --backend native open tests/drive/pages/docs-layout.html
 wait --text 'Docs start' --timeout 60
 expect --text 'Docs layout header'
 press G
