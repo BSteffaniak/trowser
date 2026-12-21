@@ -756,7 +756,9 @@ impl BrowserProgram {
     fn open_prompt(&mut self, prompt: PromptState, initial: &str) -> Update<BrowserMessage> {
         self.prompt = Some(prompt);
         self.hints = None;
-        *self.prompt_input.get_mut() = TextInputState::new(TextEditBuffer::from_text(initial));
+        let mut input = TextInputState::new(TextEditBuffer::from_text(initial));
+        input.set_single_line(true);
+        *self.prompt_input.get_mut() = input;
         Update::redraw()
     }
 

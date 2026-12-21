@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use bmux_tui::chrome::Border;
 use bmux_tui::component::{Component, Constraints, LayoutCx};
 use bmux_tui::composition::{Stack, Surface};
-use bmux_tui::geometry::{Insets, Point, Rect, Size};
+use bmux_tui::geometry::{Insets, Rect, Size};
 use bmux_tui::hit::{HitRegion, HitRole};
 use bmux_tui::paint::{LocalRect, PaintCx};
 use bmux_tui::style::{Color, Modifier, Style};
@@ -27,7 +27,7 @@ use bmux_tui_components::progress_bar::{
 };
 use bmux_tui_components::selectable_list::SelectableList;
 use bmux_tui_components::tab_bar::{TabBarComponent, TabBarPolicy, TabBarState, TabItem};
-use bmux_tui_components::text_input::TextInputState;
+use bmux_tui_components::text_input::{TextInputComponent, TextInputState};
 use bmux_tui_components::toast_stack::{
     ToastBody, ToastItem, ToastPlacement, ToastStack, ToastStackComponent, ToastStackPolicy,
     ToastStackState,
@@ -37,7 +37,8 @@ use crate::icons::Icons;
 use crate::layout::{BrowserLayout, ChromeTarget, FindBar, ModeControl, Popup, TabStrip, Toolbar};
 use crate::omnibox::{Security, chrome_text, site_initial, url_parts};
 use crate::runtime::{
-    BrowserProgram, CONFIRM_DIALOG_ID, Overlay, PromptState, confirm_close_all_actions, fit,
+    BrowserProgram, CONFIRM_DIALOG_ID, Overlay, PROMPT_POLICY, PromptState,
+    confirm_close_all_actions, fit,
 };
 use crate::theme::{ChromeTheme, DocumentTheme};
 use crate::visual::VisualScrollTracker;
@@ -200,21 +201,37 @@ fn render_tab_strip(
             let is_active = active == Some(slot.index);
             let (glyph, glyph_style) = tab_glyph(program, slot.index, is_active);
             let title = program.tab_title(slot.index, title_width);
-            let label = Line::from_spans([
-                Span::styled(format!("{glyph} "), glyph_style),
-                Span::raw(title),
-            ]);
-            TabItem::rich(id.as_str(), label)
-                .closable(true)
-                .disabled(tab.is_some_and(|tab| tab.sleeping) && !is_active)
+            // A sleeping tab reads as asleep but stays clickable and hoverable,
+            // so it is styled rather than disabled.
+            let title = if tab.is_some_and(|tab| tab.sleeping) && !is_active {
+                Span::styled(
+                    title,
+                    Style::new()
+                        .fg(palette.faint)
+                        .add_modifier(Modifier::ITALIC),
+                )
+            } else {
+                Span::raw(title)
+            };
+            let label = Line::from_spans([Span::styled(format!("{glyph} "), glyph_style), title]);
+            TabItem::rich(id.as_str(), label).closable(true)
         })
         .collect::<Vec<_>>();
+    let hovered_tab = match program.pointer.hovered {
+        Some(ChromeTarget::Tab(index) | ChromeTarget::TabClose(index)) => Some(index),
+        _ => None,
+    };
     if let Some(first) = strip.slots.first() {
-        let selected = strip
-            .slots
-            .iter()
-            .position(|slot| Some(slot.index) == active);
-        let state = RefCell::new(TabBarState::new(selected));
+        let position = |index: Option<usize>| {
+            strip
+                .slots
+                .iter()
+                .position(|slot| index == Some(slot.index))
+        };
+        let mut state = TabBarState::new(position(active));
+        // The strip hit-tests the pointer itself; the bar styles the hover.
+        state.set_hovered(position(hovered_tab));
+        let state = RefCell::new(state);
         let width = strip.tab_width * u16::try_from(strip.slots.len()).unwrap_or(0);
         paint_component(
             &TabBarComponent::new("chrome.tabs", &items, &state)
@@ -229,11 +246,7 @@ fn render_tab_strip(
             frame,
         );
     }
-    let hovered_tab = match program.pointer.hovered {
-        Some(ChromeTarget::Tab(index) | ChromeTarget::TabClose(index)) => Some(index),
-        _ => None,
-    };
-    // Hover, the close buttons, and separators between inactive tabs.
+    // The close buttons, and separators between inactive tabs.
     for (position, slot) in strip.slots.iter().enumerate() {
         let is_active = active == Some(slot.index);
         let hovered = hovered_tab == Some(slot.index);
@@ -244,9 +257,6 @@ fn render_tab_strip(
         } else {
             palette.strip
         };
-        if hovered && !is_active {
-            frame.restyle(LocalRect::terminal(slot.rect), Style::new().bg(background));
-        }
         let close = Rect::new(slot.close.x + 1, slot.close.y, 1, 1);
         let close_style = if program.pointer.hovered == Some(ChromeTarget::TabClose(slot.index)) {
             Style::new().fg(palette.text).bg(palette.hover)
@@ -306,19 +316,15 @@ fn render_tab_strip(
 }
 
 /// The glyph before a tab's title: a spinner while it loads, else the
-/// site's initial or a page kind glyph.
+/// site's initial or a page kind glyph. Its background is the tab's own
+/// (active, hovered or quiet), from the tab bar's styles.
 fn tab_glyph(program: &BrowserProgram, index: usize, active: bool) -> (String, Style) {
     let palette = program.chrome_theme.palette;
-    let background = if active {
-        palette.toolbar
-    } else {
-        palette.strip
-    };
     if active && program.is_loading() {
         let elapsed = program.loading_since().elapsed().as_millis();
         return (
             program.icons.spinner_frame(elapsed).to_string(),
-            Style::new().fg(palette.accent).bg(background),
+            Style::new().fg(palette.accent),
         );
     }
     let url = program.tabs.get(index).map_or("", |tab| {
@@ -333,7 +339,7 @@ fn tab_glyph(program: &BrowserProgram, index: usize, active: bool) -> (String, S
     } else {
         palette.muted
     };
-    let style = Style::new().fg(color).bg(background);
+    let style = Style::new().fg(color);
     if let Some(initial) = site_initial(url) {
         return (initial.to_string(), style.add_modifier(Modifier::BOLD));
     }
@@ -468,8 +474,9 @@ fn render_omnibox(
     if editing {
         icon_at(frame, program.icons.search, palette.accent);
         paint_line_input(
-            &program.omnibox.input.borrow(),
+            &program.omnibox.input,
             &LineInput {
+                id: "chrome.omnibox.input",
                 rect: text,
                 placeholder: "Search or enter address",
                 focused: true,
@@ -731,8 +738,9 @@ fn render_prompt_bar(
         1,
     );
     paint_line_input(
-        &program.prompt_input.borrow(),
+        &program.prompt_input,
         &LineInput {
+            id: "chrome.prompt.input",
             rect: input,
             placeholder: "",
             focused: true,
@@ -745,6 +753,7 @@ fn render_prompt_bar(
 
 /// Where and how a one-row text input is drawn.
 struct LineInput<'a> {
+    id: &'static str,
     rect: Rect,
     placeholder: &'a str,
     focused: bool,
@@ -752,9 +761,9 @@ struct LineInput<'a> {
 }
 
 /// One row of editable text that scrolls sideways to keep the cursor in
-/// view (BMUX's text input wraps instead), with its selection and cursor.
+/// view, with its selection, placeholder and cursor.
 fn paint_line_input(
-    state: &TextInputState,
+    state: &RefCell<TextInputState>,
     input: &LineInput<'_>,
     theme: &ChromeTheme,
     frame: &mut PaintCx<'_, '_>,
@@ -765,47 +774,17 @@ fn paint_line_input(
         return;
     }
     frame.fill(LocalRect::terminal(rect), " ", styles.background);
-    let buffer = state.buffer();
-    let width = usize::from(rect.width);
-    if buffer.text().is_empty() {
-        frame.write_line_with_fallback_style(
-            LocalRect::terminal(rect),
-            &Line::raw(input.placeholder),
-            styles.placeholder,
-        );
+    let component = TextInputComponent::new(input.id, state, &PROMPT_POLICY)
+        .single_line(true)
+        .style(styles.text)
+        .selection_style(styles.selection)
+        .focused(input.focused);
+    let component = if input.placeholder.is_empty() {
+        component
     } else {
-        let viewport = buffer.line_viewport(width.saturating_sub(1).max(1));
-        frame.write_line_with_fallback_style(
-            LocalRect::terminal(rect),
-            &Line::raw(viewport.text.as_str()),
-            styles.text,
-        );
-        if let Some(selection) = buffer.selection()
-            && let Some(start) = buffer.text().find(&viewport.text)
-        {
-            let end = start + viewport.text.len();
-            let from = selection.start.clamp(start, end);
-            let to = selection.end.clamp(start, end);
-            if from < to {
-                let column = |byte: usize| {
-                    u16::try_from(display_width(&buffer.text()[start..byte])).unwrap_or(0)
-                };
-                let (left, right) = (column(from), column(to));
-                frame.restyle(
-                    LocalRect::terminal(Rect::new(rect.x + left, rect.y, right - left, 1)),
-                    styles.selection,
-                );
-            }
-        }
-        if input.focused {
-            let col = u16::try_from(viewport.cursor_col).unwrap_or(0);
-            frame.set_cursor(Point::new(rect.x + col.min(rect.width - 1), rect.y), true);
-        }
-        return;
-    }
-    if input.focused {
-        frame.set_cursor(Point::new(rect.x, rect.y), true);
-    }
+        component.placeholder(input.placeholder, styles.placeholder)
+    };
+    paint_component(&component, rect, frame);
 }
 
 /// A floating panel with a rounded border.
@@ -837,8 +816,9 @@ fn render_find_bar(
             .bg(palette.raised),
     );
     paint_line_input(
-        &program.find.input.borrow(),
+        &program.find.input,
         &LineInput {
+            id: "chrome.find.input",
             rect: find.input,
             placeholder: "Find in page",
             focused: program.find.focused,
@@ -999,7 +979,7 @@ fn render_menu(
         return;
     };
     paint_panel(theme, popup.panel, frame);
-    let items = program.menu_items(popup.rows.width);
+    let items = program.menu_items();
     let state = state.get();
     frame.with_child(
         i32::from(popup.rows.x),
@@ -1009,6 +989,7 @@ fn render_menu(
             Menu::new(&items)
                 .policy(MenuPolicy::context_menu())
                 .styles(theme.list())
+                .shortcut_style(Style::new().fg(theme.palette.muted))
                 .paint(
                     Rect::new(0, 0, popup.rows.width, popup.rows.height),
                     &state,

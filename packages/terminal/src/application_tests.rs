@@ -545,3 +545,100 @@ fn local_files_keep_their_name_in_a_narrow_omnibox() {
     assert!(rows[1].contains("…"), "{rows:?}");
     assert!(rows[1].contains("folder/notes.html"), "{rows:?}");
 }
+
+#[test]
+fn omnibox_scrolls_a_long_address_and_clicks_land_in_the_scrolled_text() {
+    let (mut program, _) = program(80, 24);
+    ctrl(&mut program, 'l');
+    key(&mut program, KeyCode::End);
+    typed(
+        &mut program,
+        "/a/much/longer/path/than/the/omnibox/can/show/at-once",
+    );
+    let rows = render(&mut program);
+    let toolbar = program.chrome_geometry().toolbar.expect("toolbar");
+    let row = &rows[usize::from(toolbar.omnibox_text.y)];
+    // The end of the address shows, not its start, and nothing wraps.
+    assert!(row.contains("show/at-once"), "{rows:?}");
+    assert!(!row.contains("https://"), "{rows:?}");
+    let scroll = program.omnibox.input.borrow().horizontal_scroll();
+    assert!(scroll > 0);
+    // A click on the first visible cell puts the cursor on the character
+    // shown there.
+    let at = Point::new(toolbar.omnibox_text.x, toolbar.omnibox_text.y);
+    mouse(&mut program, MouseEventKind::Down(MouseButton::Left), at);
+    mouse(&mut program, MouseEventKind::Up(MouseButton::Left), at);
+    let cursor = program.omnibox.input.borrow().buffer().cursor_byte_index();
+    assert_eq!(u64::try_from(cursor).unwrap(), scroll);
+    // Home scrolls back to the start.
+    key(&mut program, KeyCode::Home);
+    let rows = render(&mut program);
+    assert!(
+        rows[usize::from(toolbar.omnibox_text.y)].contains("https://example.com"),
+        "{rows:?}"
+    );
+    assert_eq!(program.omnibox.input.borrow().horizontal_scroll(), 0);
+}
+
+#[test]
+fn menu_shows_the_keys_bound_to_its_commands() {
+    let (mut program, _) = program(100, 30);
+    let overrides =
+        std::collections::BTreeMap::from([("reload".to_string(), vec!["j".to_string()])]);
+    program.set_keymap(crate::keymap::Keymap::with_overrides(&overrides).expect("keymap"));
+    let toolbar = program.chrome_geometry().toolbar.expect("toolbar");
+    click(&mut program, toolbar.menu);
+    let rows = render(&mut program);
+    let popup = program.chrome_geometry().menu.expect("menu");
+    let row = |label: &str| {
+        rows.iter()
+            .find(|row| row.contains(label))
+            .unwrap_or_else(|| panic!("{label}: {rows:?}"))
+            .clone()
+    };
+    // The remapped key shows against the menu's right edge.
+    let reload = row("Reload");
+    let right = usize::from(popup.rows.right());
+    let line: String = reload.chars().take(right).collect();
+    assert!(line.ends_with(" j "), "{rows:?}");
+    assert!(row("Find in page").contains(" / "), "{rows:?}");
+}
+
+#[test]
+fn hovering_a_tab_shows_its_hover_background() {
+    let (mut program, _) = program(100, 30);
+    let strip = program.chrome_geometry().strip.expect("strip");
+    let second = strip.slots[1];
+    let hover = program.chrome_theme.palette.tab_hover;
+    let background_at = |program: &BrowserProgram, x: u16| {
+        let size = program.terminal_size;
+        let mut buffer = Buffer::empty(Rect::new(0, 0, size.width, size.height));
+        {
+            let mut frame = Frame::new(&mut buffer);
+            let mut cx = PaintCx::new(&mut frame);
+            BrowserApplicationRenderer::new().render(program, &mut cx);
+        }
+        buffer
+            .get(Point::new(x, second.rect.y))
+            .and_then(|cell| cell.style.bg)
+    };
+    let glyph = second.rect.x + 1;
+    assert_ne!(background_at(&program, glyph), Some(hover));
+    mouse(
+        &mut program,
+        MouseEventKind::Move,
+        Point::new(second.rect.x + 4, second.rect.y),
+    );
+    assert_eq!(program.pointer.hovered, Some(ChromeTarget::Tab(1)));
+    // The whole tab takes the hover background, its site glyph too.
+    assert_eq!(background_at(&program, glyph), Some(hover));
+    assert_eq!(background_at(&program, second.rect.x + 6), Some(hover));
+    // A sleeping tab is hoverable as well.
+    let third = strip.slots[2];
+    mouse(
+        &mut program,
+        MouseEventKind::Move,
+        Point::new(third.rect.x + 4, third.rect.y),
+    );
+    assert_eq!(background_at(&program, third.rect.x + 6), Some(hover));
+}

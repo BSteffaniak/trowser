@@ -46,9 +46,10 @@ click 5 93
 wait --text '2/2' --timeout 30
 click 5 96
 wait --gone '2/2' --timeout 10
-# The menu button, then Esc.
+# The menu button, with each command's key against its right edge, then Esc.
 click 2 98
-expect --text 'Keyboard shortcuts'
+expect --text 'Keyboard shortcuts        ? │'
+expect --text 'Find in page              / │'
 press Esc
 expect --no-text 'About trowser'
 # Close the second tab with its close button.

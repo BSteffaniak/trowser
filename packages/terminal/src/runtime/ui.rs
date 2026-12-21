@@ -230,6 +230,7 @@ pub struct Bubble {
 
 fn input_with(text: &str, select: bool) -> TextInputState {
     let mut state = TextInputState::new(TextEditBuffer::from_text(text));
+    state.set_single_line(true);
     if select && !text.is_empty() {
         let buffer = state.buffer_mut();
         buffer.move_cursor(TextMotion::Start);
@@ -799,11 +800,10 @@ impl BrowserProgram {
         Update::redraw()
     }
 
-    /// Rows of the browser menu, `width` cells wide.
+    /// Rows of the browser menu, each with the key bound to its command (from
+    /// the keymap, so remapped keys show as remapped).
     #[must_use]
-    pub fn menu_items(&self, width: u16) -> Vec<MenuItem> {
-        let palette = self.chrome_theme.palette;
-        let width = usize::from(width);
+    pub fn menu_items(&self) -> Vec<MenuItem> {
         menu_commands()
             .into_iter()
             .map(|command| {
@@ -817,21 +817,10 @@ impl BrowserProgram {
                 let key = command
                     .key_action()
                     .and_then(|action| self.keymap.key_label(action))
-                    .unwrap_or_default();
-                // The list keeps a column for its selection marker and one
-                // for its scrollbar.
-                let gap = width
-                    .saturating_sub(display_width(&label) + display_width(&key) + 3)
-                    .max(1);
-                let line = Line::from_spans([
-                    Span::raw(label),
-                    Span::raw(" ".repeat(gap)),
-                    Span::styled(
-                        format!("{key} "),
-                        bmux_tui::style::Style::new().fg(palette.muted),
-                    ),
-                ]);
-                MenuItem::rich(format!("{command:?}"), line)
+                    .map_or_else(String::new, |key| format!("{key} "));
+                // The space keeps a cell of air between the key and the
+                // panel's border.
+                MenuItem::new(format!("{command:?}"), label).shortcut(key)
             })
             .collect()
     }
@@ -860,7 +849,7 @@ impl BrowserProgram {
                 return Update::none();
             }
         }
-        let items = self.menu_items(popup.rows.width);
+        let items = self.menu_items();
         let Some(cell) = &self.menu else {
             return Update::none();
         };
@@ -938,6 +927,22 @@ impl BrowserProgram {
         if let Some(update) = self.handle_toast_mouse(mouse, target.is_some()) {
             return Some(update);
         }
+        // A drag that began in a focused input selects in it, wherever the
+        // pointer goes; the release ends the selection.
+        if let Some(input) = self.focused_line_input(self.pointer.pressed) {
+            match mouse.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    return Some(match self.line_input_mouse(input, mouse, &geometry) {
+                        TextInputOutcome::Ignored => Update::none(),
+                        _ => Update::redraw(),
+                    });
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    self.line_input_mouse(input, mouse, &geometry);
+                }
+                _ => {}
+            }
+        }
         match mouse.kind {
             MouseEventKind::Move | MouseEventKind::Drag(_) => {
                 // Over the document, its handlers track links and clear the
@@ -962,8 +967,8 @@ impl BrowserProgram {
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(target) = target {
                     self.pointer.pressed = target.is_control().then_some(target);
-                    if target == ChromeTarget::Omnibox && self.omnibox.editing {
-                        self.place_omnibox_cursor(mouse.position, &geometry);
+                    if let Some(input) = self.focused_line_input(Some(target)) {
+                        self.line_input_mouse(input, mouse, &geometry);
                     }
                     return Some(Update::redraw());
                 }
@@ -1067,16 +1072,42 @@ impl BrowserProgram {
         }
     }
 
-    fn place_omnibox_cursor(&mut self, point: Point, geometry: &ChromeGeometry) {
-        let Some(toolbar) = geometry.toolbar else {
-            return;
+    /// The focused one-row input under chrome target `target`, if any: the
+    /// omnibox while editing, or the find bar's input while focused.
+    fn focused_line_input(&self, target: Option<ChromeTarget>) -> Option<ChromeTarget> {
+        match target? {
+            ChromeTarget::Omnibox if self.omnibox.editing => Some(ChromeTarget::Omnibox),
+            ChromeTarget::FindInput if self.find.focused => Some(ChromeTarget::FindInput),
+            _ => None,
+        }
+    }
+
+    /// Let a one-row input's text control handle a mouse press, drag or
+    /// release: it places the cursor through the input's horizontal scroll,
+    /// selects by word or all on repeated clicks, and scrolls while a drag
+    /// passes its sides.
+    fn line_input_mouse(
+        &mut self,
+        target: ChromeTarget,
+        mouse: MouseEvent,
+        geometry: &ChromeGeometry,
+    ) -> TextInputOutcome {
+        let (rect, state) = match target {
+            ChromeTarget::Omnibox => match geometry.toolbar {
+                Some(toolbar) => (toolbar.omnibox_text, self.omnibox.input.get_mut()),
+                None => return TextInputOutcome::Ignored,
+            },
+            ChromeTarget::FindInput => match &geometry.find {
+                Some(find) => (find.input, self.find.input.get_mut()),
+                None => return TextInputOutcome::Ignored,
+            },
+            _ => return TextInputOutcome::Ignored,
         };
-        let text = toolbar.omnibox_text;
-        let col = usize::from(point.x.saturating_sub(text.x));
-        let input = self.omnibox.input.get_mut();
-        input
-            .buffer_mut()
-            .move_cursor_to_line_viewport_col(usize::from(text.width.max(1)), col);
+        // Painting measures the input in its own coordinates; route the
+        // pointer in the terminal's, where the input sits at `rect`.
+        state.set_single_line(true);
+        state.set_content_area(rect, &PROMPT_POLICY);
+        TextInputControl::new(&PROMPT_POLICY).handle_event(state, &Event::Mouse(mouse))
     }
 
     /// Activate a chrome control (a left click released on it).
