@@ -41,7 +41,8 @@ use crate::keymap::{KeyAction, Keymap};
 use crate::layout::BrowserLayout;
 use crate::theme::DocumentTheme;
 use crate::visual::{
-    VisualBase, VisualLoaded, VisualPage, VisualRequest, VisualSync, content_area, dom_key,
+    RasterWant, VisualBase, VisualLoaded, VisualPage, VisualRequest, VisualSync, content_area,
+    dom_key,
 };
 
 /// Hit-id prefix of the close-all confirmation dialog's buttons.
@@ -214,6 +215,9 @@ pub enum BrowserAction {
         base: Option<VisualBase>,
         /// The search query whose matches the frame should carry.
         find: Option<String>,
+        /// The islands whose pixels the frame should carry (clients that can
+        /// show images).
+        images: Option<RasterWant>,
     },
 }
 
@@ -1338,12 +1342,20 @@ impl BrowserProgram {
         let content = content_area(self.layout().body);
         let find = (!self.search_query.is_empty()).then(|| self.search_query.clone());
         self.sync.in_flight_find.clone_from(&find);
+        let images = self
+            .visual
+            .as_ref()
+            .and_then(|visual| visual.raster_want(u32::from(content.height.max(1))));
+        if let Some(images) = &images {
+            self.sync.raster_asked.extend(images.want.iter().copied());
+        }
         let action = BrowserAction::Visual {
             request,
             cols: content.width.max(1),
             rows: content.height.max(1),
             base: self.visual.as_ref().map(|visual| visual.base.clone()),
             find,
+            images,
         };
         self.pending_action = Some(action.clone());
         let Some(effect) = self.effect.clone() else {
@@ -1365,6 +1377,7 @@ impl BrowserProgram {
         let visual = self
             .visual
             .get_or_insert_with(|| VisualPage::new(loaded.base.clone()));
+        visual.set_graphics(self.graphics);
         visual.update(&loaded, rows);
         let find = self.sync.in_flight_find.take();
         if find.is_some() && self.sync.find_jump == find {
@@ -1383,6 +1396,7 @@ impl BrowserProgram {
         if loaded.navigated {
             // Input typed for the old document does not apply to the new one.
             self.sync.pending.clear();
+            self.sync.raster_asked.clear();
             self.sync.semantic_stale = true;
         }
         if !self.sync.pending.is_empty() {
@@ -1390,6 +1404,9 @@ impl BrowserProgram {
             return self.visual_request(VisualRequest::Input(events));
         }
         if self.sync.refresh {
+            return self.visual_request(VisualRequest::Snapshot);
+        }
+        if self.wants_rasters() {
             return self.visual_request(VisualRequest::Snapshot);
         }
         if let Some(wake) = loaded.wake {
@@ -1414,6 +1431,27 @@ impl BrowserProgram {
         Update::redraw()
     }
 
+    /// Whether islands in view have no pixels yet and were not asked for.
+    fn wants_rasters(&self) -> bool {
+        let rows = u32::from(content_area(self.layout().body).height.max(1));
+        self.visual_active()
+            && self.visual.as_ref().is_some_and(|visual| {
+                visual
+                    .missing_rasters(rows)
+                    .iter()
+                    .any(|island| !self.sync.raster_asked.contains(island))
+            })
+    }
+
+    /// After scrolling the visual page: ask for the pixels of islands that
+    /// came into view.
+    fn fetch_rasters_after(&mut self, update: Update<BrowserMessage>) -> Update<BrowserMessage> {
+        if self.wants_rasters() {
+            return self.visual_request(VisualRequest::Snapshot);
+        }
+        update
+    }
+
     /// Wheel scrolling and clicks on the visual page.
     fn handle_visual_mouse(&mut self, mouse: MouseEvent) -> Option<Update<BrowserMessage>> {
         if !self.visual_active() {
@@ -1428,11 +1466,11 @@ impl BrowserProgram {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
                 visual.scroll_by(rows, -i64::from(bmux_html_view::WHEEL_ROWS));
-                Some(Update::redraw())
+                Some(self.fetch_rasters_after(Update::redraw()))
             }
             MouseEventKind::ScrollDown => {
                 visual.scroll_by(rows, i64::from(bmux_html_view::WHEEL_ROWS));
-                Some(Update::redraw())
+                Some(self.fetch_rasters_after(Update::redraw()))
             }
             MouseEventKind::Up(MouseButton::Left) => {
                 if let Some(href) = visual.link_at(body, mouse.position) {
@@ -1585,7 +1623,7 @@ impl BrowserProgram {
             }
             _ => return None,
         };
-        Some(update)
+        Some(self.fetch_rasters_after(update))
     }
 }
 
@@ -2181,6 +2219,17 @@ mod tests {
         matches: Vec<crate::visual::PageMatch>,
         wake: Option<std::time::Duration>,
     ) {
+        load_visual_frame(program, snapshot, frame, matches, wake, Vec::new());
+    }
+
+    fn load_visual_frame(
+        program: &mut BrowserProgram,
+        snapshot: bmux_html_models::LayoutSnapshot,
+        frame: u64,
+        matches: Vec<crate::visual::PageMatch>,
+        wake: Option<std::time::Duration>,
+        rasters: Vec<crate::visual::IslandPixels>,
+    ) {
         let generation = program.sync.generation;
         program
             .update(RuntimeEvent::Message(BrowserMessage::VisualLoaded {
@@ -2197,6 +2246,7 @@ mod tests {
                     reveal: None,
                     matches,
                     wake,
+                    rasters,
                     tabs: Vec::new(),
                 }),
                 generation,
@@ -2459,5 +2509,137 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(recorded.lock().unwrap().len(), count);
+    }
+
+    fn island_snapshot() -> bmux_html_models::LayoutSnapshot {
+        use bmux_html_models::{
+            Band, CellRect, IslandId, IslandKind, IslandSource, NodeId, RasterIsland,
+        };
+        let mut snapshot = visual_snapshot(40);
+        snapshot.islands = vec![RasterIsland {
+            id: IslandId(7),
+            node: NodeId(70),
+            rect: CellRect::new(2, 1, 16, 3),
+            kind: IslandKind::Image,
+            alt: Some("Red square".to_string()),
+            caption: None,
+            intrinsic: None,
+            source: IslandSource::Lazy,
+            link: None,
+            clip: None,
+        }];
+        snapshot.bands = vec![Band {
+            islands: vec![0],
+            ..snapshot.bands[0].clone()
+        }];
+        snapshot
+    }
+
+    /// The images the last visual request asked for.
+    fn last_images(recorded: &Recorded) -> Option<crate::visual::RasterWant> {
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|action| match action {
+                BrowserAction::Visual { images, .. } => Some(images.clone()),
+                _ => None,
+            })
+            .expect("a visual request")
+    }
+
+    #[test]
+    fn visual_islands_get_pixels_once_and_fall_back_to_text() {
+        use bmux_html_models::{IslandId, PixelSize, RasterImage};
+
+        // With graphics: islands in view are asked for, pixels kept by hash.
+        let (mut program, recorded) = program_with(3);
+        program.graphics = true;
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        load_visual(&mut program, island_snapshot(), 1);
+        assert_eq!(
+            last_images(&recorded),
+            Some(crate::visual::RasterWant {
+                want: vec![IslandId(7)],
+                held: Vec::new(),
+            })
+        );
+        let red = RasterImage {
+            size: PixelSize::new(1, 1),
+            rgba: vec![255, 0, 0, 255].into(),
+        };
+        let pixels = |pixels| {
+            vec![crate::visual::IslandPixels {
+                island: IslandId(7),
+                hash: 42,
+                pixels,
+            }]
+        };
+        load_visual_frame(
+            &mut program,
+            island_snapshot(),
+            2,
+            Vec::new(),
+            None,
+            pixels(Some(red.clone())),
+        );
+        let visual = program.visual.as_ref().unwrap();
+        assert_eq!(visual.rasters.get(&IslandId(7)), Some(&red));
+        // The view places the pixels as a terminal image.
+        let size = program.terminal_size;
+        let mut buffer = Buffer::empty(Rect::new(0, 0, size.width, size.height));
+        let mut frame = Frame::new(&mut buffer);
+        {
+            let mut cx = PaintCx::new(&mut frame);
+            program.paint_document(&mut cx, program.layout().body);
+        }
+        assert!(
+            frame.images().iter().any(|image| matches!(
+                image,
+                bmux_tui::image::ImageContribution::Present(placement)
+                    if placement.key.as_str() == "visual:island:7"
+            )),
+            "{:?}",
+            frame.images()
+        );
+        drop(frame);
+        // The next request says the pixels are held; a frame naming the same
+        // hash without pixels keeps them.
+        key(&mut program, KeyCode::Char('j'));
+        key(&mut program, KeyCode::Char('/'));
+        key(&mut program, KeyCode::Char('x'));
+        key(&mut program, KeyCode::Enter);
+        assert!(matches!(
+            last_images(&recorded),
+            Some(crate::visual::RasterWant { held, .. }) if held == vec![42]
+        ));
+        load_visual_frame(
+            &mut program,
+            island_snapshot(),
+            3,
+            Vec::new(),
+            None,
+            pixels(None),
+        );
+        assert_eq!(
+            program.visual.as_ref().unwrap().rasters.get(&IslandId(7)),
+            Some(&red)
+        );
+
+        // Without graphics: nothing is asked for and the alt text shows.
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        load_visual(&mut program, island_snapshot(), 1);
+        assert_eq!(last_images(&recorded), None);
+        let buffer = paint(&mut program);
+        let body = program.layout().body;
+        let text = (body.y..body.bottom())
+            .map(|y| row_text(&buffer, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("[Red square]"), "{text}");
     }
 }

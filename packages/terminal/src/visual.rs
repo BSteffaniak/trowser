@@ -7,7 +7,12 @@
 
 use std::sync::Arc;
 
-use bmux_html_models::{CellRect, FocusRole, InputEvent, LayoutSnapshot, Modifiers, NodeId};
+use std::collections::{BTreeMap, BTreeSet};
+
+use bmux_html_models::{
+    CellPixels, CellRect, FocusRole, InputEvent, IslandId, LayoutSnapshot, Modifiers, NodeId,
+    RasterImage,
+};
 use bmux_html_view::{HtmlView, HtmlViewOptions, HtmlViewState};
 use bmux_keyboard::{KeyCode, KeyStroke};
 use bmux_tui::component::{Component, Constraints, LayoutCx};
@@ -37,6 +42,26 @@ pub enum VisualRequest {
     Snapshot,
     /// Dispatch these events in order, then the layout.
     Input(Vec<InputEvent>),
+}
+
+/// One island's pixels in a frame the daemon sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IslandPixels {
+    /// The island.
+    pub island: IslandId,
+    /// Content hash of its pixels.
+    pub hash: u64,
+    /// The pixels, or `None` when the client already holds `hash`.
+    pub pixels: Option<RasterImage>,
+}
+
+/// The islands a visual request asks the daemon to draw.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RasterWant {
+    /// Islands in view.
+    pub want: Vec<IslandId>,
+    /// Content hashes of the pixels the client holds.
+    pub held: Vec<u64>,
 }
 
 /// One match of the search query in the visual page, found by the engine.
@@ -76,6 +101,8 @@ pub struct VisualLoaded {
     /// The document has timers scheduled: ask for the next frame after
     /// this long.
     pub wake: Option<std::time::Duration>,
+    /// Pixels of the islands the request asked for.
+    pub rasters: Vec<IslandPixels>,
     /// Daemon tab summaries after the request.
     pub tabs: Vec<trowser_session_models::TabSummary>,
 }
@@ -100,6 +127,9 @@ pub struct VisualSync {
     pub find_jump: Option<String>,
     /// The find query the in-flight request carries.
     pub in_flight_find: Option<String>,
+    /// Islands whose pixels were asked for since the last navigation, so
+    /// islands the daemon cannot draw are not asked for again and again.
+    pub raster_asked: BTreeSet<IslandId>,
 }
 
 /// The client's visual page.
@@ -115,6 +145,10 @@ pub struct VisualPage {
     pub matches: Vec<PageMatch>,
     /// The current match.
     pub current_match: Option<usize>,
+    /// Island pixels, by island.
+    pub rasters: BTreeMap<IslandId, RasterImage>,
+    /// The content hash of each island's pixels.
+    pub raster_hashes: BTreeMap<IslandId, u64>,
     options: HtmlViewOptions,
 }
 
@@ -128,6 +162,8 @@ impl VisualPage {
             typing: false,
             matches: Vec::new(),
             current_match: None,
+            rasters: BTreeMap::new(),
+            raster_hashes: BTreeMap::new(),
             options: HtmlViewOptions::new(VISUAL_VIEW_KEY),
         }
     }
@@ -159,6 +195,7 @@ impl VisualPage {
             self.current_match = None;
         }
         self.set_matches(loaded.matches.clone());
+        self.take_rasters(&loaded.rasters);
         if let Some(rect) = loaded.reveal {
             self.state.scroll_to(&self.base.snapshot, view_rows, rect);
         }
@@ -168,7 +205,8 @@ impl VisualPage {
     /// scrollbar with the search matches marked in the column right of it.
     pub fn paint(&self, cx: &mut PaintCx<'_, '_>, body: Rect, theme: &DocumentTheme) {
         let content = content_area(body);
-        let view = HtmlView::new(&self.base.snapshot, &self.state, &self.options);
+        let view = HtmlView::new(&self.base.snapshot, &self.state, &self.options)
+            .with_rasters(&self.rasters);
         let layout = view.layout(
             Constraints::tight(Size::new(content.width, content.height)),
             &mut LayoutCx::new(),
@@ -251,6 +289,82 @@ impl VisualPage {
                 style,
             );
         }
+    }
+
+    /// Whether the terminal can show island pixels; without graphics,
+    /// islands show their alt text, caption or a labelled box.
+    pub const fn set_graphics(&mut self, graphics: bool) {
+        self.options.graphics = graphics;
+    }
+
+    /// Take the island pixels of a new frame: new pixels, or pixels already
+    /// held under the same content hash. Islands no longer in the snapshot
+    /// are dropped.
+    fn take_rasters(&mut self, rasters: &[IslandPixels]) {
+        for raster in rasters {
+            let image = raster.pixels.clone().or_else(|| {
+                self.raster_hashes
+                    .iter()
+                    .find(|(_, hash)| **hash == raster.hash)
+                    .and_then(|(island, _)| self.rasters.get(island).cloned())
+            });
+            if let Some(image) = image {
+                self.rasters.insert(raster.island, image);
+                self.raster_hashes.insert(raster.island, raster.hash);
+            }
+        }
+        let islands = self
+            .base
+            .snapshot
+            .islands
+            .iter()
+            .map(|island| island.id)
+            .collect::<BTreeSet<_>>();
+        self.rasters.retain(|island, _| islands.contains(island));
+        self.raster_hashes
+            .retain(|island, _| islands.contains(island));
+    }
+
+    /// The islands in view that the engine draws (`view_rows` tall).
+    #[must_use]
+    pub fn visible_islands(&self, view_rows: u32) -> Vec<IslandId> {
+        let cell = self
+            .base
+            .snapshot
+            .viewport
+            .map_or(CellPixels::DEFAULT, |viewport| viewport.cell_px);
+        HtmlView::visible_islands(&self.base.snapshot, &self.state, view_rows, cell)
+            .into_iter()
+            .map(|request| request.id)
+            .collect()
+    }
+
+    /// What a request should ask the daemon to draw: the islands in view,
+    /// and the hashes of the pixels held. `None` without graphics.
+    #[must_use]
+    pub fn raster_want(&self, view_rows: u32) -> Option<RasterWant> {
+        if !self.options.graphics {
+            return None;
+        }
+        let mut held = self.raster_hashes.values().copied().collect::<Vec<_>>();
+        held.sort_unstable();
+        held.dedup();
+        Some(RasterWant {
+            want: self.visible_islands(view_rows),
+            held,
+        })
+    }
+
+    /// Islands in view without pixels yet (empty without graphics).
+    #[must_use]
+    pub fn missing_rasters(&self, view_rows: u32) -> Vec<IslandId> {
+        if !self.options.graphics {
+            return Vec::new();
+        }
+        self.visible_islands(view_rows)
+            .into_iter()
+            .filter(|island| !self.rasters.contains_key(island))
+            .collect()
     }
 
     /// Scroll by `rows` (negative is up).

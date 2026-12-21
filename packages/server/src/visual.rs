@@ -11,7 +11,9 @@ use tokio::sync::Notify;
 
 use trowser_browser_native::{FormSubmission, HistoryMode, find_in_layout};
 use trowser_ipc::layout::{Activation, CellRect, InputEvent, LayoutSnapshot, NodeId};
-use trowser_ipc::{Response, ViewportHint, VisualFrame, VisualMatch, VisualUpdate};
+use trowser_ipc::{
+    IslandRaster, Response, ViewportHint, VisualFrame, VisualImages, VisualMatch, VisualUpdate,
+};
 use trowser_session_models::TabId;
 
 use crate::{TabEngine, TabError, TabResult, TrowserServer, run_blocking};
@@ -63,6 +65,8 @@ pub struct VisualTicker {
 struct InputResult {
     /// The find query whose matches the frame carries.
     find: Option<String>,
+    /// The islands whose pixels the frame carries.
+    images: Option<VisualImages>,
     navigated: bool,
     notice: Option<String>,
     reveal: Option<CellRect>,
@@ -106,12 +110,14 @@ impl TrowserServer {
         viewport: ViewportHint,
         base: Option<u64>,
         find: Option<String>,
+        images: Option<VisualImages>,
     ) -> Response {
         let result = async {
             let tab_id = self.active_native_tab().await?;
             self.renew_tick_lease(&tab_id).await;
             let mut result = InputResult {
                 find,
+                images,
                 ..InputResult::default()
             };
             self.follow_timer_activations(&tab_id, viewport, &mut result)
@@ -128,6 +134,7 @@ impl TrowserServer {
         viewport: ViewportHint,
         base: Option<u64>,
         find: Option<String>,
+        images: Option<VisualImages>,
     ) -> Response {
         let result = async {
             let tab_id = self.active_native_tab().await?;
@@ -135,6 +142,7 @@ impl TrowserServer {
             let native = self.native_awake(&tab_id, None).await?;
             let mut result = InputResult {
                 find,
+                images,
                 ..InputResult::default()
             };
             self.follow_timer_activations(&tab_id, viewport, &mut result)
@@ -286,7 +294,7 @@ impl TrowserServer {
         tab_id: &TabId,
         viewport: ViewportHint,
         base: Option<u64>,
-        result: InputResult,
+        mut result: InputResult,
     ) -> TabResult<VisualUpdate> {
         let native = self.native_awake(tab_id, None).await?;
         // Catch up on timers due since the last tick, then lay out.
@@ -314,6 +322,10 @@ impl TrowserServer {
                     })
                     .collect()
             });
+        let rasters = match result.images.take() {
+            Some(images) => draw_islands(Arc::clone(&native), tab_id, &snapshot, images).await,
+            None => Vec::new(),
+        };
         let wake_ms = tick.next_wake.map(poll_after);
         let mut state = self.state.lock().await;
         state.next_visual_generation = state.next_visual_generation.saturating_add(1);
@@ -369,6 +381,7 @@ impl TrowserServer {
             reveal: result.reveal,
             matches,
             wake_ms,
+            rasters,
         })
     }
 
@@ -506,6 +519,31 @@ impl TrowserServer {
     }
 }
 
+/// The pixels of the islands `images` asks for, drawn on a blocking thread,
+/// without the pixels the client holds.
+async fn draw_islands(
+    native: Arc<trowser_browser_native::NativeBrowser>,
+    tab_id: &TabId,
+    snapshot: &Arc<LayoutSnapshot>,
+    images: VisualImages,
+) -> Vec<IslandRaster> {
+    if images.want.is_empty() {
+        return Vec::new();
+    }
+    let (tab, layout, want) = (tab_id.clone(), Arc::clone(snapshot), images.want);
+    let drawn = tokio::task::spawn_blocking(move || native.visual_rasters(&tab, &layout, &want))
+        .await
+        .unwrap_or_default();
+    drawn
+        .into_iter()
+        .map(|(island, hash, image)| IslandRaster {
+            island,
+            hash,
+            pixels: (!images.held.contains(&hash)).then_some(image),
+        })
+        .collect()
+}
+
 /// How many milliseconds the client should wait before asking for the next
 /// frame of a document whose next timer is `wake` away.
 fn poll_after(wake: Duration) -> u32 {
@@ -579,6 +617,7 @@ mod native_tests {
                 viewport,
                 base: None,
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -599,6 +638,7 @@ mod native_tests {
                 viewport,
                 base: Some(first.frame.generation),
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -617,6 +657,7 @@ mod native_tests {
                 viewport,
                 base: Some(base.0),
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -644,6 +685,7 @@ mod native_tests {
                 viewport,
                 base: Some(base.0),
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -698,6 +740,7 @@ mod native_tests {
                 viewport,
                 base: None,
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -715,6 +758,7 @@ mod native_tests {
                 viewport,
                 base: Some(first.frame.generation),
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -740,6 +784,7 @@ mod native_tests {
                 viewport,
                 base: None,
                 find: Some("needle".to_string()),
+                images: None,
             },
         )
         .await;
@@ -767,6 +812,7 @@ mod native_tests {
                 viewport,
                 base: Some(found.frame.generation),
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -795,6 +841,7 @@ mod native_tests {
                 viewport,
                 base: None,
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -816,6 +863,7 @@ mod native_tests {
                 viewport,
                 base: Some(first.frame.generation),
                 find: None,
+                images: None,
             },
         )
         .await;
@@ -850,6 +898,67 @@ mod native_tests {
             .lease_until = std::time::Instant::now();
         assert_eq!(server.ticking_tab().await, None);
         assert!(server.state.lock().await.visual_focus.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A 1x1 red PNG. (A data URL: `bmux_html` loads a `file:` page's
+    /// relative subresources only under its base URL string.)
+    const RED_PNG: &str = "data:image/png;base64,\
+        iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC";
+
+    /// Island pixels travel once: a client holding their hash gets the hash
+    /// alone.
+    #[tokio::test]
+    async fn island_pixels_are_sent_once_by_content_hash() {
+        let (server, dir) = native_server(
+            "visual-islands",
+            &format!(
+                "<title>Islands</title><p>A picture:</p>\
+                 <img src=\"{RED_PNG}\" width=36 height=36 alt=\"Red square\">"
+            ),
+            false,
+        )
+        .await;
+        let viewport = ViewportHint::from_terminal_cells(60, 20);
+        let request = |base, images| Request::VisualSnapshot {
+            viewport,
+            base,
+            find: None,
+            images,
+        };
+        let first = visual(&server, request(None, None)).await;
+        assert_eq!(first.rasters, Vec::new(), "no pixels unless asked");
+        let snapshot = first.frame.apply(None).expect("whole frame");
+        let island = snapshot.islands.first().expect("an image island");
+        assert_eq!(island.alt.as_deref(), Some("Red square"));
+        let want = trowser_ipc::VisualImages {
+            want: vec![island.id],
+            held: Vec::new(),
+        };
+        let drawn = visual(
+            &server,
+            request(Some(first.frame.generation), Some(want.clone())),
+        )
+        .await;
+        assert_eq!(drawn.rasters.len(), 1, "{:?}", drawn.rasters);
+        let raster = &drawn.rasters[0];
+        assert_eq!(raster.island, island.id);
+        let pixels = raster.pixels.as_ref().expect("pixels the first time");
+        assert_eq!(&pixels.rgba[..4], &[255, 0, 0, 255]);
+        let held = visual(
+            &server,
+            request(
+                Some(drawn.frame.generation),
+                Some(trowser_ipc::VisualImages {
+                    held: vec![raster.hash],
+                    ..want
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(held.rasters.len(), 1);
+        assert_eq!(held.rasters[0].hash, raster.hash);
+        assert_eq!(held.rasters[0].pixels, None, "held pixels are not resent");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

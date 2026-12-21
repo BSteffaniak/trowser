@@ -8,12 +8,14 @@
 //! can cross a process boundary.
 
 use std::collections::BTreeMap;
+use std::hash::{Hash as _, Hasher as _};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bmux_html::models::{
-    Activation as DocumentActivation, DispatchOutcome, ErrorKind, InputEvent, LayoutSnapshot,
-    NodeId, PagePolicy, Viewport,
+    Activation as DocumentActivation, DispatchOutcome, ErrorKind, InputEvent, IslandId, IslandKind,
+    LayoutSnapshot, NodeId, PagePolicy, PixelSize, RasterImage, RasterIsland, Viewport,
 };
 use bmux_html::{Document, HtmlEngine, Page};
 use switchy_thread::sync::{Mutex, PoisonError};
@@ -162,6 +164,22 @@ pub trait TabHost: Send + Sync {
     /// * The tab has no document, or the engine has crashed.
     fn tick(&self, tab: &TabId) -> Result<TickOutcome, NativeError>;
 
+    /// The pixels of `island` (of `tab`'s latest layout) drawn at `size`
+    /// (scaled down to the page's island pixel bound), with a content hash.
+    /// Pixels are cached per document: images are drawn once per size;
+    /// SVG and canvas islands again after the document changed.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, the island has no pixels, or no
+    ///   rasterizer can draw it.
+    fn rasterize(
+        &self,
+        tab: &TabId,
+        island: &RasterIsland,
+        size: PixelSize,
+    ) -> Result<(u64, RasterImage), NativeError>;
+
     /// Drop `tab`'s document. Returns whether it had one.
     fn close(&self, tab: &TabId) -> bool;
 
@@ -197,7 +215,26 @@ struct HostedTab {
     /// The origin of the document's timeline (timers and animation
     /// frames are scheduled in time since the document loaded).
     loaded: Instant,
+    /// Bumped whenever input, timers or edits changed the document, so
+    /// cached pixels of content scripts can redraw (SVG, canvas) expire.
+    revision: AtomicU64,
+    /// Island pixels drawn for this document.
+    rasters: Mutex<BTreeMap<(IslandId, PixelSize), CachedRaster>>,
 }
+
+/// Pixels drawn for one island at one size.
+struct CachedRaster {
+    /// Hash of the island's layout record when it was drawn.
+    shape: u64,
+    /// The document revision it was drawn at.
+    revision: u64,
+    /// Content hash of the pixels.
+    hash: u64,
+    image: RasterImage,
+}
+
+/// Islands whose pixels a document keeps; more empty the cache.
+const MAX_CACHED_RASTERS: usize = 256;
 
 /// Hosts each tab's document on its own worker thread inside the daemon.
 pub struct ThreadTabHost {
@@ -271,6 +308,8 @@ impl TabHost for ThreadTabHost {
             document,
             ids: Mutex::new(TabIds::default()),
             loaded: Instant::now(),
+            revision: AtomicU64::new(0),
+            rasters: Mutex::new(BTreeMap::new()),
         });
         // The previous document (and its worker) is dropped here.
         self.tabs
@@ -367,6 +406,7 @@ impl TabHost for ThreadTabHost {
 
     fn edit(&self, tab: &TabId, edit: DomEdit) -> Result<(), NativeError> {
         let hosted = self.tab(tab)?;
+        hosted.revision.fetch_add(1, Ordering::Relaxed);
         hosted
             .document
             .with_page(move |hosted| {
@@ -391,10 +431,14 @@ impl TabHost for ThreadTabHost {
     fn dispatch(&self, tab: &TabId, event: InputEvent) -> Result<DispatchOutcome, NativeError> {
         profiling::scope!("native_dispatch");
         let hosted = self.tab(tab)?;
-        hosted
+        let outcome = hosted
             .document
             .dispatch(event)
-            .map_err(|error| engine_error(&error))
+            .map_err(|error| engine_error(&error))?;
+        if !outcome.dirty.is_clean() {
+            hosted.revision.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(outcome)
     }
 
     fn attribute(
@@ -428,11 +472,66 @@ impl TabHost for ThreadTabHost {
             .next_wake()
             .map_err(|error| engine_error(&error))?
             .map(|wake| wake.saturating_sub(hosted.loaded.elapsed()));
+        if !dirty.is_clean() {
+            hosted.revision.fetch_add(1, Ordering::Relaxed);
+        }
         Ok(TickOutcome {
             changed: !dirty.is_clean(),
             activations,
             next_wake,
         })
+    }
+
+    fn rasterize(
+        &self,
+        tab: &TabId,
+        island: &RasterIsland,
+        size: PixelSize,
+    ) -> Result<(u64, RasterImage), NativeError> {
+        profiling::scope!("native_rasterize");
+        let hosted = self.tab(tab)?;
+        let revision = hosted.revision.load(Ordering::Relaxed);
+        let shape = {
+            let mut hasher = std::hash::DefaultHasher::new();
+            island.hash(&mut hasher);
+            hasher.finish()
+        };
+        let key = (island.id, size);
+        {
+            let cache = hosted
+                .rasters
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(cached) = cache.get(&key)
+                && cached.shape == shape
+                && (island.kind == IslandKind::Image || cached.revision == revision)
+            {
+                return Ok((cached.hash, cached.image.clone()));
+            }
+        }
+        let image = hosted
+            .document
+            .rasterize(island.id, size)
+            .map_err(|error| engine_error(&error))?;
+        let hash = pixel_hash(&image);
+        let mut cache = hosted
+            .rasters
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if cache.len() >= MAX_CACHED_RASTERS {
+            cache.clear();
+        }
+        cache.insert(
+            key,
+            CachedRaster {
+                shape,
+                revision,
+                hash,
+                image: image.clone(),
+            },
+        );
+        drop(cache);
+        Ok((hash, image))
     }
 
     fn close(&self, tab: &TabId) -> bool {
@@ -451,6 +550,22 @@ impl TabHost for ThreadTabHost {
             .cloned()
             .collect()
     }
+}
+
+/// FNV-1a over an image's size and pixels: the content hash clients cache
+/// island pixels by.
+#[must_use]
+pub fn pixel_hash(image: &RasterImage) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let size = [
+        image.size.width.to_le_bytes(),
+        image.size.height.to_le_bytes(),
+    ];
+    for byte in size.iter().flatten().chain(image.rgba.iter()) {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
 }
 
 /// Carry out `edit` on a document.

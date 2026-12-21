@@ -33,8 +33,8 @@ use std::collections::BTreeMap;
 
 use bmux_html::HtmlEngine;
 use bmux_html::models::{
-    DispatchOutcome, InputEvent, LayoutSnapshot, NetworkPolicy, NodeId, PagePolicy, ResourceLimits,
-    ScriptPolicy, Viewport,
+    CellPixels, DispatchOutcome, InputEvent, IslandId, IslandSource, LayoutSnapshot, NetworkPolicy,
+    NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy, Viewport,
 };
 use switchy_thread::sync::{Mutex, PoisonError};
 use thiserror::Error;
@@ -62,9 +62,14 @@ pub use fetch::{
 };
 pub use form::{FormBody, FormEnctype, FormMethod, FormSubmission, get_submission_url};
 pub use host::{
-    DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, TickOutcome, host_for,
+    DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, TickOutcome, host_for, pixel_hash,
 };
 pub use visual::{find_in_layout, sanitize_snapshot};
+
+/// Most islands [`NativeBrowser::visual_rasters`] draws for one frame.
+pub const MAX_FRAME_ISLANDS: usize = 32;
+/// Most pixel bytes [`NativeBrowser::visual_rasters`] returns for one frame.
+pub const MAX_FRAME_RASTER_BYTES: usize = 32 * 1024 * 1024;
 
 /// Native backend errors.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -551,6 +556,52 @@ impl NativeBrowser {
     /// * The tab has no document, or the engine has crashed.
     pub fn tick(&self, tab: &TabId) -> Result<TickOutcome, NativeError> {
         self.host.tick(tab)
+    }
+
+    /// Pixels for the islands of `snapshot` (the tab's latest visual layout)
+    /// listed in `want`, each drawn at its cell size (the layout's cell
+    /// pixel size) with its content hash, for visual mode. Islands without
+    /// pixels (no rasterizer, unavailable content) are left out, as are
+    /// islands past the per-frame budget ([`MAX_FRAME_ISLANDS`] islands,
+    /// [`MAX_FRAME_RASTER_BYTES`] bytes): clients show their alt text.
+    /// Blocks on the document worker.
+    #[must_use]
+    pub fn visual_rasters(
+        &self,
+        tab: &TabId,
+        snapshot: &LayoutSnapshot,
+        want: &[IslandId],
+    ) -> Vec<(IslandId, u64, RasterImage)> {
+        let cell = snapshot
+            .viewport
+            .map_or(CellPixels::DEFAULT, |viewport| viewport.cell_px);
+        let mut bytes = 0usize;
+        let mut rasters = Vec::new();
+        for island in &snapshot.islands {
+            if rasters.len() >= MAX_FRAME_ISLANDS {
+                break;
+            }
+            if island.source != IslandSource::Lazy
+                || island.rect.is_empty()
+                || !want.contains(&island.id)
+                || rasters.iter().any(|(id, _, _)| *id == island.id)
+            {
+                continue;
+            }
+            let size = PixelSize::new(
+                island.rect.width.saturating_mul(u32::from(cell.width)),
+                island.rect.height.saturating_mul(u32::from(cell.height)),
+            );
+            let Ok((hash, image)) = self.host.rasterize(tab, island, size) else {
+                continue;
+            };
+            bytes = bytes.saturating_add(image.rgba.len());
+            if bytes > MAX_FRAME_RASTER_BYTES {
+                break;
+            }
+            rasters.push((island.id, hash, image));
+        }
+        rasters
     }
 
     /// Drop `tab`'s document and history. Returns whether it had a document.

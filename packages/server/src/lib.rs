@@ -478,13 +478,21 @@ impl TrowserServer {
                 viewport,
                 base,
                 find,
-            } => self.handle_visual_snapshot(viewport, base, find).await,
+                images,
+            } => {
+                self.handle_visual_snapshot(viewport, base, find, images)
+                    .await
+            }
             Request::VisualInput {
                 events,
                 viewport,
                 base,
                 find,
-            } => self.handle_visual_input(events, viewport, base, find).await,
+                images,
+            } => {
+                self.handle_visual_input(events, viewport, base, find, images)
+                    .await
+            }
         }
     }
 

@@ -1,12 +1,15 @@
-# Visual page mode on a native tab: find through the engine (matches
-# counted and selected with n), link hints over the page's links and focus
-# targets, and a POST form submission that navigates with a history entry.
+# Visual page mode on a native tab: an image island's text fallback, find
+# through the engine (matches counted and selected with n), link hints over
+# the page's links and focus targets, a POST form submission that navigates
+# with a history entry, and line scrolling.
 #
 #   bmux drive run tests/drive/visual.drive --size 100x30,60x20
 start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/drive/pages/visual.html
 wait --text 'Needle one' --timeout 60
 press m m
 wait --text 'local file · visual' --timeout 30
+# No graphics in drive's terminal: the image shows its alt text.
+expect --text '[Red square]'
 press /
 type 'needle' --enter
 wait --text 'match 1 of 2' --timeout 30

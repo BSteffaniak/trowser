@@ -13,14 +13,16 @@ use bmux_tui_runtime::{
 };
 use trowser_client::TrowserClient;
 use trowser_config::TrowserConfig;
-use trowser_ipc::{BackendPreference, Request, Response, ViewportHint};
+use trowser_ipc::{BackendPreference, Request, Response, ViewportHint, VisualImages};
 use trowser_terminal::application::BrowserApplicationRenderer;
 use trowser_terminal::keymap::Keymap;
 use trowser_terminal::layout::document_width;
 use trowser_terminal::runtime::{
     BrowserAction, BrowserEffect, BrowserMessage, BrowserProgram, SCROLL_SYNC_DELAY,
 };
-use trowser_terminal::visual::{PageMatch, VisualBase, VisualLoaded, VisualRequest};
+use trowser_terminal::visual::{
+    IslandPixels, PageMatch, RasterWant, VisualBase, VisualLoaded, VisualRequest,
+};
 
 use crate::{
     activate_or_click_control, activate_or_follow_link, navigation_and_snapshot, snapshot_tab,
@@ -150,9 +152,11 @@ fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> 
             rows,
             base,
             find,
+            images,
         } = action
         {
-            return visual_command(client, request, (cols, rows), base, find, generation);
+            let query = VisualQuery { find, images };
+            return visual_command(client, request, (cols, rows), base, query, generation);
         }
         bmux_tui_runtime::Command::replace(
             bmux_tui_runtime::CommandKey::new("browser.navigation"),
@@ -204,6 +208,14 @@ fn scroll_sync_command(
     )
 }
 
+/// What a visual frame should carry besides the layout.
+struct VisualQuery {
+    /// The search query whose matches it carries.
+    find: Option<String>,
+    /// The islands whose pixels it carries.
+    images: Option<RasterWant>,
+}
+
 /// One visual-mode request: input and/or a layout of the active native tab,
 /// applied to the frame the program holds.
 fn visual_command(
@@ -211,14 +223,14 @@ fn visual_command(
     request: VisualRequest,
     (cols, rows): (u16, u16),
     base: Option<VisualBase>,
-    find: Option<String>,
+    query: VisualQuery,
     generation: u64,
 ) -> bmux_tui_runtime::Command<BrowserMessage> {
     bmux_tui_runtime::Command::replace(
         bmux_tui_runtime::CommandKey::new("browser.visual"),
         async move {
             Some(
-                match visual_request(&client, request, (cols, rows), base, find).await {
+                match visual_request(&client, request, (cols, rows), base, query).await {
                     Ok(loaded) => BrowserMessage::VisualLoaded {
                         loaded: Box::new(loaded),
                         generation,
@@ -238,8 +250,13 @@ async fn visual_request(
     request: VisualRequest,
     (cols, rows): (u16, u16),
     base: Option<VisualBase>,
-    find: Option<String>,
+    query: VisualQuery,
 ) -> Result<VisualLoaded> {
+    let VisualQuery { find, images } = query;
+    let images = images.map(|images| VisualImages {
+        want: images.want,
+        held: images.held,
+    });
     let viewport = ViewportHint::from_terminal_cells(cols, rows);
     let base_frame = base.as_ref().map(|base| base.frame);
     let request = match request {
@@ -247,12 +264,14 @@ async fn visual_request(
             viewport,
             base: base_frame,
             find,
+            images,
         },
         VisualRequest::Input(events) => Request::VisualInput {
             events,
             viewport,
             base: base_frame,
             find,
+            images,
         },
     };
     let update = match client.send(&request).await? {
@@ -289,6 +308,15 @@ async fn visual_request(
         wake: update
             .wake_ms
             .map(|ms| std::time::Duration::from_millis(u64::from(ms))),
+        rasters: update
+            .rasters
+            .into_iter()
+            .map(|raster| IslandPixels {
+                island: raster.island,
+                hash: raster.hash,
+                pixels: raster.pixels,
+            })
+            .collect(),
         tabs,
     })
 }

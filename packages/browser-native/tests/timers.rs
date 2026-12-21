@@ -85,4 +85,3 @@ fn timer_navigations_come_back_as_activations() {
         outcome.activations
     );
 }
-

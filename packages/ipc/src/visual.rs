@@ -16,8 +16,8 @@ use std::ops::Range;
 
 pub use bmux_html_models as layout;
 use bmux_html_models::{
-    Anchor, Band, CellRect, Focusable, HtmlError, LayoutBox, LayoutSnapshot, LinkRegion, NodeId,
-    RasterIsland, Rule, TextRun, Viewport,
+    Anchor, Band, CellRect, Focusable, HtmlError, IslandId, LayoutBox, LayoutSnapshot, LinkRegion,
+    NodeId, RasterImage, RasterIsland, Rule, TextRun, Viewport,
 };
 use serde::{Deserialize, Serialize};
 use trowser_session_models::TabId;
@@ -282,6 +282,33 @@ pub struct VisualUpdate {
     /// next frame after this many milliseconds to see them run. The daemon
     /// keeps ticking the tab between requests while they keep coming.
     pub wake_ms: Option<u32>,
+    /// Pixels of the islands the request asked for (see [`VisualImages`]),
+    /// each with its content hash; pixels are left out when the client
+    /// already holds that hash.
+    pub rasters: Vec<IslandRaster>,
+}
+
+/// The raster islands a client wants pixels for, sent with a visual request
+/// by clients that can show terminal images.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualImages {
+    /// Islands (of the frame being built) to draw, usually those in view.
+    pub want: Vec<IslandId>,
+    /// Content hashes of the island pixels the client holds; pixels with
+    /// one of these hashes are not resent.
+    pub held: Vec<u64>,
+}
+
+/// One island's pixels in a visual frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IslandRaster {
+    /// The island.
+    pub island: IslandId,
+    /// Content hash of its pixels.
+    pub hash: u64,
+    /// The pixels, unless the client holds `hash` already.
+    pub pixels: Option<RasterImage>,
 }
 
 /// One match of a find query in a frame, found by the engine in the laid

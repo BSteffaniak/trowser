@@ -12,8 +12,8 @@ use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, SessionSnapshot, TabId};
 
 pub use visual::{
-    BandContent, BandUpdate, VisualFrame, VisualFrameError, VisualHeader, VisualMatch,
-    VisualUpdate, layout,
+    BandContent, BandUpdate, IslandRaster, VisualFrame, VisualFrameError, VisualHeader,
+    VisualImages, VisualMatch, VisualUpdate, layout,
 };
 
 /// Current trowser IPC protocol version.
@@ -199,22 +199,25 @@ pub enum Request {
     /// Lays the active (native) tab out on `viewport`'s cells and returns its
     /// visual frame, as a delta against frame `base` when the daemon still
     /// has it. With `find`, the frame carries the query's matches in it
-    /// ([`VisualUpdate::matches`]).
+    /// ([`VisualUpdate::matches`]). With `images`, it carries the pixels of
+    /// the islands asked for ([`VisualUpdate::rasters`]).
     VisualSnapshot {
         viewport: ViewportHint,
         base: Option<u64>,
         find: Option<String>,
+        images: Option<VisualImages>,
     },
     /// Dispatches `events` in order (in document cells of the visual layout)
     /// to the active native tab's document, follows what they activate
     /// (links, form submissions, script navigation; events after a
     /// navigation are dropped) and returns the new frame, with `find`'s
-    /// matches as in [`Request::VisualSnapshot`].
+    /// matches and island pixels as in [`Request::VisualSnapshot`].
     VisualInput {
         events: Vec<InputEvent>,
         viewport: ViewportHint,
         base: Option<u64>,
         find: Option<String>,
+        images: Option<VisualImages>,
     },
 }
 
@@ -350,11 +353,16 @@ mod tests {
                 viewport,
                 base: None,
                 find: None,
+                images: None,
             },
             Request::VisualSnapshot {
                 viewport,
                 base: Some(7),
                 find: Some("lovelace".to_string()),
+                images: Some(crate::VisualImages {
+                    want: vec![bmux_html_models::IslandId(3)],
+                    held: vec![0xfeed],
+                }),
             },
             Request::VisualInput {
                 events: vec![InputEvent::Click {
@@ -363,6 +371,7 @@ mod tests {
                 viewport,
                 base: Some(8),
                 find: None,
+                images: None,
             },
             Request::VisualInput {
                 events: vec![InputEvent::Key {
@@ -372,6 +381,7 @@ mod tests {
                 viewport,
                 base: None,
                 find: None,
+                images: None,
             },
             Request::VisualInput {
                 events: vec![
@@ -385,6 +395,7 @@ mod tests {
                 viewport,
                 base: None,
                 find: Some("typed".to_string()),
+                images: None,
             },
         ] {
             let encoded = encode_request(&request).expect("encode request");
@@ -416,6 +427,14 @@ mod tests {
                     rects: vec![bmux_html_models::CellRect::new(0, 2, 6, 1)],
                 }],
                 wake_ms: Some(250),
+                rasters: vec![crate::IslandRaster {
+                    island: bmux_html_models::IslandId(4),
+                    hash: 0xfeed,
+                    pixels: Some(bmux_html_models::RasterImage {
+                        size: bmux_html_models::PixelSize::new(1, 1),
+                        rgba: vec![255, 0, 0, 255].into(),
+                    }),
+                }],
             }));
             let encoded = encode_response(&response).expect("encode response");
             let decoded = decode_response(&encoded).expect("decode response");
