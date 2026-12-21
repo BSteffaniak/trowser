@@ -45,18 +45,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "arrayref"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
-
-[[package]]
-name = "arrayvec"
-version = "0.7.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
-
-[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -72,12 +60,6 @@ name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
-
-[[package]]
-name = "autocfg"
-version = "1.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "base64"
@@ -103,12 +85,12 @@ dependencies = [
 [[package]]
 name = "bmux_arrange"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 
 [[package]]
 name = "bmux_attach_image_protocol"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_codec",
  "serde",
@@ -116,9 +98,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_canvas"
+version = "0.0.1-alpha.5"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
+dependencies = [
+ "bmux_css",
+ "bmux_fonts",
+ "bmux_raster",
+ "libm",
+]
+
+[[package]]
 name = "bmux_cell_geometry"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_unicode_segmentation",
 ]
@@ -126,7 +119,7 @@ dependencies = [
 [[package]]
 name = "bmux_codec"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "serde",
 ]
@@ -134,7 +127,7 @@ dependencies = [
 [[package]]
 name = "bmux_color"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "libm",
 ]
@@ -142,12 +135,12 @@ dependencies = [
 [[package]]
 name = "bmux_css"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 
 [[package]]
 name = "bmux_dom"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_css",
  "bmux_html_parser",
@@ -156,22 +149,25 @@ dependencies = [
 [[package]]
 name = "bmux_fonts"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_raster",
+ "bmux_text",
  "libm",
+ "switchy_unicode_normalization",
 ]
 
 [[package]]
 name = "bmux_gif"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 
 [[package]]
 name = "bmux_html"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
+ "bmux_canvas",
  "bmux_cell_geometry",
  "bmux_css",
  "bmux_dom",
@@ -179,17 +175,18 @@ dependencies = [
  "bmux_html_models",
  "bmux_html_parser",
  "bmux_layout",
+ "bmux_paint",
  "bmux_raster",
+ "bmux_svg",
  "bmux_text",
  "bmux_web_api",
- "resvg",
- "url",
+ "bmux_web_fetch",
 ]
 
 [[package]]
 name = "bmux_html_models"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "serde",
 ]
@@ -197,12 +194,12 @@ dependencies = [
 [[package]]
 name = "bmux_html_parser"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 
 [[package]]
 name = "bmux_html_view"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_html_models",
@@ -212,7 +209,7 @@ dependencies = [
 [[package]]
 name = "bmux_image"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_ipc",
@@ -230,7 +227,7 @@ dependencies = [
 [[package]]
 name = "bmux_ipc"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_attach_image_protocol",
  "bmux_codec",
@@ -247,7 +244,7 @@ dependencies = [
 [[package]]
 name = "bmux_keyboard"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "serde",
 ]
@@ -255,7 +252,7 @@ dependencies = [
 [[package]]
 name = "bmux_layout"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_css",
  "bmux_text",
@@ -264,15 +261,28 @@ dependencies = [
 [[package]]
 name = "bmux_named_pipe"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
+name = "bmux_paint"
+version = "0.0.1-alpha.5"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
+dependencies = [
+ "bmux_cell_geometry",
+ "bmux_css",
+ "bmux_fonts",
+ "bmux_html_models",
+ "bmux_layout",
+ "bmux_raster",
+]
+
+[[package]]
 name = "bmux_plugin_runtime"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_named_pipe",
  "bmux_socket_path",
@@ -289,7 +299,7 @@ dependencies = [
 [[package]]
 name = "bmux_raster"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_gif",
  "libm",
@@ -300,16 +310,29 @@ dependencies = [
 [[package]]
 name = "bmux_socket_path"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "libc",
  "switchy_digest",
 ]
 
 [[package]]
+name = "bmux_svg"
+version = "0.0.1-alpha.5"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
+dependencies = [
+ "bmux_css",
+ "bmux_dom",
+ "bmux_fonts",
+ "bmux_raster",
+ "libm",
+ "switchy_deflate",
+]
+
+[[package]]
 name = "bmux_terminal"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_keyboard",
  "libc",
@@ -320,7 +343,7 @@ dependencies = [
 [[package]]
 name = "bmux_terminal_grid"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_codec",
@@ -334,7 +357,7 @@ dependencies = [
 [[package]]
 name = "bmux_terminal_protocol"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "serde",
  "switchy_time",
@@ -343,7 +366,7 @@ dependencies = [
 [[package]]
 name = "bmux_text"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_unicode_segmentation",
@@ -352,7 +375,7 @@ dependencies = [
 [[package]]
 name = "bmux_text_edit"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_keyboard",
@@ -365,7 +388,7 @@ dependencies = [
 [[package]]
 name = "bmux_tui"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_cell_geometry",
  "bmux_color",
@@ -386,7 +409,7 @@ dependencies = [
 [[package]]
 name = "bmux_tui_components"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_arrange",
  "bmux_cell_geometry",
@@ -404,7 +427,7 @@ dependencies = [
 [[package]]
 name = "bmux_tui_runtime"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_image",
  "bmux_keyboard",
@@ -418,12 +441,12 @@ dependencies = [
 [[package]]
 name = "bmux_unicode_segmentation"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 
 [[package]]
 name = "bmux_web_api"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 dependencies = [
  "bmux_html_models",
  "rquickjs",
@@ -431,41 +454,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "bmux_web_fetch"
+version = "0.0.1-alpha.5"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
+dependencies = [
+ "bmux_html_models",
+ "switchy_digest",
+ "switchy_http_cache",
+ "switchy_http_cookie",
+ "switchy_http_wire",
+ "switchy_url",
+]
+
+[[package]]
 name = "bmux_wipe"
 version = "0.0.1-alpha.5"
-source = "git+https://github.com/BSteffaniak/bmux?branch=master#ce0a7a0217c53cde1d4372d75d8a37781d48e0cb"
+source = "git+https://github.com/BSteffaniak/bmux?branch=master#d3b779a5b921b01afa76efce7e119fbf309f2a31"
 
 [[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
-
-[[package]]
-name = "bytemuck"
-version = "1.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-dependencies = [
- "bytemuck_derive",
-]
-
-[[package]]
-name = "bytemuck_derive"
-version = "1.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
-name = "byteorder-lite"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes"
@@ -539,12 +549,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
-name = "color_quant"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
-
-[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -598,12 +602,6 @@ name = "data-encoding"
 version = "2.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
-
-[[package]]
-name = "data-url"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "digest"
@@ -665,15 +663,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "euclid"
-version = "0.22.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -709,12 +698,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "float-cmp"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
-
-[[package]]
 name = "flume"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -731,37 +714,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "font-types"
-version = "0.12.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
-name = "fontconfig-parser"
-version = "0.5.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "371ed091fc542446597d799cc6fe2839f763edd49b89208b4cad2973674452dd"
-dependencies = [
- "roxmltree",
-]
-
-[[package]]
-name = "fontdb"
-version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2660c5e9157bf76d2db1294e4a9feba604ef610819a3b591088d0d8392a3290f"
-dependencies = [
- "fontconfig-parser",
- "log",
- "memmap2",
- "slotmap",
- "tinyvec",
-]
 
 [[package]]
 name = "form_urlencoded"
@@ -883,29 +835,6 @@ dependencies = [
  "r-efi",
  "rand_core",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "gif"
-version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
-dependencies = [
- "color_quant",
- "weezl",
-]
-
-[[package]]
-name = "harfrust"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "865dcc4105d51c323d8fedbb2d75b5e9c8ecddf5613f74c82f851d0afbc97114"
-dependencies = [
- "bitflags",
- "bytemuck",
- "read-fonts",
- "smallvec",
- "yoke",
 ]
 
 [[package]]
@@ -1122,22 +1051,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "image-webp"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
-dependencies = [
- "byteorder-lite",
- "quick-error",
-]
-
-[[package]]
-name = "imagesize"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
-
-[[package]]
 name = "indexmap"
 version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1219,18 +1132,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kurbo"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d81955189231c3ba88324091588384f55ff31b2b651958892675a852cc0237ed"
-dependencies = [
- "arrayvec",
- "euclid",
- "polycool",
- "smallvec",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1300,15 +1201,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
-name = "memmap2"
-version = "0.9.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1337,15 +1229,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "num-traits"
-version = "0.2.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
-dependencies = [
- "autocfg",
 ]
 
 [[package]]
@@ -1379,12 +1262,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "pico-args"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
-
-[[package]]
 name = "pin-project-lite"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1401,15 +1278,6 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
-]
-
-[[package]]
-name = "polycool"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
-dependencies = [
- "arrayvec",
 ]
 
 [[package]]
@@ -1435,12 +1303,6 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
-
-[[package]]
-name = "quick-error"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quote"
@@ -1473,20 +1335,6 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
-
-[[package]]
-name = "read-fonts"
-version = "0.46.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdaa4fffe9ff3ca2c353fa9729792805b9b3e324695ff5a081f860612e81b330"
-dependencies = [
- "bytemuck",
- "foldhash",
- "font-types",
- "once_cell",
- "smallvec",
- "yoke",
-]
 
 [[package]]
 name = "redox_users"
@@ -1556,33 +1404,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "resvg"
-version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
-dependencies = [
- "bytemuck",
- "gif",
- "image-webp",
- "log",
- "pico-args",
- "rgb",
- "svgtypes",
- "tiny-skia",
- "usvg",
- "zune-jpeg",
-]
-
-[[package]]
-name = "rgb"
-version = "0.8.53"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1594,15 +1415,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "roxmltree"
-version = "0.21.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -1886,47 +1698,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
-name = "simplecss"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
-dependencies = [
- "log",
-]
-
-[[package]]
-name = "siphasher"
-version = "1.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
-
-[[package]]
-name = "skrifa"
-version = "0.49.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7459fb60888ad9a5f367dd293fa2fb9df142cb451aa6bfd6cd66a7d6a9b739d"
-dependencies = [
- "bytemuck",
- "once_cell",
- "read-fonts",
- "smallvec",
- "yoke",
-]
-
-[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
-
-[[package]]
-name = "slotmap"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdd58c3c93c3d278ca835519292445cb4b0d4dc59ccfdf7ceadaab3f8aeb4038"
-dependencies = [
- "version_check",
-]
 
 [[package]]
 name = "smallvec"
@@ -1960,15 +1735,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
-name = "strict-num"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
-dependencies = [
- "float-cmp",
-]
-
-[[package]]
 name = "strum"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1996,19 +1762,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "svgtypes"
-version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
-dependencies = [
- "kurbo",
- "siphasher",
-]
-
-[[package]]
 name = "switchy_async"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "flume",
  "futures",
@@ -2028,7 +1784,7 @@ dependencies = [
 [[package]]
 name = "switchy_async_macros"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "switchy_macro_toolkit",
 ]
@@ -2036,22 +1792,22 @@ dependencies = [
 [[package]]
 name = "switchy_brotli"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 
 [[package]]
 name = "switchy_deflate"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 
 [[package]]
 name = "switchy_digest"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 
 [[package]]
 name = "switchy_error_derive"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "switchy_macro_toolkit",
 ]
@@ -2059,7 +1815,7 @@ dependencies = [
 [[package]]
 name = "switchy_http"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2086,7 +1842,7 @@ dependencies = [
 [[package]]
 name = "switchy_http_cache"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "switchy_http_wire",
 ]
@@ -2094,7 +1850,7 @@ dependencies = [
 [[package]]
 name = "switchy_http_cookie"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "switchy_time",
  "switchy_url",
@@ -2103,7 +1859,7 @@ dependencies = [
 [[package]]
 name = "switchy_http_models"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "strum",
  "thiserror",
@@ -2112,12 +1868,12 @@ dependencies = [
 [[package]]
 name = "switchy_http_wire"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 
 [[package]]
 name = "switchy_log"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "log",
  "switchy_regex",
@@ -2127,12 +1883,12 @@ dependencies = [
 [[package]]
 name = "switchy_macro_toolkit"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 
 [[package]]
 name = "switchy_network"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "log",
  "switchy_simulation",
@@ -2143,7 +1899,7 @@ dependencies = [
 [[package]]
 name = "switchy_random"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "libm",
  "switchy_log",
@@ -2153,12 +1909,12 @@ dependencies = [
 [[package]]
 name = "switchy_regex"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 
 [[package]]
 name = "switchy_rustls"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "rustls",
  "switchy_async",
@@ -2167,12 +1923,12 @@ dependencies = [
 [[package]]
 name = "switchy_simulation"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 
 [[package]]
 name = "switchy_tcp"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "async-trait",
  "log",
@@ -2186,7 +1942,7 @@ dependencies = [
 [[package]]
 name = "switchy_thread"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "switchy_simulation",
  "switchy_time",
@@ -2195,21 +1951,29 @@ dependencies = [
 [[package]]
 name = "switchy_time"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "switchy_random",
  "switchy_simulation",
 ]
 
 [[package]]
+name = "switchy_unicode_normalization"
+version = "0.6.0"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
+
+[[package]]
 name = "switchy_url"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
+dependencies = [
+ "switchy_unicode_normalization",
+]
 
 [[package]]
 name = "switchy_uuid"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
  "serde",
  "switchy_random",
@@ -2219,7 +1983,7 @@ dependencies = [
 [[package]]
 name = "switchy_zstd"
 version = "0.6.0"
-source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#86177f630c1f2242f859255fdb21d1280b908168"
+source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 
 [[package]]
 name = "syn"
@@ -2305,32 +2069,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tiny-skia"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
-dependencies = [
- "arrayref",
- "arrayvec",
- "bytemuck",
- "cfg-if",
- "log",
- "png",
- "tiny-skia-path",
-]
-
-[[package]]
-name = "tiny-skia-path"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9"
-dependencies = [
- "arrayref",
- "bytemuck",
- "strict-num",
-]
-
-[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2339,12 +2077,6 @@ dependencies = [
  "displaydoc",
  "zerovec",
 ]
-
-[[package]]
-name = "tinyvec"
-version = "1.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
@@ -2740,28 +2472,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
-name = "unicode-bidi"
-version = "0.3.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
-
-[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "unicode-script"
-version = "0.5.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf"
-
-[[package]]
-name = "unicode-vo"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1d386ff53b415b7fe27b50bb44679e2cc4660272694b7b6f3326d8480823a94"
 
 [[package]]
 name = "untrusted"
@@ -2779,34 +2493,6 @@ dependencies = [
  "idna",
  "percent-encoding",
  "serde",
-]
-
-[[package]]
-name = "usvg"
-version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802"
-dependencies = [
- "base64",
- "data-url",
- "flate2",
- "fontdb",
- "harfrust",
- "imagesize",
- "kurbo",
- "log",
- "pico-args",
- "roxmltree",
- "simplecss",
- "siphasher",
- "skrifa",
- "strict-num",
- "svgtypes",
- "tiny-skia-path",
- "unicode-bidi",
- "unicode-script",
- "unicode-vo",
- "xmlwriter",
 ]
 
 [[package]]
@@ -2841,12 +2527,6 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "version_check"
-version = "0.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "want"
@@ -2946,12 +2626,6 @@ checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
 ]
-
-[[package]]
-name = "weezl"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
 name = "windows-link"
@@ -3075,12 +2749,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
-name = "xmlwriter"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
-
-[[package]]
 name = "yoke"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3174,18 +2842,3 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zune-core"
-version = "0.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3514e5fd6f1c692bc739bae3db0800e91556c305919b06c4d757f69be1da4453"
-
-[[package]]
-name = "zune-jpeg"
-version = "0.5.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165"
-dependencies = [
- "zune-core",
-]

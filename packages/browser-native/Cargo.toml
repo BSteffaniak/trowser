@@ -43,7 +43,7 @@ fail-on-warnings = [
 # bmux_layout through `HtmlEngine::native()`) that loads documents. Without it
 # the backend builds but reports that it cannot load pages.
 native-engine = ["bmux_html/native"]
-# Page scripts on QuickJS.
-native-scripts = ["bmux_html/quickjs", "native-engine"]
+# Page scripts on QuickJS, with scripted `<canvas>` drawn by bmux_canvas.
+native-scripts = ["bmux_html/canvas", "bmux_html/quickjs", "native-engine"]
 # Inline SVG and SVG images drawn for raster islands.
 native-images = ["bmux_html/svg-raster", "native-engine"]

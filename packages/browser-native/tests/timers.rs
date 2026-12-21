@@ -53,14 +53,17 @@ fn text(native: &NativeBrowser, tab: &TabId) -> String {
 fn due_timers_run_on_tick_and_report_the_next_wake() {
     let (native, tab) = hosted(
         "<p id=c>early</p><script>\
-         setTimeout(() => { document.getElementById('c').textContent = 'later'; }, 40);\
+         setTimeout(() => { document.getElementById('c').textContent = 'later'; }, 500);\
          </script>",
     );
+    // Loading and the first layout can take tens of milliseconds in debug
+    // builds (system fonts load for script geometry), so the timer is far
+    // enough out to still be pending at the first tick.
     assert!(text(&native, &tab).contains("early"));
     let first = native.tick(&tab).expect("tick");
     let wake = first.next_wake.expect("a timer is scheduled");
-    assert!(wake <= Duration::from_millis(40), "{wake:?}");
-    std::thread::sleep(Duration::from_millis(60));
+    assert!(wake <= Duration::from_millis(500), "{wake:?}");
+    std::thread::sleep(Duration::from_millis(600));
     let second = native.tick(&tab).expect("tick");
     assert!(second.changed);
     assert_eq!(second.next_wake, None);
