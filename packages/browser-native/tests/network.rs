@@ -361,7 +361,10 @@ fn blocked_images_are_never_requested() {
     assert!(server.requests("/pic.svg").is_empty());
     // Navigations are bodiless GETs carrying trowser's `User-Agent`.
     let page = server.requests("/page.html");
-    assert_eq!((page[0].method.as_str(), page[0].body.as_str()), ("GET", ""));
+    assert_eq!(
+        (page[0].method.as_str(), page[0].body.as_str()),
+        ("GET", "")
+    );
     assert!(
         page[0]
             .header("user-agent")
