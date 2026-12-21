@@ -1,0 +1,38 @@
+# Visual mode on a page shaped like a docs site: html and body are 100%
+# tall and the content scrolls inside a sidebar and a main column
+# (overflow: auto). Keys scroll the main column through the engine, the
+# wheel scrolls the column under the pointer, g / G stop at the main
+# column's ends, and the view never scrolls into blank space.
+#
+#   bmux drive run tests/drive/scroll.drive --size 100x30,60x20
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml --env TROWSER_RUNTIME_DIR=/tmp/trowser-drive --env TROWSER_DATA_DIR=/tmp/trowser-drive/data --env TROWSER_STATE_DIR=/tmp/trowser-drive/state -- target/release/trowser --backend native open tests/drive/pages/docs-layout.html
+wait --text 'Docs start' --timeout 60
+expect --text 'Docs layout header'
+press G
+wait --text 'Docs end marker' --timeout 30
+# The header stays: the page itself did not scroll away.
+expect --text 'Docs layout header'
+expect --no-text 'Docs start'
+# A second G stays in the main column: the sidebar does not move.
+press G
+expect --text 'Docs end marker'
+expect --text 'Docs layout header'
+expect --text 'Section 3 '
+press g
+wait --text 'Docs start' --timeout 30
+press PgDn
+wait --gone 'Docs start' --timeout 30
+expect --text 'Paragraph'
+expect --text 'Docs layout header'
+press j*3
+expect --text 'Paragraph'
+press k*3
+expect --text 'Paragraph'
+# The wheel over the sidebar scrolls the sidebar only.
+scroll down 10 --at 12 4
+wait --text 'Section 3[0-9]' --timeout 30
+expect --text 'Paragraph'
+expect --text 'Docs layout header'
+press q
+wait --exit
+expect --exit-code 0

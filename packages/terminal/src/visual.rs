@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bmux_html_models::{
-    CellPixels, CellRect, FocusRole, InputEvent, IslandId, LayoutSnapshot, Modifiers, NodeId,
-    RasterImage,
+    CellPixels, CellPoint, CellRect, FocusRole, InputEvent, IslandId, LayoutSnapshot, Modifiers,
+    NodeId, RasterImage, ScrollContainer,
 };
 use bmux_html_view::{HtmlView, HtmlViewOptions, HtmlViewState};
 use bmux_keyboard::{KeyCode, KeyStroke};
@@ -220,6 +220,40 @@ impl VisualPage {
             .any(|pane| pane.scrolls_y || pane.scrolls_x)
     }
 
+    /// A document cell in the middle of the visible part of the page's main
+    /// pane: the largest pane in view that scrolls vertically. Scrolling
+    /// there to the start or the end moves that pane (and, past its ends,
+    /// its ancestors), never another pane such as a sidebar.
+    #[must_use]
+    pub fn main_pane_point(&self, view_rows: u32) -> Option<CellPoint> {
+        let top = self.state.scroll_row;
+        let bottom = top.saturating_add(view_rows);
+        self.base
+            .snapshot
+            .scroll_containers
+            .iter()
+            .filter(|pane| pane.scrolls_y && pane.extent.row > pane.rect.height)
+            .filter_map(|pane| {
+                let rect = pane.clip.map_or(Some(pane.rect), |clip| {
+                    let row = pane.rect.row.max(clip.row);
+                    let end = pane.rect.bottom().min(clip.bottom());
+                    (end > row)
+                        .then(|| CellRect::new(pane.rect.col, row, pane.rect.width, end - row))
+                })?;
+                let first = rect.row.max(top);
+                let last = rect.bottom().min(bottom);
+                (last > first && rect.width > 0).then(|| {
+                    let area = u64::from(rect.width) * u64::from(last - first);
+                    (
+                        area,
+                        CellPoint::new(rect.col + rect.width / 2, first + (last - first) / 2),
+                    )
+                })
+            })
+            .max_by_key(|(area, _)| *area)
+            .map(|(_, point)| point)
+    }
+
     /// The document cell under terminal cell `at` inside `body`.
     #[must_use]
     pub fn document_point_at(&self, body: Rect, at: Point) -> Option<bmux_html_models::CellPoint> {
@@ -247,12 +281,32 @@ impl VisualPage {
             LocalRect::new(0, 0, content.width, content.height),
             |cx| {
                 view.paint(&layout, cx);
+                self.paint_pane_scrollbars(cx, content);
                 self.paint_matches(cx, content, theme);
             },
         );
         if content.width < body.width {
             let gutter = Rect::new(content.right(), body.y, 1, body.height);
             self.paint_scrollbar(cx, gutter, theme);
+        }
+    }
+
+    /// A slim scrollbar in the right column of each visible scroll container
+    /// that overflows vertically (view-local coordinates).
+    fn paint_pane_scrollbars(&self, cx: &mut PaintCx<'_, '_>, content: Rect) {
+        let top = i64::from(self.state.scroll_row);
+        let view_rows = i64::from(content.height);
+        for container in &self.base.snapshot.scroll_containers {
+            let Some((gutter, state)) = container_scrollbar(container, top, view_rows) else {
+                continue;
+            };
+            if gutter.x >= content.width {
+                continue;
+            }
+            Scrollbar::new()
+                .policy(ScrollbarPolicy::bare())
+                .styles(ScrollbarStyles::new())
+                .paint(gutter, &state, cx);
         }
     }
 
@@ -648,6 +702,43 @@ pub const fn content_area(body: Rect) -> Rect {
     } else {
         body
     }
+}
+
+/// The view-local gutter and scrollbar state of `container` when it
+/// overflows vertically and part of it is in a view of `view_rows` rows from
+/// document row `top`.
+fn container_scrollbar(
+    container: &ScrollContainer,
+    top: i64,
+    view_rows: i64,
+) -> Option<(Rect, ScrollbarState)> {
+    let rect = container.rect;
+    if !container.scrolls_y || container.extent.row <= rect.height || rect.width < 2 {
+        return None;
+    }
+    let visible = container.clip.map_or(Some(rect), |clip| {
+        let row = rect.row.max(clip.row);
+        let bottom = rect.bottom().min(clip.bottom());
+        (bottom > row).then(|| CellRect::new(rect.col, row, rect.width, bottom - row))
+    })?;
+    let first = i64::from(visible.row).max(top);
+    let last = i64::from(visible.bottom()).min(top + view_rows);
+    if last <= first {
+        return None;
+    }
+    let col = u16::try_from(rect.col + rect.width - 1).ok()?;
+    let gutter = Rect::new(
+        col,
+        u16::try_from(first - top).ok()?,
+        1,
+        u16::try_from(last - first).ok()?,
+    );
+    let scale = container.extent.row.div_ceil(u32::from(u16::MAX)).max(1);
+    let cells = |rows: u32| u16::try_from(rows / scale).unwrap_or(u16::MAX);
+    let mut state = ScrollbarState::new(cells(container.extent.row), cells(rect.height).max(1))
+        .offset(cells(container.offset.row));
+    state.normalize();
+    Some((gutter, state))
 }
 
 /// The DOM key value a terminal key stroke types into a focused control, or

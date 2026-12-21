@@ -1596,7 +1596,8 @@ impl BrowserProgram {
     /// pages without panes, which scroll this view directly.
     fn document_scroll_for(&self, action: KeyAction) -> Option<InputEvent> {
         use bmux_html_models::ScrollGranularity::{Document, Line, Page};
-        if !self.visual.as_ref()?.scrolls_itself() {
+        let visual = self.visual.as_ref()?;
+        if !visual.scrolls_itself() {
             return None;
         }
         let (delta_rows, granularity) = match action {
@@ -1608,8 +1609,14 @@ impl BrowserProgram {
             KeyAction::Bottom => (1, Document),
             _ => return None,
         };
+        // To the start or the end: the main pane's, unless an element has
+        // focus (its own scroll chain goes first). Without a point, a pane
+        // already at its end would pass the scroll on to the next pane.
+        let point = (granularity == Document && visual.state.focus.is_none())
+            .then(|| visual.main_pane_point(self.visual_rows()))
+            .flatten();
         Some(InputEvent::Scroll {
-            point: None,
+            point,
             delta_cols: 0,
             delta_rows,
             granularity,
@@ -2688,7 +2695,64 @@ mod tests {
             },
         );
         let buffer = paint(&mut program);
-        assert_eq!(row_text(&buffer, program.layout().body.y), "visual row 2");
+        // The pane's scrollbar sits in its last column.
+        assert!(row_text(&buffer, program.layout().body.y).starts_with("visual row 2 "));
+    }
+
+    #[test]
+    fn g_and_shift_g_go_to_the_main_panes_ends_and_panes_get_scrollbars() {
+        use crate::visual::VisualRequest;
+        use bmux_html_models::{
+            CellPoint, CellRect, InputEvent, NodeId, ScrollContainer, ScrollGranularity,
+        };
+
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('m'));
+        key(&mut program, KeyCode::Char('m'));
+        // A sidebar (columns 0 to 9) and a wider main pane (10 to 37).
+        let pane = |node, col, width| ScrollContainer {
+            node: NodeId(node),
+            rect: CellRect::new(col, 1, width, 7),
+            clip: None,
+            offset: CellPoint::new(0, 0),
+            extent: CellPoint::new(width, 60),
+            scrolls_x: false,
+            scrolls_y: true,
+        };
+        let mut snapshot = visual_snapshot(8);
+        snapshot.scroll_containers = vec![pane(7, 0, 10), pane(8, 10, 28)];
+        load_visual(&mut program, snapshot.clone(), 1);
+        for (code, rows) in [(KeyCode::Char('G'), 1), (KeyCode::Char('g'), -1)] {
+            key(&mut program, code);
+            assert_eq!(
+                last_visual(&recorded),
+                Some(VisualRequest::Input(vec![InputEvent::Scroll {
+                    point: Some(CellPoint::new(24, 4)),
+                    delta_cols: 0,
+                    delta_rows: rows,
+                    granularity: ScrollGranularity::Document,
+                }]))
+            );
+            load_visual(&mut program, snapshot.clone(), 2);
+        }
+        // Each pane that overflows shows a scrollbar in its last column.
+        let buffer = paint(&mut program);
+        let body = program.layout().body;
+        let cell = |x: u16, y: u16| {
+            buffer
+                .get(bmux_tui::geometry::Point::new(x, y))
+                .unwrap()
+                .symbol
+                .as_str()
+                .to_string()
+        };
+        for column in [9, 37] {
+            assert!(
+                (body.y + 1..body.y + 8).any(|y| cell(column, y) != " "
+                    && !cell(column, y).chars().all(char::is_alphanumeric)),
+                "no scrollbar in column {column}"
+            );
+        }
     }
 
     #[test]
