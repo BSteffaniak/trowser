@@ -203,7 +203,7 @@ Exit criteria:
 
 | measure | target |
 | --- | --- |
-| allocator calls per cold react run | under 20 K (from 650 K) |
+| allocator calls from object storage per cold react run | near zero (from about 20 K); the cold run as a whole goes under 20 K together with the allocation-free front end (J2) |
 | splay | at or below QuickJS in time and peak |
 | page peak | at or below QuickJS (the G1 memory criterion) |
 | GC pause on the mermaid page | median under 1 ms, longest under 5 ms (incremental marking is J8, only if this misses) |
@@ -249,6 +249,7 @@ Runs after J1 step 3, because it depends on the new object layout.
   - Handlers are tiny and the slow paths are out of line.
   - The loop is structured so handlers can move to tail-call threading the moment Rust's
     `become` is stable (J8).
+- **Allocation-free front end.** A cold react run made 638 K allocator calls, measured with DHAT: 384 K from the parser and lexer, 87 K from the compiler, and only about 20 K from object storage. The front end therefore gets a bump-arena syntax tree, tree-free preparsing for lazily compiled functions, references collected while parsing, and one interning path from identifier tokens to atoms. Target: under 10 K allocator calls from the front end per cold react run.
 - **Compiler throughput.**
   - The arena-allocated AST and the lazy parsing that already exist.
   - A single-pass register allocator.
