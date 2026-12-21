@@ -536,3 +536,12 @@ fn tiny_terminals_do_not_panic() {
         render(&mut program);
     }
 }
+
+#[test]
+fn local_files_keep_their_name_in_a_narrow_omnibox() {
+    let (mut program, _) = program(60, 20);
+    program.page.url = "file:///home/someone/projects/a/very/deep/folder/notes.html".to_string();
+    let rows = render(&mut program);
+    assert!(rows[1].contains("…"), "{rows:?}");
+    assert!(rows[1].contains("folder/notes.html"), "{rows:?}");
+}

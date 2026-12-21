@@ -503,10 +503,38 @@ fn render_omnibox(
             ));
             spans.push(Span::styled("  ", rest_style));
         }
-        spans.push(Span::styled(chrome_text(parts.host), host_style));
-        // Narrow toolbars show the host alone.
-        if width >= 36 {
-            spans.push(Span::styled(chrome_text(parts.rest), rest_style));
+        if parts.security == Security::File {
+            // A local path: the file name emphasized after its folder, which
+            // gives way from the left when the omnibox is narrow.
+            let path = chrome_text(parts.host);
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+            let name_width = display_width(name);
+            let room = width.saturating_sub(name_width + 1);
+            let folder = format!("{folder}/");
+            let folder = if display_width(&folder) > room {
+                let mut kept = String::new();
+                for ch in folder.chars().rev() {
+                    if display_width(&kept) + 2 > room {
+                        break;
+                    }
+                    kept.insert(0, ch);
+                }
+                if kept.is_empty() {
+                    kept
+                } else {
+                    format!("…{kept}")
+                }
+            } else {
+                folder
+            };
+            spans.push(Span::styled(folder, rest_style));
+            spans.push(Span::styled(name.to_string(), host_style));
+        } else {
+            spans.push(Span::styled(chrome_text(parts.host), host_style));
+            // Narrow toolbars show the host alone.
+            if width >= 36 {
+                spans.push(Span::styled(chrome_text(parts.rest), rest_style));
+            }
         }
     }
     let line = Line::from_spans(spans);
