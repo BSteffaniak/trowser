@@ -7,6 +7,10 @@ fallback". The generic engine lives in **bmux** (grown out of `bmux_html`), netw
 **MoosicBox `switchy_*`**, and trowser is the first full consumer: a real browser app on top of
 them. bcode pages are the second consumer and the first compatibility target.
 
+The follow-up work (making `bmux_js` the fastest and leanest interpreter, scrolling at any page
+size, the web bridge, startup snapshots and the remaining gaps) is planned in
+[engine-performance-plan.md](engine-performance-plan.md).
+
 ## Decisions
 
 | Topic | Decision |
