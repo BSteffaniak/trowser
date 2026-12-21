@@ -13,9 +13,11 @@ version     = { workspace = true }
 [dependencies]
 bmux_html              = { workspace = true }
 profiling              = { workspace = true }
-switchy_async          = { workspace = true, features = ["time", "tokio"] }
+serde                  = { workspace = true, features = ["derive"] }
+serde_json             = { workspace = true, features = ["std"] }
+switchy_async          = { workspace = true, features = ["sync", "time", "tokio"] }
 switchy_http           = { workspace = true, features = ["net-tokio"] }
-switchy_http_wire      = { workspace = true }
+switchy_http_cookie    = { workspace = true, features = ["serde"] }
 switchy_thread         = { workspace = true, features = ["std"] }
 thiserror              = { workspace = true }
 trowser_browser        = { workspace = true }
@@ -25,14 +27,13 @@ trowser_session_models = { workspace = true }
 [dev-dependencies]
 # The fixture tests run the real engine whatever features the crate is built with.
 bmux_html = { workspace = true, features = ["native"] }
-serde_json = { workspace = true, features = ["std"] }
 
 [features]
 default = ["native-engine"]
 fail-on-warnings = [
     "switchy_async/fail-on-warnings",
     "switchy_http/fail-on-warnings",
-    "switchy_http_wire/fail-on-warnings",
+    "switchy_http_cookie/fail-on-warnings",
     "switchy_thread/fail-on-warnings",
     "trowser_browser/fail-on-warnings",
     "trowser_render/fail-on-warnings",

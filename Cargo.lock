@@ -1851,6 +1851,7 @@ name = "switchy_http_cookie"
 version = "0.6.0"
 source = "git+https://github.com/MoosicBox/MoosicBox?branch=master#4096dd5a01405739879d4105874f088a9d5eb290"
 dependencies = [
+ "serde",
  "switchy_time",
  "switchy_url",
 ]
@@ -2299,10 +2300,11 @@ version = "0.0.1-alpha.0"
 dependencies = [
  "bmux_html",
  "profiling",
+ "serde",
  "serde_json",
  "switchy_async",
  "switchy_http",
- "switchy_http_wire",
+ "switchy_http_cookie",
  "switchy_thread",
  "thiserror",
  "trowser_browser",

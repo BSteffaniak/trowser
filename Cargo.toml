@@ -80,10 +80,10 @@ bmux_tui_components = { git = "https://github.com/BSteffaniak/bmux", branch = "m
 bmux_tui_runtime    = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_tui_runtime", default-features = false }
 
 # Shared dependencies from MoosicBox switchy
-switchy_async     = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "switchy_async", default-features = false }
-switchy_http      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "switchy_http", default-features = false }
-switchy_http_wire = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "switchy_http_wire", default-features = false }
-switchy_thread    = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "switchy_thread", default-features = false }
+switchy_async       = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "switchy_async", default-features = false }
+switchy_http        = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "switchy_http", default-features = false }
+switchy_http_cookie = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "switchy_http_cookie", default-features = false }
+switchy_thread      = { git = "https://github.com/MoosicBox/MoosicBox", branch = "master", package = "switchy_thread", default-features = false }
 
 # External dependencies
 anyhow       = { version = "1.0.104", default-features = false }

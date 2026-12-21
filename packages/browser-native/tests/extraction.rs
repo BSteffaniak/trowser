@@ -41,6 +41,7 @@ fn browser() -> NativeBrowser {
 fn extract(name: &str) -> SemanticPage {
     let source = std::fs::read_to_string(fixtures().join(format!("{name}.html"))).expect("fixture");
     let document = FetchedDocument {
+        headers: Vec::new(),
         url: format!("https://fixtures.test/{name}.html"),
         status: 200,
         kind: ContentKind::Html,
@@ -224,6 +225,7 @@ fn block_ids_are_unique_and_stable_across_extractions() {
     let tab = TabId::new("tab-0");
     let source = std::fs::read_to_string(fixtures().join("docs.html")).unwrap();
     let document = FetchedDocument {
+        headers: Vec::new(),
         url: "https://fixtures.test/docs.html".to_string(),
         status: 200,
         kind: ContentKind::Html,
@@ -249,6 +251,7 @@ fn disclosures_toggle_and_controls_take_input() {
     let tab = TabId::new("tab-0");
     let source = std::fs::read_to_string(fixtures().join("docs.html")).unwrap();
     let document = FetchedDocument {
+        headers: Vec::new(),
         url: "https://fixtures.test/docs.html".to_string(),
         status: 200,
         kind: ContentKind::Html,
@@ -288,6 +291,7 @@ fn disclosures_toggle_and_controls_take_input() {
 
     let source = std::fs::read_to_string(fixtures().join("form.html")).unwrap();
     let document = FetchedDocument {
+        headers: Vec::new(),
         url: "https://fixtures.test/form.html".to_string(),
         status: 200,
         kind: ContentKind::Html,
@@ -333,6 +337,7 @@ fn disclosures_toggle_and_controls_take_input() {
 fn page_text_is_sanitized() {
     let browser = browser();
     let document = FetchedDocument {
+        headers: Vec::new(),
         url: "https://fixtures.test/escape.html".to_string(),
         status: 200,
         kind: ContentKind::Html,

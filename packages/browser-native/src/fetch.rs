@@ -1,20 +1,28 @@
-//! Fetching documents: `http(s)://` over `switchy_http`, `file://` URLs and
-//! local paths from disk.
+//! Fetching documents: `http(s)://` through the native network stack
+//! (`bmux_web_fetch` over `switchy_http`, see [`crate::net`]), `file://` URLs
+//! and local paths from disk.
 //!
-//! Every fetch is bounded by [`FetchLimits`]: redirects are followed here (so
+//! Every fetch is bounded by [`FetchLimits`]: fetch follows redirects (so
 //! the final URL is known for resolving relative links), one deadline covers
-//! the whole exchange, and bodies larger than the size limit are refused.
+//! the whole navigation, every exchange has its own deadline, and bodies
+//! larger than the size limit are refused. Navigations and form submissions
+//! send and store the profile's cookies, and the document's response headers
+//! (CSP, `Referrer-Policy`) come back with it.
 
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
-use switchy_http::native::Client;
-use switchy_http_wire::{Url, redirect};
+use bmux_html::fetch::{RedirectMode, Request, Url};
 
 use crate::NativeError;
 use crate::form::FormBody;
+use crate::net::{HttpTransport, ProfileCookies, document_fetch_config};
+
+/// What navigations accept.
+const DOCUMENT_ACCEPT: &str = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5";
 
 /// Bounds applied to every fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +71,9 @@ pub struct FetchedDocument {
     pub kind: ContentKind,
     /// The decoded body.
     pub source: String,
+    /// The response's header fields (empty for local files). The engine
+    /// applies its `Content-Security-Policy` and `Referrer-Policy`.
+    pub headers: Vec<(String, String)>,
 }
 
 impl FetchedDocument {
@@ -78,36 +89,80 @@ impl FetchedDocument {
             ),
         }
     }
+
+    /// The value of response header `name` (ASCII case-insensitive), the
+    /// first when there are several.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(header, _)| header.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
 }
 
-/// Fetches documents under [`FetchLimits`]. Cloning shares the HTTP client
-/// (and its idle connections).
-#[derive(Debug, Clone)]
+/// Fetches documents under [`FetchLimits`] through the native network stack,
+/// with a profile's cookies. Cloning shares the transport (its connections
+/// and network thread) and the cookie jar.
+#[derive(Clone)]
 pub struct Fetcher {
     limits: FetchLimits,
-    client: Option<Client>,
+    transport: HttpTransport,
+    cookies: Arc<ProfileCookies>,
+    documents: bmux_html::fetch::Fetcher<HttpTransport>,
+}
+
+impl std::fmt::Debug for Fetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fetcher")
+            .field("limits", &self.limits)
+            .field("cookies", &self.cookies.file())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Fetcher {
-    /// A fetcher with `limits`. The HTTP client is created now; when the
-    /// platform's TLS setup fails, local files still work and HTTP fetches
-    /// report the failure.
+    /// A fetcher with `limits` and an in-memory cookie jar.
     #[must_use]
     pub fn new(limits: FetchLimits) -> Self {
-        let client = Client::builder()
-            // Redirects are followed here so the final URL is known.
-            .redirect_limit(0)
-            .connect_timeout(limits.connect_timeout)
-            .user_agent(&limits.user_agent)
-            .build()
-            .ok();
-        Self { limits, client }
+        Self::with_cookies(limits, Arc::new(ProfileCookies::in_memory()))
+    }
+
+    /// A fetcher with `limits` sending and storing `cookies`. The HTTP client
+    /// is created now; when the platform's TLS setup fails, local files still
+    /// work and HTTP fetches report the failure.
+    #[must_use]
+    pub fn with_cookies(limits: FetchLimits, cookies: Arc<ProfileCookies>) -> Self {
+        let transport = HttpTransport::new(limits.clone());
+        let documents = bmux_html::fetch::Fetcher::new(
+            transport.clone(),
+            Arc::new(crate::net::NativeFetchHost::new(false, limits.max_bytes)),
+            document_fetch_config(&limits, &cookies),
+        );
+        Self {
+            limits,
+            transport,
+            cookies,
+            documents,
+        }
     }
 
     /// The limits this fetcher applies.
     #[must_use]
     pub const fn limits(&self) -> &FetchLimits {
         &self.limits
+    }
+
+    /// The transport (shared with the engine's subresource fetches).
+    #[must_use]
+    pub const fn transport(&self) -> &HttpTransport {
+        &self.transport
+    }
+
+    /// The cookie jar.
+    #[must_use]
+    pub const fn cookies(&self) -> &Arc<ProfileCookies> {
+        &self.cookies
     }
 
     /// Fetch `url`: an `http(s)://` URL, a `file://` URL, or a local path.
@@ -119,7 +174,7 @@ impl Fetcher {
     ///   exceeds the size limit.
     /// * The response is not HTML or text.
     pub async fn fetch(&self, url: &str) -> Result<FetchedDocument, NativeError> {
-        self.navigate(url, None).await
+        self.navigate_within_deadline(url, None).await
     }
 
     /// Submit a form: POST `body` to `url` and fetch the document it answers
@@ -132,7 +187,18 @@ impl Fetcher {
     ///
     /// * As [`Self::fetch`].
     pub async fn post(&self, url: &str, body: FormBody) -> Result<FetchedDocument, NativeError> {
-        self.navigate(url, Some(body)).await
+        self.navigate_within_deadline(url, Some(body)).await
+    }
+
+    async fn navigate_within_deadline(
+        &self,
+        url: &str,
+        body: Option<FormBody>,
+    ) -> Result<FetchedDocument, NativeError> {
+        let deadline = self.limits.timeout;
+        switchy_async::time::timeout(deadline, self.navigate(url, body))
+            .await
+            .map_err(|_| NativeError::Fetch(format!("timed out after {deadline:?}")))?
     }
 
     async fn navigate(
@@ -158,159 +224,83 @@ impl Fetcher {
                     status: response.status,
                     kind,
                     source: decode(&response.body, charset(&response.content_type)),
+                    headers: response.headers,
                 })
             }
             Location::Unsupported => Err(NativeError::UnsupportedUrl(url.to_string())),
         }
     }
 
-    /// [`Self::fetch`] from synchronous code: the fetch runs on its own
-    /// thread with its own runtime, so this may be called from any thread,
-    /// including one that is driving an async runtime.
+    /// [`Self::fetch`] from synchronous code, which it blocks (on any thread,
+    /// including one driving an async runtime: the exchanges run on the
+    /// transport's network thread). Every exchange keeps its own deadline.
     ///
     /// # Errors
     ///
-    /// * As [`Self::fetch`], or the fetch thread cannot start.
+    /// * As [`Self::fetch`].
     pub fn fetch_blocking(&self, url: &str) -> Result<FetchedDocument, NativeError> {
-        if let Location::Local(path) = classify(url) {
-            return read_local(&path, self.limits.max_bytes);
-        }
-        let fetcher = self.clone();
-        let url = url.to_string();
-        run_blocking(async move { fetcher.fetch(&url).await })
+        bmux_html::fetch::block_on(self.navigate(url, None))
     }
 
-    /// The body of an `http(s)://` subresource, whatever its type, from
-    /// synchronous code (see [`Self::fetch_blocking`]).
-    ///
-    /// # Errors
-    ///
-    /// * The URL is not HTTP(S), the exchange fails, the status is an error,
-    ///   or the body exceeds the size limit.
-    pub fn fetch_bytes_blocking(&self, url: &str) -> Result<Vec<u8>, NativeError> {
-        if classify(url) != Location::Http {
-            return Err(NativeError::UnsupportedUrl(url.to_string()));
-        }
-        let fetcher = self.clone();
-        let url = url.to_string();
-        let response = run_blocking(async move { fetcher.fetch_http(&url, None).await })?;
-        if response.status >= 400 {
-            return Err(NativeError::Fetch(format!(
-                "HTTP status {}",
-                response.status
-            )));
-        }
-        Ok(response.body)
-    }
-
-    /// One bounded HTTP exchange, following redirects, under the deadline.
+    /// One navigation request through fetch (a POST when `body` is given),
+    /// following redirects.
     async fn fetch_http(
         &self,
         url: &str,
         body: Option<FormBody>,
     ) -> Result<HttpResponse, NativeError> {
-        let deadline = self.limits.timeout;
-        switchy_async::time::timeout(deadline, self.exchange(url, body))
-            .await
-            .map_err(|_| NativeError::Fetch(format!("timed out after {deadline:?}")))?
-    }
-
-    /// One request (a POST when `body` is given), then its redirects.
-    async fn exchange(
-        &self,
-        url: &str,
-        mut body: Option<FormBody>,
-    ) -> Result<HttpResponse, NativeError> {
-        let client = self
-            .client
-            .as_ref()
-            .ok_or_else(|| NativeError::Fetch("TLS is unavailable on this platform".to_string()))?;
-        let mut current = Url::parse(url).map_err(|error| NativeError::Fetch(error.to_string()))?;
-        let mut method = if body.is_some() { "POST" } else { "GET" }.to_string();
-        let mut followed = 0;
-        loop {
-            let mut request = client.request_to(&method, current.clone()).header(
-                "accept",
-                "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
-            );
-            if let Some(body) = &body {
-                request = request
-                    .header("content-type", &body.content_type)
-                    .body(body.bytes.clone());
-            }
-            let response = request
-                .send()
-                .await
-                .map_err(|error| NativeError::Fetch(error.to_string()))?;
-            let status = response.status();
-            let location = response.headers().get("location").map(str::to_owned);
-            match redirect::next_hop(
-                &current,
-                &method,
-                status,
-                location.as_deref(),
-                followed,
-                self.limits.max_redirects,
-                false,
-            ) {
-                Ok(Some(hop)) => {
-                    drop(response);
-                    if !hop.keep_body {
-                        body = None;
-                    }
-                    method = hop.method;
-                    current = hop.url;
-                    followed += 1;
-                    continue;
-                }
-                Ok(None) => {}
-                Err(refusal) => {
-                    return Err(NativeError::Fetch(format!("redirect refused: {refusal:?}")));
-                }
-            }
-            let content_type = response
-                .headers()
-                .get("content-type")
-                .unwrap_or("text/html")
-                .to_ascii_lowercase();
-            let body = response
-                .bytes_limited(self.limits.max_bytes)
-                .await
-                .map_err(|error| NativeError::Fetch(error.to_string()))?;
-            return Ok(HttpResponse {
-                url: current.to_string(),
-                status,
-                content_type,
-                body,
-            });
+        let parsed = Url::parse(url)
+            .map_err(|error| NativeError::Fetch(format!("invalid URL {url}: {error:?}")))?;
+        let mut request = Request::navigation(parsed, None).with_header("accept", DOCUMENT_ACCEPT);
+        request.redirect_mode = RedirectMode::Follow;
+        if let Some(body) = body {
+            request = request
+                .with_method("POST")
+                .with_header("content-type", &body.content_type)
+                .with_body(body.bytes);
+            request.form_submission = true;
         }
+        let (response, body) = self
+            .documents
+            .fetch_bytes(request)
+            .await
+            .map_err(|error| NativeError::Fetch(error.message))?;
+        let headers = response
+            .header_list
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_string(),
+                    String::from_utf8_lossy(value).into_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let content_type = headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map_or_else(
+                || "text/html".to_string(),
+                |(_, value)| value.to_ascii_lowercase(),
+            );
+        Ok(HttpResponse {
+            url: response
+                .url()
+                .map_or_else(|| url.to_string(), ToString::to_string),
+            status: response.status,
+            content_type,
+            headers,
+            body,
+        })
     }
 }
 
-/// A completed HTTP exchange.
+/// A completed HTTP navigation.
 struct HttpResponse {
     url: String,
     status: u16,
     content_type: String,
+    headers: Vec<(String, String)>,
     body: Vec<u8>,
-}
-
-/// Run `future` to completion on a new thread with its own runtime.
-fn run_blocking<T: Send + 'static>(
-    future: impl Future<Output = Result<T, NativeError>> + Send + 'static,
-) -> Result<T, NativeError> {
-    let worker = switchy_thread::thread::Builder::new()
-        .name("trowser-native-fetch".to_string())
-        .spawn(move || {
-            let runtime = switchy_async::runtime::Builder::new()
-                .build()
-                .map_err(|error| NativeError::Fetch(format!("runtime: {error}")))?;
-            runtime.block_on(future)
-        })
-        .map_err(|error| NativeError::Fetch(format!("cannot start fetch thread: {error}")))?;
-    worker
-        .join()
-        .map_err(|_| NativeError::Fetch("the fetch thread panicked".to_string()))?
 }
 
 /// Where a URL points.
@@ -425,6 +415,7 @@ fn read_local(path: &Path, max_bytes: u64) -> Result<FetchedDocument, NativeErro
         status: 200,
         kind,
         source: decode(&bytes, None),
+        headers: Vec::new(),
     })
 }
 
@@ -491,6 +482,7 @@ fn directory_listing(path: &Path) -> FetchedDocument {
         status: 200,
         kind: ContentKind::Html,
         source: html,
+        headers: Vec::new(),
     }
 }
 
@@ -625,6 +617,7 @@ mod tests {
             status: 200,
             kind: ContentKind::Text,
             source: "<b>not bold</b>".to_string(),
+            headers: Vec::new(),
         };
         let html = fetched.html();
         assert!(

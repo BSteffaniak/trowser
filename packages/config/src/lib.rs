@@ -445,6 +445,27 @@ mod tests {
         assert_eq!(config.keys.get("quit"), Some(&Vec::new()));
         assert!(TrowserConfig::default().keys.is_empty());
     }
+
+    #[test]
+    fn profile_state_lives_under_the_state_dir() {
+        let root = std::path::PathBuf::from("/x");
+        let paths = super::ConfigPaths {
+            config_dir: root.join("config"),
+            runtime_dir: root.join("run"),
+            data_dir: root.join("data"),
+            state_dir: root.join("state"),
+            log_dir: root.join("log"),
+            runtime_name: "default".to_string(),
+        };
+        assert_eq!(
+            paths.profile_state_dir("work"),
+            root.join("state/profiles/work")
+        );
+        assert_eq!(
+            paths.cookie_file("work"),
+            root.join("state/profiles/work/cookies.json")
+        );
+    }
 }
 
 /// Platform-aware trowser paths.
@@ -549,6 +570,19 @@ impl ConfigPaths {
     #[must_use]
     pub fn profiles_dir(&self) -> PathBuf {
         self.data_dir.join("profiles")
+    }
+
+    /// Returns the state directory of browser profile `profile` (its cookie
+    /// jar and other session state the daemon persists for it).
+    #[must_use]
+    pub fn profile_state_dir(&self, profile: &str) -> PathBuf {
+        self.state_dir.join("profiles").join(profile)
+    }
+
+    /// Returns the cookie jar file of browser profile `profile`.
+    #[must_use]
+    pub fn cookie_file(&self, profile: &str) -> PathBuf {
+        self.profile_state_dir(profile).join("cookies.json")
     }
 }
 

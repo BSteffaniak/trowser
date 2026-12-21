@@ -17,7 +17,7 @@ use bmux_html::models::{
     Activation as DocumentActivation, DispatchOutcome, ErrorKind, InputEvent, IslandId, IslandKind,
     LayoutSnapshot, NodeId, PagePolicy, PixelSize, RasterImage, RasterIsland, Viewport,
 };
-use bmux_html::{Document, HtmlEngine, Page};
+use bmux_html::{Document, DocumentResponse, HtmlEngine, Page};
 use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_browser::{InspectRequest, InspectedElement};
 use trowser_render::{SemanticPage, SemanticViewport};
@@ -44,6 +44,9 @@ pub struct LoadRequest {
     pub url: String,
     /// The HTML source.
     pub html: String,
+    /// The response's header fields; its `Content-Security-Policy` and
+    /// `Referrer-Policy` govern the document's fetches.
+    pub headers: Vec<(String, String)>,
 }
 
 /// A change made to a hosted document on the user's behalf.
@@ -310,7 +313,14 @@ impl TabHost for ThreadTabHost {
         profiling::scope!("native_load");
         let document = self
             .engine
-            .load(&request.html, Some(&request.url), self.policy.clone())
+            .load_response(
+                &request.html,
+                Some(&request.url),
+                self.policy.clone(),
+                &DocumentResponse {
+                    headers: request.headers,
+                },
+            )
             .map_err(|error| engine_error(&error))?;
         let hosted = Arc::new(HostedTab {
             document,

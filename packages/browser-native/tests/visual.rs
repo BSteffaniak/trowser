@@ -33,6 +33,7 @@ fn hosted() -> (NativeBrowser, TabId) {
     let native = NativeBrowser::with_engine(HtmlEngine::native(), &config).expect("native");
     let tab = TabId::new("tab-0");
     let document = FetchedDocument {
+        headers: Vec::new(),
         url: "https://fixtures.test/visual.html".to_string(),
         status: 200,
         kind: ContentKind::Html,

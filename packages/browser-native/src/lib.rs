@@ -7,8 +7,12 @@
 //! Instead of driving Chromium, this backend hosts one `bmux_html` document
 //! per tab inside the daemon and builds the [`SemanticPage`] straight from the
 //! engine's DOM (see [`extract`]). Documents are fetched by [`fetch`]
-//! (`http(s)://` over `switchy_http`, `file://` and local paths from disk)
-//! under the daemon's redirect, timeout and size limits, and hosted behind
+//! (`http(s)://` through the [`net`] stack: `bmux_web_fetch` over
+//! `switchy_http`; `file://` and local paths from disk) under the daemon's
+//! redirect, timeout and size limits, with the profile's cookies. Every
+//! page's subresource, `fetch()`, XHR and `sendBeacon` request goes through
+//! the same stack (CORS, CSP from response headers, cookies, the
+//! subresource policy). Documents are hosted behind
 //! the [`TabHost`] interface so the isolation mode is replaceable (only
 //! [`IsolationMode::Thread`] exists today).
 //!
@@ -30,12 +34,13 @@
 //! process is started.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use bmux_html::HtmlEngine;
 use bmux_html::models::{
     CellPixels, DispatchOutcome, InputEvent, IslandId, IslandSource, LayoutSnapshot, NetworkPolicy,
     NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy, Viewport,
 };
+use bmux_html::{HtmlEngine, NetworkHooks};
 use switchy_thread::sync::{Mutex, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
@@ -51,6 +56,7 @@ pub mod fetch;
 pub mod form;
 pub mod host;
 pub mod inspect;
+pub mod net;
 pub mod visual;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
@@ -63,6 +69,10 @@ pub use fetch::{
 pub use form::{FormBody, FormEnctype, FormMethod, FormSubmission, get_submission_url};
 pub use host::{
     DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, TickOutcome, host_for, pixel_hash,
+};
+pub use net::{
+    HttpTransport, NativeFetchHost, ProfileCookies, document_fetch_config,
+    subresource_fetch_config, subresource_policy,
 };
 pub use visual::{find_in_layout, sanitize_snapshot};
 
@@ -114,6 +124,10 @@ pub struct NativeBackendConfig {
     pub scripts: bool,
     /// Which subresources pages may load.
     pub subresources: SubresourcePolicy,
+    /// The browser profile's cookie jar, which the daemon owns: navigations,
+    /// form submissions and every page's subresource and script fetches
+    /// send and store its cookies.
+    pub cookies: Arc<ProfileCookies>,
 }
 
 impl Default for NativeBackendConfig {
@@ -123,6 +137,7 @@ impl Default for NativeBackendConfig {
             isolation: IsolationMode::Thread,
             scripts: true,
             subresources: SubresourcePolicy::default(),
+            cookies: Arc::new(ProfileCookies::in_memory()),
         }
     }
 }
@@ -160,6 +175,7 @@ struct History {
 /// worker, so async callers should run them on a blocking thread.
 pub struct NativeBrowser {
     fetcher: Fetcher,
+    fetch_host: Arc<NativeFetchHost>,
     host: Box<dyn TabHost>,
     history: Mutex<BTreeMap<TabId, History>>,
 }
@@ -185,7 +201,7 @@ impl NativeBrowser {
     }
 
     /// A native browser loading documents with `engine` (its asset resolver
-    /// is replaced by one applying `config`).
+    /// and network hooks are replaced by ones applying `config`).
     ///
     /// # Errors
     ///
@@ -194,9 +210,23 @@ impl NativeBrowser {
         engine: HtmlEngine,
         config: &NativeBackendConfig,
     ) -> Result<Self, NativeError> {
-        let fetcher = Fetcher::new(config.limits.clone());
-        let resolver = NativeAssets::new(fetcher.clone(), config.subresources);
-        let engine = engine.with_resolver(std::sync::Arc::new(resolver));
+        let fetcher = Fetcher::with_cookies(config.limits.clone(), Arc::clone(&config.cookies));
+        let resolver = NativeAssets::new(config.limits.max_bytes, config.subresources);
+        let fetch_host = Arc::new(NativeFetchHost::new(
+            config.subresources.local,
+            config.limits.max_bytes,
+        ));
+        let engine = engine
+            .with_resolver(Arc::new(resolver))
+            .with_network(NetworkHooks {
+                transport: Some(Arc::new(fetcher.transport().clone())),
+                host: Some(Arc::clone(&fetch_host) as Arc<dyn bmux_html::fetch::FetchHost>),
+                config: Some(subresource_fetch_config(
+                    config.subresources,
+                    &config.limits,
+                    &config.cookies,
+                )),
+            });
         let policy = PagePolicy {
             script: if config.scripts {
                 ScriptPolicy::On
@@ -217,9 +247,23 @@ impl NativeBrowser {
         };
         Ok(Self {
             fetcher,
+            fetch_host,
             host: host_for(config.isolation, engine, policy)?,
             history: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// The fetch host documents' `file:` and `blob:` fetches reach (blobs
+    /// registered here answer `blob:` URLs in every tab).
+    #[must_use]
+    pub const fn fetch_host(&self) -> &Arc<NativeFetchHost> {
+        &self.fetch_host
+    }
+
+    /// The cookie jar navigations and page fetches share.
+    #[must_use]
+    pub const fn cookies(&self) -> &Arc<ProfileCookies> {
+        self.fetcher.cookies()
     }
 
     /// Whether this build includes an engine that loads documents.
@@ -272,6 +316,7 @@ impl NativeBrowser {
             LoadRequest {
                 url: document.url.clone(),
                 html: document.html(),
+                headers: document.headers.clone(),
             },
         )?;
         self.record(tab, &document.url, history);

@@ -17,7 +17,7 @@ use tokio::sync::{Mutex, Notify};
 use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpError, CdpResourcePolicy};
 use trowser_browser_native::{
     Activation, FetchLimits, HistoryMode, IsolationMode, NativeBackendConfig, NativeBrowser,
-    NativeError, SubresourcePolicy, page_is_empty,
+    NativeError, ProfileCookies, SubresourcePolicy, page_is_empty,
 };
 use trowser_config::{
     BackendSelection, BrowserConfig, ConfigPaths, IsolationConfig, TROWSER_DAEMON_READY_FILE_ENV,
@@ -303,6 +303,10 @@ pub struct TrowserServer {
     browser: Arc<Mutex<Option<CdpBrowser>>>,
     /// The native backend, created on first use.
     native: Arc<Mutex<Option<Arc<NativeBrowser>>>>,
+    /// The browser profile's cookie jar (persisted in the profile's state
+    /// directory unless the profile is temporary or private), shared by
+    /// every native navigation and page fetch.
+    cookies: Arc<ProfileCookies>,
     shutdown: Arc<Notify>,
     /// Wakes the visual-mode timer ticker; it is started on first use.
     ticker: Arc<visual::VisualTicker>,
@@ -312,7 +316,12 @@ impl TrowserServer {
     /// Creates a daemon runtime.
     #[must_use]
     pub fn new(paths: ConfigPaths, config: TrowserConfig) -> Self {
+        let cookies = Arc::new(match config.browser.profile.as_str() {
+            "temporary" | "private" => ProfileCookies::in_memory(),
+            profile => ProfileCookies::open(paths.cookie_file(profile)),
+        });
         Self {
+            cookies,
             paths,
             config,
             state: Arc::new(Mutex::new(ServerState::default())),
@@ -1680,6 +1689,7 @@ impl TrowserServer {
                 block_images: self.config.resources.block_images,
                 block_fonts: self.config.resources.block_fonts,
             },
+            cookies: Arc::clone(&self.cookies),
         }
     }
 
