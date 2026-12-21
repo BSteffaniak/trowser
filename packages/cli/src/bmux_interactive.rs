@@ -24,7 +24,8 @@ use trowser_terminal::runtime::{
 };
 use trowser_terminal::theme::{ChromeTheme, ThemeVariant};
 use trowser_terminal::visual::{
-    IslandPixels, MatchKey, PageMatch, RasterWant, VisualBase, VisualLoaded, VisualRequest,
+    FrameShift, IslandPixels, MatchKey, PageMatch, RasterWant, VisualBase, VisualLoaded,
+    VisualRequest,
 };
 
 use crate::{
@@ -401,11 +402,13 @@ async fn visual_request(
     } else {
         Vec::new()
     };
+    let shift = update.frame.base.zip(update.frame.shifted());
     Ok(VisualLoaded {
         base: VisualBase {
             frame: update.frame.generation,
             snapshot: Arc::new(snapshot),
         },
+        shift: shift.map(|(base, (rows, by))| FrameShift { base, rows, by }),
         url: update.url,
         title: update.title,
         focus: update.focus,

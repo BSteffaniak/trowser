@@ -455,17 +455,16 @@ impl TrowserServer {
         })
     }
 
+    /// The cells of the element `fragment` names, its scroll panes scrolled
+    /// to it: the document finds it anywhere (frames list only the anchors
+    /// their panes show).
     async fn visual_anchor(&self, tab_id: &TabId, fragment: &str) -> Option<CellRect> {
-        let state = self.state.lock().await;
-        let rect = state.visual.get(tab_id).and_then(|base| {
-            base.snapshot
-                .anchors
-                .iter()
-                .find(|anchor| &*anchor.name == fragment)
-                .map(|anchor| anchor.rect)
-        });
-        drop(state);
-        rect
+        let native = self.native_browser().await.ok()?;
+        let (tab, fragment) = (tab_id.clone(), fragment.to_string());
+        run_blocking(move || native.scroll_to_anchor(&tab, &fragment))
+            .await
+            .ok()
+            .flatten()
     }
 
     pub(crate) async fn forget_visual(&self, tab_id: &TabId) {
@@ -893,6 +892,100 @@ mod native_tests {
             snapshot.runs.iter().any(|run| run.text.contains("needle")),
             "the pane shows the match"
         );
+        drop(server);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn tab_and_fragments_reach_into_scroll_panes() {
+        let lines = "<p>Pane line.</p>".repeat(30);
+        let (server, dir) = native_server(
+            "visual-focus-pane",
+            &format!(
+                "<title>Docs</title><p><a href=\"#buried\">To the end</a></p>\
+                 <div style=\"overflow:auto; height:5em\">{lines}\
+                 <h2 id=\"buried\">Buried</h2><button>Deep button</button></div>"
+            ),
+            false,
+        )
+        .await;
+        let viewport = ViewportHint::from_terminal_cells(60, 20);
+        let first = visual(
+            &server,
+            Request::VisualSnapshot {
+                viewport,
+                base: None,
+                find: None,
+                images: None,
+            },
+        )
+        .await;
+        let snapshot = first.frame.apply(None).unwrap();
+        // The frame lists only what the pane shows: not the button.
+        assert!(
+            snapshot
+                .focusables
+                .iter()
+                .all(|target| target.role != FocusRole::Button),
+            "{:?}",
+            snapshot.focusables
+        );
+        assert!(
+            snapshot
+                .anchors
+                .iter()
+                .all(|anchor| &*anchor.name != "buried")
+        );
+        // Tab moves past the link into the pane: the document scrolls it there.
+        let mut base = (first.frame.generation, snapshot);
+        let mut steps = Vec::new();
+        for _ in 0..2 {
+            let update = visual(
+                &server,
+                Request::VisualInput {
+                    events: vec![InputEvent::FocusStep { backwards: false }],
+                    viewport,
+                    base: Some(base.0),
+                    find: None,
+                    images: None,
+                },
+            )
+            .await;
+            let snapshot = update.frame.apply(Some(&base.1)).unwrap();
+            steps.push((update.focus, update.reveal, snapshot.clone()));
+            base = (update.frame.generation, snapshot);
+        }
+        let (focus, reveal, snapshot) = &steps[1];
+        let button = snapshot
+            .focusables
+            .iter()
+            .find(|target| target.role == FocusRole::Button)
+            .expect("the pane shows the button");
+        assert_eq!(*focus, Some(button.node));
+        assert!(reveal.is_some());
+        // A link to a fragment in the pane scrolls the pane to it.
+        let link = steps[0].2.links[0].rects[0];
+        let clicked = visual(
+            &server,
+            Request::VisualInput {
+                events: vec![InputEvent::Click {
+                    point: CellPoint::new(link.col, link.row),
+                }],
+                viewport,
+                base: Some(base.0),
+                find: None,
+                images: None,
+            },
+        )
+        .await;
+        let rect = clicked.reveal.expect("the heading's cells");
+        let snapshot = clicked.frame.apply(Some(&base.1)).unwrap();
+        let anchor = snapshot
+            .anchors
+            .iter()
+            .find(|anchor| &*anchor.name == "buried")
+            .expect("the pane shows the heading");
+        assert_eq!(anchor.rect.row, rect.row);
         drop(server);
         let _ = std::fs::remove_dir_all(dir);
     }

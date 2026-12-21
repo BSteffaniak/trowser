@@ -170,6 +170,20 @@ pub trait TabHost: Send + Sync {
         found: &DocumentMatch,
     ) -> Result<Option<CellRect>, NativeError>;
 
+    /// Scroll the element fragment `fragment` names into view, anywhere in the
+    /// document (scroll panes that hide it scroll to it), and give its bounds
+    /// in document cells for the view to scroll to. Lay the document out again
+    /// afterwards.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn scroll_to_anchor(
+        &self,
+        tab: &TabId,
+        fragment: &str,
+    ) -> Result<Option<CellRect>, NativeError>;
+
     /// The value of attribute `name` of element `node` in `tab`'s document.
     ///
     /// # Errors
@@ -510,6 +524,18 @@ impl TabHost for ThreadTabHost {
         hosted
             .document
             .reveal_match(found)
+            .map_err(|error| engine_error(&error))
+    }
+
+    fn scroll_to_anchor(
+        &self,
+        tab: &TabId,
+        fragment: &str,
+    ) -> Result<Option<CellRect>, NativeError> {
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .scroll_to_anchor(fragment)
             .map_err(|error| engine_error(&error))
     }
 

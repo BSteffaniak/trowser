@@ -7,6 +7,10 @@
 //! still holds keeps every band whose rows and paint signature are unchanged
 //! ([`BandUpdate::Keep`]) and only carries the items of the bands that paint
 //! differently, so a keystroke in a form field sends one band, not the page.
+//! A band whose items are those of the base frame moved by whole rows (content
+//! above it grew or shrank) is sent as that move ([`BandUpdate::Shift`]): the
+//! client rebuilds it from the base frame and shifts the terminal lines it
+//! already shows instead of drawing them again.
 //!
 //! The layout types are `bmux_html_models`' engine-neutral snapshot models
 //! (re-exported as [`layout`]); they carry no engine or protocol state.
@@ -73,6 +77,16 @@ pub enum BandUpdate {
     Keep(u32),
     /// The band's items.
     Paint(BandContent),
+    /// The base frame's items on rows `rows - by`, moved `by` rows down (up when
+    /// negative) onto the band's rows.
+    Shift {
+        /// The band's rows.
+        rows: Range<u32>,
+        /// How far the items moved.
+        by: i32,
+        /// The band's paint signature.
+        signature: u64,
+    },
 }
 
 /// A layout snapshot, whole or relative to a base frame.
@@ -98,6 +112,8 @@ pub enum VisualFrameError {
     MissingBase,
     /// A kept band does not exist in the base snapshot.
     UnknownBand(u32),
+    /// A shifted band moves base items out of the document.
+    BadShift,
 }
 
 impl std::fmt::Display for VisualFrameError {
@@ -105,6 +121,7 @@ impl std::fmt::Display for VisualFrameError {
         match self {
             Self::MissingBase => f.write_str("visual frame delta without its base frame"),
             Self::UnknownBand(index) => write!(f, "visual frame keeps unknown band {index}"),
+            Self::BadShift => f.write_str("visual frame shifts items out of the document"),
         }
     }
 }
@@ -126,6 +143,144 @@ fn band_content(snapshot: &LayoutSnapshot, band: &Band) -> BandContent {
         runs: pick(&snapshot.runs, &band.runs),
         islands: pick(&snapshot.islands, &band.islands),
     }
+}
+
+/// Whether `next` starts where `range` ends.
+const fn adjoins(range: &Range<u32>, next: &Range<u32>) -> bool {
+    next.start == range.end
+}
+
+/// The rows an item covers.
+trait Rows {
+    fn rows(&self) -> Range<u32>;
+    /// The item moved `by` rows (`None` when it would leave the document).
+    fn moved(&self, by: i32) -> Option<Self>
+    where
+        Self: Sized;
+}
+
+const fn move_row(row: u32, by: i32) -> Option<u32> {
+    row.checked_add_signed(by)
+}
+
+fn move_rect(rect: CellRect, by: i32) -> Option<CellRect> {
+    Some(CellRect {
+        row: move_row(rect.row, by)?,
+        ..rect
+    })
+}
+
+/// A clip moved `by` rows; `Err` when it would leave the document.
+fn move_clip(clip: Option<CellRect>, by: i32) -> Result<Option<CellRect>, ()> {
+    clip.map_or(Ok(None), |clip| move_rect(clip, by).map(Some).ok_or(()))
+}
+
+impl Rows for LayoutBox {
+    fn rows(&self) -> Range<u32> {
+        self.rect.rows()
+    }
+
+    fn moved(&self, by: i32) -> Option<Self> {
+        Some(Self {
+            rect: move_rect(self.rect, by)?,
+            clip: move_clip(self.clip, by).ok()?,
+            ..self.clone()
+        })
+    }
+}
+
+impl Rows for Rule {
+    fn rows(&self) -> Range<u32> {
+        match self.axis {
+            bmux_html_models::RuleAxis::Horizontal => self.start.row..self.start.row + 1,
+            bmux_html_models::RuleAxis::Vertical => {
+                self.start.row..self.start.row.saturating_add(self.length)
+            }
+        }
+    }
+
+    fn moved(&self, by: i32) -> Option<Self> {
+        let mut start = self.start;
+        start.row = move_row(start.row, by)?;
+        Some(Self {
+            start,
+            clip: move_clip(self.clip, by).ok()?,
+            ..*self
+        })
+    }
+}
+
+impl Rows for TextRun {
+    fn rows(&self) -> Range<u32> {
+        self.origin.row..self.origin.row + 1
+    }
+
+    fn moved(&self, by: i32) -> Option<Self> {
+        let mut origin = self.origin;
+        origin.row = move_row(origin.row, by)?;
+        Some(Self {
+            origin,
+            clip: move_clip(self.clip, by).ok()?,
+            ..self.clone()
+        })
+    }
+}
+
+impl Rows for RasterIsland {
+    fn rows(&self) -> Range<u32> {
+        self.rect.rows()
+    }
+
+    fn moved(&self, by: i32) -> Option<Self> {
+        Some(Self {
+            rect: move_rect(self.rect, by)?,
+            clip: move_clip(self.clip, by).ok()?,
+            ..self.clone()
+        })
+    }
+}
+
+/// The items of `base` touching rows `rows - by`, moved `by` rows (as a band of
+/// those rows would list them), or `None` when one would leave the document.
+fn shifted_content(base: &LayoutSnapshot, rows: &Range<u32>, by: i32) -> Option<BandContent> {
+    fn pick<T: Clone + PartialEq + Rows>(
+        base: &LayoutSnapshot,
+        items: &[T],
+        indexes: impl Fn(&Band) -> &[u32],
+        source: &Range<u32>,
+        by: i32,
+    ) -> Option<Vec<T>> {
+        let touches = |item: &T| {
+            let r = item.rows();
+            if r.is_empty() {
+                source.contains(&r.start)
+            } else {
+                r.start < source.end && r.end > source.start
+            }
+        };
+        let mut picked: Vec<u32> = base
+            .bands
+            .iter()
+            .filter(|band| band.rows.start < source.end && band.rows.end > source.start)
+            .flat_map(|band| indexes(band).iter().copied())
+            .filter(|&index| items.get(index as usize).is_some_and(touches))
+            .collect();
+        picked.sort_unstable();
+        picked.dedup();
+        picked
+            .into_iter()
+            .map(|index| items[index as usize].moved(by))
+            .collect()
+    }
+    let source = rows.start.checked_add_signed(-by)?..rows.end.checked_add_signed(-by)?;
+    Some(BandContent {
+        rows: rows.clone(),
+        signature: 0,
+        boxes: pick(base, &base.boxes, |b| &b.boxes, &source, by)?,
+        rules: pick(base, &base.rules, |b| &b.rules, &source, by)?,
+        runs: pick(base, &base.runs, |b| &b.runs, &source, by)?,
+        islands: pick(base, &base.islands, |b| &b.islands, &source, by)?,
+    })
 }
 
 /// Add `items` to `pool`, reusing the entries of the previous band equal to
@@ -162,6 +317,11 @@ impl VisualFrame {
         generation: u64,
         base: Option<(u64, &LayoutSnapshot)>,
     ) -> Self {
+        // Content above that grew or shrank moves what follows by that many rows.
+        let by = base
+            .map(|(_, base)| i64::from(snapshot.rows) - i64::from(base.rows))
+            .and_then(|by| i32::try_from(by).ok())
+            .filter(|&by| by != 0);
         let bands = snapshot
             .bands
             .iter()
@@ -172,9 +332,25 @@ impl VisualFrame {
                         .get(index)
                         .filter(|old| old.rows == band.rows && old.signature == band.signature)
                 });
-                match kept {
-                    Some(_) => BandUpdate::Keep(u32::try_from(index).unwrap_or(u32::MAX)),
-                    None => BandUpdate::Paint(band_content(snapshot, band)),
+                if kept.is_some() {
+                    return BandUpdate::Keep(u32::try_from(index).unwrap_or(u32::MAX));
+                }
+                let content = band_content(snapshot, band);
+                let moved = base.zip(by).filter(|&((_, base), by)| {
+                    shifted_content(base, &band.rows, by).is_some_and(|shifted| {
+                        shifted.boxes == content.boxes
+                            && shifted.rules == content.rules
+                            && shifted.runs == content.runs
+                            && shifted.islands == content.islands
+                    })
+                });
+                match moved {
+                    Some((_, by)) => BandUpdate::Shift {
+                        rows: band.rows.clone(),
+                        by,
+                        signature: band.signature,
+                    },
+                    None => BandUpdate::Paint(content),
                 }
             })
             .collect();
@@ -195,6 +371,25 @@ impl VisualFrame {
             },
             bands,
         }
+    }
+
+    /// The rows the frame moved from its base frame ([`BandUpdate::Shift`]
+    /// bands, when they run together with one move), and how far.
+    #[must_use]
+    pub fn shifted(&self) -> Option<(Range<u32>, i32)> {
+        let mut out: Option<(Range<u32>, i32)> = None;
+        for update in &self.bands {
+            if let BandUpdate::Shift { rows, by, .. } = update {
+                match &mut out {
+                    None => out = Some((rows.clone(), *by)),
+                    Some((range, moved)) if *moved == *by && adjoins(range, rows) => {
+                        range.end = rows.end;
+                    }
+                    Some(_) => return None,
+                }
+            }
+        }
+        out
     }
 
     /// How many bands the frame carries the items of.
@@ -235,6 +430,17 @@ impl VisualFrame {
         for update in &self.bands {
             let content = match update {
                 BandUpdate::Paint(content) => Cow::Borrowed(content),
+                BandUpdate::Shift {
+                    rows,
+                    by,
+                    signature,
+                } => {
+                    let base = base.ok_or(VisualFrameError::MissingBase)?;
+                    let mut content =
+                        shifted_content(base, rows, *by).ok_or(VisualFrameError::BadShift)?;
+                    content.signature = *signature;
+                    Cow::Owned(content)
+                }
                 BandUpdate::Keep(index) => {
                     let base = base.ok_or(VisualFrameError::MissingBase)?;
                     let band = base
@@ -516,5 +722,65 @@ pub(crate) mod tests {
             frame.apply(Some(&LayoutSnapshot::default())),
             Err(VisualFrameError::UnknownBand(0))
         );
+    }
+
+    /// Runs `texts` one per band of two rows, from row `top`, with `extra` bands above.
+    fn banded(texts: &[&str], top: u32) -> LayoutSnapshot {
+        let mut snapshot = LayoutSnapshot {
+            cols: 20,
+            rows: top + 2 * u32::try_from(texts.len()).unwrap(),
+            ..LayoutSnapshot::default()
+        };
+        let first = top / 2;
+        for band in 0..first {
+            snapshot.bands.push(Band {
+                rows: band * 2..band * 2 + 2,
+                signature: 99,
+                ..Band::default()
+            });
+        }
+        for (index, text) in texts.iter().enumerate() {
+            let row = top + 2 * u32::try_from(index).unwrap();
+            snapshot.runs.push(run(10 + index as u64, row, text));
+            snapshot.bands.push(Band {
+                rows: row..row + 2,
+                runs: vec![u32::try_from(snapshot.runs.len() - 1).unwrap()],
+                signature: u64::from(row) * 1000 + index as u64,
+                ..Band::default()
+            });
+        }
+        snapshot
+    }
+
+    #[test]
+    fn bands_that_only_moved_are_sent_as_a_shift() {
+        let base = banded(&["a", "b", "c"], 0);
+        let mut next = banded(&["a", "b", "c"], 2);
+        // Something new above them.
+        next.runs.insert(0, run(9, 0, "new"));
+        next.bands[0].runs = vec![0];
+        for band in &mut next.bands[1..] {
+            band.runs = band.runs.iter().map(|index| index + 1).collect();
+        }
+        let frame = VisualFrame::delta(&next, 2, Some((1, &base)));
+        assert!(matches!(frame.bands[0], BandUpdate::Paint(_)));
+        assert!(
+            frame.bands[1..]
+                .iter()
+                .all(|band| matches!(band, BandUpdate::Shift { by: 2, .. })),
+            "{:?}",
+            frame.bands
+        );
+        assert_eq!(frame.shifted(), Some((2..8, 2)));
+        assert_eq!(frame.painted_bands(), 1);
+        assert_eq!(frame.apply(Some(&base)).expect("apply"), next);
+        // Shifted bands survive the wire.
+        let encoded = bmux_codec::to_vec(&frame).expect("encode");
+        let decoded: VisualFrame = bmux_codec::from_bytes(&encoded).expect("decode");
+        assert_eq!(decoded, frame);
+        // Moving up works too; moving out of the document does not shift.
+        let back = VisualFrame::delta(&base, 3, Some((2, &next)));
+        assert_eq!(back.apply(Some(&next)).expect("apply"), base);
+        assert_eq!(back.shifted(), Some((0..6, -2)));
     }
 }

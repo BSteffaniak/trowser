@@ -103,6 +103,8 @@ impl PageMatch {
 pub struct VisualLoaded {
     /// The layout and its frame id.
     pub base: VisualBase,
+    /// Rows the frame moved from the frame it was built against.
+    pub shift: Option<FrameShift>,
     /// The tab's URL.
     pub url: String,
     /// The tab's title.
@@ -127,6 +129,19 @@ pub struct VisualLoaded {
     pub rasters: Vec<IslandPixels>,
     /// Daemon tab summaries after the request.
     pub tabs: Vec<trowser_session_models::TabSummary>,
+}
+
+/// Rows a frame moved by whole rows from its base frame (content above them
+/// grew or shrank): the lines already on screen shift instead of being drawn
+/// again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameShift {
+    /// The frame it moved from.
+    pub base: u64,
+    /// The rows that moved, where they are now.
+    pub rows: std::ops::Range<u32>,
+    /// How far they moved down (up when negative).
+    pub by: i32,
 }
 
 /// Ordering of the visual requests a client sends: one at a time, with input
@@ -162,10 +177,14 @@ pub struct VisualSync {
 pub struct VisualPage {
     /// The latest frame.
     pub base: VisualBase,
+    /// How the latest frame moved rows of the one before.
+    pub shift: Option<FrameShift>,
     /// Scroll position and focus.
     pub state: HtmlViewState,
     /// Whether keys go to the focused text control.
     pub typing: bool,
+    /// A focus step was sent: start typing when it lands on a text control.
+    pub stepping: bool,
     /// Matches of the search query, in document order.
     pub matches: Vec<PageMatch>,
     /// The current match.
@@ -183,8 +202,10 @@ impl VisualPage {
     pub fn new(base: VisualBase) -> Self {
         Self {
             base,
+            shift: None,
             state: HtmlViewState::default(),
             typing: false,
+            stepping: false,
             matches: Vec::new(),
             current_match: None,
             rasters: BTreeMap::new(),
@@ -203,6 +224,7 @@ impl VisualPage {
     /// otherwise the scroll position is kept (clamped to the new height).
     pub fn update(&mut self, loaded: &VisualLoaded, view_rows: u32) {
         self.base = loaded.base.clone();
+        self.shift.clone_from(&loaded.shift);
         if loaded.navigated {
             self.state = HtmlViewState::default();
             self.typing = false;
@@ -214,8 +236,11 @@ impl VisualPage {
                 .min(HtmlViewState::max_scroll(&self.base.snapshot, view_rows));
             if self.focused_role() != Some(FocusRole::Input) {
                 self.typing = false;
+            } else if self.stepping {
+                self.typing = true;
             }
         }
+        self.stepping = false;
         if loaded.navigated {
             self.current_match = None;
         }
@@ -503,14 +528,13 @@ impl VisualPage {
             .map(|target| target.role)
     }
 
-    /// Move focus to the next (or previous) target and scroll to it. Returns
-    /// the event that focuses it in the document.
-    pub fn focus_next(&mut self, view_rows: u32, backwards: bool) -> Option<InputEvent> {
-        let node = self
-            .state
-            .focus_next(&self.base.snapshot, view_rows, backwards)?;
-        self.typing = self.focused_role() == Some(FocusRole::Input);
-        Some(InputEvent::Focus { node: Some(node) })
+    /// The event that moves focus to the next (or previous) target in tab
+    /// order. The document picks it anywhere on the page (the frame lists only
+    /// the targets its scroll panes show), scrolls its panes to it and says
+    /// where it is ([`VisualLoaded::reveal`]) for this view to scroll to.
+    pub const fn focus_next(&mut self, backwards: bool) -> InputEvent {
+        self.stepping = true;
+        InputEvent::FocusStep { backwards }
     }
 
     /// The document input for a click at terminal cell `at` inside `body`.
@@ -717,7 +741,20 @@ impl VisualScrollTracker {
         let Some(last) = self.last.replace(view) else {
             return;
         };
-        if last.frame != view.frame || last.body != body || last.scroll_row == view.scroll_row {
+        if last.body != body {
+            return;
+        }
+        if last.frame != view.frame {
+            // A new frame that moved rows of the one on screen.
+            if last.scroll_row == view.scroll_row
+                && let Some(shift) = page.shift.as_ref().filter(|shift| shift.base == last.frame)
+                && let Some((area, rows)) = shift_region(shift, view.scroll_row, body)
+            {
+                cx.hint_scroll(LocalRect::terminal(area), rows);
+            }
+            return;
+        }
+        if last.scroll_row == view.scroll_row {
             return;
         }
         let rows = i64::from(view.scroll_row) - i64::from(last.scroll_row);
@@ -730,6 +767,23 @@ impl VisualScrollTracker {
     pub const fn reset(&mut self) {
         self.last = None;
     }
+}
+
+/// The part of `body` (showing the page from document row `top`) whose lines
+/// `shift` moves, and the scroll that moves them (positive: up).
+fn shift_region(shift: &FrameShift, top: u32, body: Rect) -> Option<(Rect, i64)> {
+    // The rows the moved lines span, before and after.
+    let start = i64::from(shift.rows.start).min(i64::from(shift.rows.start) - i64::from(shift.by));
+    let end = i64::from(shift.rows.end).max(i64::from(shift.rows.end) - i64::from(shift.by));
+    let (top, bottom) = (i64::from(top), i64::from(top) + i64::from(body.height));
+    let (start, end) = (start.max(top), end.min(bottom));
+    let height = end - start;
+    if height <= i64::from(shift.by.unsigned_abs()) {
+        return None;
+    }
+    let y = body.y.checked_add(u16::try_from(start - top).ok()?)?;
+    let area = Rect::new(body.x, y, body.width, u16::try_from(height).ok()?);
+    Some((area, -i64::from(shift.by)))
 }
 
 /// The part of the visual body the page is painted in: all but the
@@ -883,6 +937,47 @@ mod tests {
         // After the body showed something else, the next frame starts over.
         tracker.reset();
         page.scroll_by(10, 1);
+        assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
+    }
+
+    #[test]
+    fn frames_that_move_rows_hint_terminal_scroll_regions() {
+        use std::sync::Arc;
+
+        use bmux_html_models::LayoutSnapshot;
+        use bmux_tui::geometry::Rect;
+
+        let snapshot = Arc::new(LayoutSnapshot {
+            cols: 29,
+            rows: 60,
+            ..LayoutSnapshot::default()
+        });
+        let mut page = super::VisualPage::new(super::VisualBase { frame: 1, snapshot });
+        let body = Rect::new(0, 1, 30, 10);
+        let mut tracker = super::VisualScrollTracker::new();
+        assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
+        // The next frame moved rows 6.. down 2 (something grew above them): the
+        // lines from view row 4 on shift down.
+        page.base.frame = 2;
+        page.shift = Some(super::FrameShift {
+            base: 1,
+            rows: 6..62,
+            by: 2,
+        });
+        assert_eq!(
+            hints_for(&mut tracker, &page, body),
+            vec![(Rect::new(0, 5, 30, 6), -2)]
+        );
+        // A shift from another frame than the one on screen hints nothing.
+        page.base.frame = 3;
+        assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
+        // Rows that moved off the view hint nothing.
+        page.base.frame = 4;
+        page.shift = Some(super::FrameShift {
+            base: 3,
+            rows: 40..62,
+            by: -1,
+        });
         assert_eq!(hints_for(&mut tracker, &page, body), Vec::new());
     }
 }

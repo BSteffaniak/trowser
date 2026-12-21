@@ -620,6 +620,22 @@ impl NativeBrowser {
         found.map_or(Ok(None), |found| self.host.reveal_match(tab, &found))
     }
 
+    /// Scroll the element fragment `fragment` names into view anywhere in
+    /// `tab`'s document (scroll panes that hide it scroll to it) and give its
+    /// bounds in document cells for the view to scroll to. Lay the tab out
+    /// again afterwards. Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn scroll_to_anchor(
+        &self,
+        tab: &TabId,
+        fragment: &str,
+    ) -> Result<Option<CellRect>, NativeError> {
+        self.host.scroll_to_anchor(tab, fragment)
+    }
+
     /// Deliver visual-mode input to `tab`'s document: hit testing, default
     /// actions, focus, text editing and script listeners run in the engine.
     /// Links, form submissions and script navigation come back as

@@ -1514,7 +1514,11 @@ impl BrowserProgram {
             .visual
             .get_or_insert_with(|| VisualPage::new(loaded.base.clone()));
         visual.set_graphics(self.graphics);
+        let stepping = visual.stepping;
         visual.update(&loaded, rows);
+        if stepping && visual.typing {
+            self.status = "typing: Esc to stop, Tab for the next field".to_string();
+        }
         self.visual_header = Some((loaded.title.clone(), loaded.url.clone()));
         let find = self.sync.in_flight_find.take();
         if find.is_some() && self.sync.find_jump == find {
@@ -1817,15 +1821,8 @@ impl BrowserProgram {
             }
             KeyAction::NextAction | KeyAction::PreviousAction => {
                 let backwards = action == KeyAction::PreviousAction;
-                let Some(event) = visual.focus_next(rows, backwards) else {
-                    self.notify("Nothing to focus on this page", ToastSeverity::Info);
-                    return Some(Update::redraw());
-                };
-                self.status = if visual.typing {
-                    "typing: Esc to stop, Tab for the next field".to_string()
-                } else {
-                    String::new()
-                };
+                let event = visual.focus_next(backwards);
+                self.status = String::new();
                 self.visual_input(event)
             }
             KeyAction::Activate => {
@@ -2537,6 +2534,29 @@ mod tests {
         rasters: Vec<crate::visual::IslandPixels>,
         unconsumed_scroll: Option<bmux_html_models::ScrollRequest>,
     ) {
+        load_visual_focused(
+            program,
+            snapshot,
+            frame,
+            (matches, wake, rasters, unconsumed_scroll),
+            None,
+        );
+    }
+
+    type Extras = (
+        Vec<crate::visual::PageMatch>,
+        Option<std::time::Duration>,
+        Vec<crate::visual::IslandPixels>,
+        Option<bmux_html_models::ScrollRequest>,
+    );
+
+    fn load_visual_focused(
+        program: &mut BrowserProgram,
+        snapshot: bmux_html_models::LayoutSnapshot,
+        frame: u64,
+        (matches, wake, rasters, unconsumed_scroll): Extras,
+        focus: Option<bmux_html_models::NodeId>,
+    ) {
         let generation = program.sync.generation;
         program
             .update(RuntimeEvent::Message(BrowserMessage::VisualLoaded {
@@ -2545,9 +2565,10 @@ mod tests {
                         frame,
                         snapshot: std::sync::Arc::new(snapshot),
                     },
+                    shift: None,
                     url: "file:///page.html".to_string(),
                     title: "Visual".to_string(),
-                    focus: None,
+                    focus,
                     navigated: false,
                     notice: None,
                     reveal: None,
@@ -2639,24 +2660,40 @@ mod tests {
         assert_eq!(row_text(&buffer, body.y), "visual row 1");
         assert_eq!(recorded.lock().unwrap().len(), before);
 
-        // Tab focuses the text field in the document and keys type into it,
+        // Tab asks the document for the next focus target (it may be anywhere
+        // on the page); once focus lands on the text field, keys type into it,
         // queued in order behind the request in flight.
         key(&mut program, KeyCode::Tab);
         assert_eq!(
             last_visual(&recorded),
-            Some(VisualRequest::Input(vec![InputEvent::Focus {
-                node: Some(NodeId(99))
+            Some(VisualRequest::Input(vec![InputEvent::FocusStep {
+                backwards: false
             }]))
+        );
+        load_visual_focused(
+            &mut program,
+            visual_snapshot(40),
+            2,
+            (Vec::new(), None, Vec::new(), None),
+            Some(NodeId(99)),
         );
         key(&mut program, KeyCode::Char('h'));
         key(&mut program, KeyCode::Char('i'));
-        load_visual(&mut program, visual_snapshot(40), 2);
+        assert!(
+            matches!(last_visual(&recorded), Some(VisualRequest::Input(events)) if matches!(&events[0], InputEvent::Key { key, .. } if key == "h"))
+        );
+        load_visual_focused(
+            &mut program,
+            visual_snapshot(40),
+            3,
+            (Vec::new(), None, Vec::new(), None),
+            Some(NodeId(99)),
+        );
         let Some(VisualRequest::Input(events)) = last_visual(&recorded) else {
             panic!("typed keys were not sent");
         };
-        assert_eq!(events.len(), 2);
-        assert!(matches!(&events[0], InputEvent::Key { key, .. } if key == "h"));
-        load_visual(&mut program, visual_snapshot(40), 3);
+        assert!(matches!(&events[0], InputEvent::Key { key, .. } if key == "i"));
+        load_visual(&mut program, visual_snapshot(40), 4);
 
         // Escape stops typing; a click goes to the document cell under it.
         key(&mut program, KeyCode::Escape);
