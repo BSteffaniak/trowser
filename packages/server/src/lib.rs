@@ -280,6 +280,10 @@ struct ServerState {
     /// Activations timers requested per tab, carried out at its next visual
     /// request.
     visual_pending: BTreeMap<TabId, Vec<trowser_ipc::layout::Activation>>,
+    /// Until when each tab keeps being polled after visual input, so work the
+    /// input started without a timer (a script's `fetch`, say) is ticked and
+    /// shown.
+    visual_settle: BTreeMap<TabId, std::time::Instant>,
 }
 
 impl ServerState {

@@ -16,7 +16,7 @@ use trowser_ipc::{
 };
 use trowser_session_models::TabId;
 
-use crate::{TabEngine, TabError, TabResult, TrowserServer, run_blocking};
+use crate::{ServerState, TabEngine, TabError, TabResult, TrowserServer, run_blocking};
 
 /// The frame last sent for a tab, which the next frame may be a delta of.
 #[derive(Debug, Clone)]
@@ -40,6 +40,10 @@ const MIN_TICK_INTERVAL: Duration = Duration::from_millis(33);
 /// for the next frame of a document with scheduled timers.
 const MIN_POLL: Duration = Duration::from_millis(100);
 const MAX_POLL: Duration = Duration::from_secs(1);
+/// How long after visual input the client keeps polling, so asynchronous work
+/// the input started (a single-page app's `fetch` and content swap) shows up
+/// even though no timer is scheduled.
+const INPUT_SETTLE: Duration = Duration::from_secs(5);
 
 /// The native tab a client shows in visual mode.
 #[derive(Debug, Clone)]
@@ -139,6 +143,11 @@ impl TrowserServer {
         let result = async {
             let tab_id = self.active_native_tab().await?;
             self.renew_tick_lease(&tab_id).await;
+            self.state
+                .lock()
+                .await
+                .visual_settle
+                .insert(tab_id.clone(), Instant::now() + INPUT_SETTLE);
             let native = self.native_awake(&tab_id, None).await?;
             let mut result = InputResult {
                 find,
@@ -298,12 +307,14 @@ impl TrowserServer {
     ) -> TabResult<VisualUpdate> {
         let native = self.native_awake(tab_id, None).await?;
         // Catch up on timers due since the last tick, then lay out.
-        let (tick, snapshot) = {
+        let (tick, snapshot, moved) = {
             let (native, tab) = (Arc::clone(&native), tab_id.clone());
             let (cols, rows) = (viewport.width_cells, viewport.height_cells);
             run_blocking(move || {
                 let tick = native.tick(&tab)?;
-                Ok((tick, native.visual_layout(&tab, cols, rows)?))
+                // A single-page app may have moved to a new URL in place.
+                let moved = native.sync_script_location(&tab)?;
+                Ok((tick, native.visual_layout(&tab, cols, rows)?, moved))
             })
             .await?
         };
@@ -326,8 +337,9 @@ impl TrowserServer {
             Some(images) => draw_islands(Arc::clone(&native), tab_id, &snapshot, images).await,
             None => Vec::new(),
         };
-        let wake_ms = tick.next_wake.map(poll_after);
         let mut state = self.state.lock().await;
+        let wake_ms = settle_wake(&state, tab_id, tick.next_wake);
+        follow_moved_location(&mut state, tab_id, moved, snapshot.title.as_deref());
         state.next_visual_generation = state.next_visual_generation.saturating_add(1);
         if !tick.activations.is_empty() {
             state
@@ -545,6 +557,40 @@ async fn draw_islands(
 }
 
 /// How many milliseconds the client should wait before asking for the next
+/// How soon the client should ask for `tab_id`'s next frame: when its next
+/// timer is due, and at least every [`MIN_POLL`] while input is settling (a
+/// fetch the input started schedules no timer).
+fn settle_wake(state: &ServerState, tab_id: &TabId, next_wake: Option<Duration>) -> Option<u32> {
+    let settling = state
+        .visual_settle
+        .get(tab_id)
+        .is_some_and(|until| Instant::now() < *until);
+    match (next_wake.map(poll_after), settling) {
+        (Some(wake), true) => Some(wake.min(poll_after(MIN_POLL))),
+        (None, true) => Some(poll_after(MIN_POLL)),
+        (wake, false) => wake,
+    }
+}
+
+/// Record a URL a script moved `tab_id` to in place (a single-page app's
+/// `history.pushState`), with the document's title.
+fn follow_moved_location(
+    state: &mut ServerState,
+    tab_id: &TabId,
+    moved: Option<String>,
+    title: Option<&str>,
+) {
+    if let Some(url) = moved
+        && let Some(tab) = state.tabs.get_mut(tab_id)
+    {
+        tab.url = url;
+        if let Some(title) = title.filter(|title| !title.is_empty()) {
+            title.clone_into(&mut tab.title);
+        }
+        tab.semantic_stale = true;
+    }
+}
+
 /// frame of a document whose next timer is `wake` away.
 fn poll_after(wake: Duration) -> u32 {
     u32::try_from(wake.clamp(MIN_POLL, MAX_POLL).as_millis()).unwrap_or(u32::MAX)

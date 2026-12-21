@@ -180,6 +180,14 @@ pub trait TabHost: Send + Sync {
         size: PixelSize,
     ) -> Result<(u64, RasterImage), NativeError>;
 
+    /// The document's current URL (`location.href`), which scripts change
+    /// with the History API or fragment navigation.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn location(&self, tab: &TabId) -> Result<String, NativeError>;
+
     /// Drop `tab`'s document. Returns whether it had one.
     fn close(&self, tab: &TabId) -> bool;
 
@@ -480,6 +488,14 @@ impl TabHost for ThreadTabHost {
             activations,
             next_wake,
         })
+    }
+
+    fn location(&self, tab: &TabId) -> Result<String, NativeError> {
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .location()
+            .map_err(|error| engine_error(&error))
     }
 
     fn rasterize(

@@ -558,6 +558,26 @@ impl NativeBrowser {
         self.host.tick(tab)
     }
 
+    /// Follow a URL change a script made in place (`history.pushState` /
+    /// `replaceState`, as single-page apps do when they swap content without
+    /// loading a new document): record it as a new history entry of `tab`.
+    /// Returns the new URL when it changed. Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn sync_script_location(&self, tab: &TabId) -> Result<Option<String>, NativeError> {
+        let location = self.host.location(tab)?;
+        if location.is_empty()
+            || location == "about:blank"
+            || self.current_url(tab).as_deref() == Some(location.as_str())
+        {
+            return Ok(None);
+        }
+        self.record(tab, &location, HistoryMode::Push);
+        Ok(Some(location))
+    }
+
     /// Pixels for the islands of `snapshot` (the tab's latest visual layout)
     /// listed in `want`, each drawn at its cell size (the layout's cell
     /// pixel size) with its content hash, for visual mode. Islands without
