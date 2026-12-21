@@ -262,13 +262,22 @@ Status (2026-12-20):
 - Step 1 is done and `browser-native` now runs on the owned engine (`HtmlEngine::native()`,
   features `native-engine` / `native-scripts` / `native-images`); Blitz is no longer used by
   trowser.
-- Step 2: visual page mode ships. IPC protocol 6 carries the cell `LayoutSnapshot` as
+- Step 2: visual page mode ships. IPC protocol 7 carries the cell `LayoutSnapshot` as
   `VisualFrame`s with band-level deltas keyed by band index and paint signature
   (`Request::VisualSnapshot` / `VisualInput`), input goes to `Document::dispatch` in the daemon
-  (links, script navigation and GET forms navigate the tab; fragments scroll), and the client
-  paints with `bmux_html_view` as the `visual` render mode. Reader mode stays the default and is
-  re-extracted from the live document after visual edits. Still open: find/selection through
-  the engine, raster islands over IPC, timers ticking while a visual tab is idle, POST forms.
+  (links, script navigation and forms navigate the tab: GET, and POST url-encoded, multipart or
+  text/plain through the native fetcher with redirects and a history entry; fragments scroll),
+  and the client paints with `bmux_html_view` as the `visual` render mode, scrolling with
+  terminal scroll regions. Frames carry the engine's find matches for the client's query
+  (highlighted, selected with `n`/`N`, marked on the scrollbar) and the pixels of the islands in
+  view, sent once per content hash and painted with Kitty / Sixel / iTerm2 (alt text without
+  graphics). The daemon ticks the focused visual tab's timers and animation frames on
+  `next_wake` (leased by the client's requests, at most every 33 ms, paused for background tabs)
+  and frames tell the client when to poll. `f` labels the snapshot's links and focus targets.
+  Reader mode stays the default and is re-extracted from the live document after visual edits.
+  Sessions record each tab's backend, so restored tabs keep their engine. Still open: mouse text
+  selection with copy in visual mode, and local `file:` pages' relative images (bmux_html's
+  asset loader only admits URLs under the document URL string).
 - Step 4 has a first cut ahead of the gate: `auto` is the default backend and picks native for
   local files and `http(s)` (per-site overrides in `[browser.sites]`), falling back to CDP when
   native loading errors, times out, or extracts no content. The explicit `--backend` choices
