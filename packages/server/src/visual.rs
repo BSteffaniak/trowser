@@ -1032,4 +1032,103 @@ mod native_tests {
         assert_eq!(held.rasters[0].pixels, None, "held pixels are not resent");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// A native page whose script fetches data when it loads, through the
+    /// daemon in visual mode: the navigation and the script's fetch both go through the
+    /// native network stack, and the document's cookie reaches the fetch.
+    #[cfg(feature = "native-scripts")]
+    #[tokio::test]
+    async fn native_page_fetches_data_on_load() {
+        use std::io::{BufRead as _, BufReader, Write as _};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let mut cookie = String::new();
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':')
+                        && name.eq_ignore_ascii_case("cookie")
+                    {
+                        cookie = value.trim().to_string();
+                    }
+                }
+                let (content_type, extra, body) = if line.contains("/data.json") {
+                    (
+                        "application/json",
+                        String::new(),
+                        format!("{{\"items\":[\"alpha\",\"beta\"],\"cookie\":\"{cookie}\"}}"),
+                    )
+                } else {
+                    (
+                        "text/html; charset=utf-8",
+                        "set-cookie: visit=1; Path=/\r\n".to_string(),
+                        "<title>App</title><main><h1>App</h1><ul id=list></ul></main><script>\
+                         fetch('/data.json').then((r) => r.json()).then((data) => {\
+                           for (const item of data.items.concat([data.cookie])) {\
+                             const li = document.createElement('li');\
+                             li.textContent = 'Item ' + item;\
+                             document.getElementById('list').appendChild(li);\
+                           }\
+                         });</script>"
+                            .to_string(),
+                    )
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-type: {content_type}\r\n\
+                     {extra}content-length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+
+        let mut config = TrowserConfig::default();
+        config.browser.backend = BackendSelection::Native;
+        config.browser.profile = "temporary".to_string();
+        let server = TrowserServer::new(ConfigPaths::resolve(), config);
+        let tab = TabId::new("tab-0");
+        let page = server
+            .open_engine_tab(
+                TabEngine::Native,
+                tab.clone(),
+                &format!("{base}/app.html"),
+                None,
+            )
+            .await
+            .expect("open native tab");
+        assert_eq!(page.title, "App");
+        server
+            .store_page_state_with(tab, page, Some(TabEngine::Native))
+            .await;
+        // The script fetches from a task; the visual frame runs it first.
+        let update = visual(
+            &server,
+            Request::VisualSnapshot {
+                viewport: ViewportHint::from_terminal_cells(60, 20),
+                base: None,
+                find: None,
+                images: None,
+            },
+        )
+        .await;
+        let frame = update.frame.apply(None).expect("whole frame");
+        let text = frame
+            .runs
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Item alpha"), "{text}");
+        assert!(text.contains("Item beta"), "{text}");
+        assert!(text.contains("Item visit=1"), "{text}");
+    }
 }
