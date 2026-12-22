@@ -357,6 +357,23 @@ impl TrowserServer {
                         }
                     }
                 }
+                Activation::OpenWindow { href, .. } => {
+                    // `target=_blank` links and `window.open`: a new tab (the page keeps this
+                    // one). Named targets are not reused and the new tab has no `opener`.
+                    let url = if href.is_empty() {
+                        "about:blank".to_string()
+                    } else {
+                        href
+                    };
+                    if let Response::Error { message } =
+                        Box::pin(self.open_url(url.clone(), None, None, None)).await
+                    {
+                        result.notice =
+                            Some(format!("could not open {url} in a new tab: {message}"));
+                    } else {
+                        result.notice = Some(format!("opened {url} in a new tab"));
+                    }
+                }
                 Activation::Toggled { .. } | Activation::HostMessage { .. } => {}
             }
         }
