@@ -181,6 +181,65 @@ impl TrowserServer {
         visual_response(result)
     }
 
+    pub(crate) async fn handle_print(
+        &self,
+        tab_id: Option<TabId>,
+        settings: trowser_ipc::PrintSettings,
+    ) -> Response {
+        let result = async {
+            let tab_id = match tab_id {
+                Some(tab_id) => tab_id,
+                None => self.active_native_tab().await?,
+            };
+            if self.tab_engine(&tab_id).await != TabEngine::Native {
+                return Err(TabError::Other(
+                    "printing needs a tab on the native backend (open it with --backend native)"
+                        .to_string(),
+                ));
+            }
+            let native = self.native_awake(&tab_id, None).await?;
+            let px = |v: u32| {
+                #[allow(clippy::cast_precision_loss)]
+                // Page sizes are far below f32's integer range.
+                let v = v as f32;
+                v
+            };
+            let setup = trowser_browser_native::print::PrintSetup {
+                page: (px(settings.page_width), px(settings.page_height)),
+                margins: settings.margins.map(px),
+                cell: trowser_browser_native::print::CellPixels::new(
+                    settings.cell_width,
+                    settings.cell_height,
+                ),
+                color_scheme: trowser_browser_native::print::ColorScheme::Light,
+                raster: settings
+                    .raster_percent
+                    .map(|percent| f32::from(percent) / 100.0),
+            };
+            let pages = run_blocking(move || native.print(&tab_id, setup)).await?;
+            Ok(pages
+                .into_iter()
+                .map(|page| trowser_ipc::PrintedPage {
+                    index: u32::try_from(page.index).unwrap_or(u32::MAX),
+                    name: page.name,
+                    left: page.left,
+                    blank: page.blank,
+                    size: page.size,
+                    margins: page.margins,
+                    snapshot: page.snapshot,
+                    raster: page.raster,
+                })
+                .collect())
+        }
+        .await;
+        match result {
+            Ok(pages) => Response::Printed { pages },
+            Err(error) => Response::Error {
+                message: error.to_string(),
+            },
+        }
+    }
+
     pub(crate) async fn handle_visual_input(
         &self,
         events: Vec<InputEvent>,
@@ -839,6 +898,46 @@ mod native_tests {
             .store_page_state_with(tab, page, Some(TabEngine::Native))
             .await;
         (server, dir)
+    }
+
+    #[tokio::test]
+    async fn print_lays_the_active_native_tab_out_on_pages() {
+        let (server, dir) = native_server(
+            "visual-print",
+            "<title>Print</title><style>@page { size: 320px 160px; margin: 0 }\
+             @media print { .screen { display: none } } body { margin: 0 } div { height: 96px }\
+             </style><div class=screen>Screen</div><div>One</div><div>Two</div>",
+            false,
+        )
+        .await;
+        let response = server
+            .handle_request(Request::Print {
+                tab_id: None,
+                settings: trowser_ipc::PrintSettings {
+                    raster_percent: Some(50),
+                    ..trowser_ipc::PrintSettings::a4(8, 16)
+                },
+            })
+            .await;
+        let Response::Printed { pages } = response else {
+            panic!("expected printed pages, got {response:?}");
+        };
+        assert_eq!(pages.len(), 2);
+        let text = |page: &trowser_ipc::PrintedPage| {
+            page.snapshot
+                .runs
+                .iter()
+                .map(|run| run.text.trim().to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(text(&pages[0]), "One");
+        assert_eq!(text(&pages[1]), "Two");
+        assert_eq!(pages[1].size, (320.0, 160.0));
+        let raster = pages[0].raster.as_ref().expect("pixels");
+        assert_eq!((raster.size.width, raster.size.height), (160, 80));
+        drop(server);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

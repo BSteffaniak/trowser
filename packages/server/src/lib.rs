@@ -513,27 +513,37 @@ impl TrowserServer {
                 self.handle_visual_input(events, viewport, base, find, images)
                     .await
             }
-            Request::VisualRevealMatch {
-                viewport,
-                base,
+            request @ Request::VisualRevealMatch { .. } => self.reveal_request(request).await,
+            Request::Print { tab_id, settings } => self.handle_print(tab_id, settings).await,
+        }
+    }
+
+    /// [`Request::VisualRevealMatch`] answered.
+    async fn reveal_request(&self, request: Request) -> Response {
+        let Request::VisualRevealMatch {
+            viewport,
+            base,
+            find,
+            context,
+            source,
+            images,
+        } = request
+        else {
+            return Response::Error {
+                message: "not a reveal request".to_string(),
+            };
+        };
+        self.handle_visual_reveal_match(
+            viewport,
+            base,
+            RevealMatch {
                 find,
                 context,
                 source,
-                images,
-            } => {
-                self.handle_visual_reveal_match(
-                    viewport,
-                    base,
-                    RevealMatch {
-                        find,
-                        context,
-                        source,
-                    },
-                    images,
-                )
-                .await
-            }
-        }
+            },
+            images,
+        )
+        .await
     }
 
     fn handle_hello(hello: &ClientHello) -> Response {

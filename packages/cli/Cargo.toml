@@ -20,7 +20,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true, features = ["std"] }
+bmux_html_models = { workspace = true }
 bmux_image = { workspace = true, features = ["iterm2", "kitty", "sixel"] }
+bmux_raster = { workspace = true }
 bmux_tui = { workspace = true, features = ["terminal-io"] }
 bmux_tui_runtime = { workspace = true, features = [
     "image-iterm2",
@@ -67,7 +69,9 @@ trowser_browser_native = { workspace = true, features = ["native-engine"] }
 # with page scripts.
 default = ["native", "native-scripts"]
 fail-on-warnings = [
+    "bmux_html_models/fail-on-warnings",
     "bmux_image/fail-on-warnings",
+    "bmux_raster/fail-on-warnings",
     "bmux_tui/fail-on-warnings",
     "bmux_tui_runtime/fail-on-warnings",
     "trowser_browser_cdp/fail-on-warnings",

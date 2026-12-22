@@ -26,8 +26,9 @@ pub use visual::{
 /// frames' scroll containers and updates' unconsumed scroll. Version 9 added
 /// [`Request::NavigateActive`] and each tab's history position
 /// (`TabSummary::history`). Version 10 added matches inside scroll panes:
-/// [`VisualMatch::hidden`] and [`Request::VisualRevealMatch`].
-pub const PROTOCOL_VERSION: u16 = 10;
+/// [`VisualMatch::hidden`] and [`Request::VisualRevealMatch`]. Version 11 added
+/// [`Request::Print`] and [`Response::Printed`].
+pub const PROTOCOL_VERSION: u16 = 11;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +224,12 @@ pub enum Request {
         find: Option<String>,
         images: Option<VisualImages>,
     },
+    /// Lays a native tab (the active one without `tab_id`) out for print and
+    /// returns its pages ([`Response::Printed`]).
+    Print {
+        tab_id: Option<TabId>,
+        settings: PrintSettings,
+    },
     /// Scrolls the active native tab's scroll panes so the match of `find`
     /// in block `context` at byte range `source` (a [`VisualMatch`] marked
     /// `hidden`) shows, and returns the new frame like
@@ -265,6 +272,73 @@ pub enum Response {
     Error { message: String },
     /// Visual page mode frame response.
     Visual(Box<VisualUpdate>),
+    /// A tab laid out for print: its pages.
+    Printed { pages: Vec<PrintedPage> },
+}
+
+/// How to print a tab ([`Request::Print`]): the page box `@page` rules fall back to,
+/// in CSS px, and the cells (and optionally pixels) pages are painted on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintSettings {
+    /// Page width for `@page` rules that leave it `auto`.
+    pub page_width: u32,
+    /// Page height for `@page` rules that leave it `auto`.
+    pub page_height: u32,
+    /// Page margins (top, right, bottom, left) for rules that leave them `auto`.
+    pub margins: [u32; 4],
+    /// Cell width in px.
+    pub cell_width: u16,
+    /// Cell height in px.
+    pub cell_height: u16,
+    /// Also draw each page's pixels, at this many device pixels per CSS px (in
+    /// hundredths: 100 is 1:1).
+    pub raster_percent: Option<u16>,
+}
+
+impl PrintSettings {
+    /// A4 (210 x 297 mm) with 0.75in margins, on cells of the given size.
+    #[must_use]
+    pub const fn a4(cell_width: u16, cell_height: u16) -> Self {
+        Self {
+            page_width: 794,
+            page_height: 1123,
+            margins: [72; 4],
+            cell_width,
+            cell_height,
+            raster_percent: None,
+        }
+    }
+
+    /// US Letter (8.5 x 11 in) with 0.75in margins.
+    #[must_use]
+    pub const fn letter(cell_width: u16, cell_height: u16) -> Self {
+        Self {
+            page_width: 816,
+            page_height: 1056,
+            ..Self::a4(cell_width, cell_height)
+        }
+    }
+}
+
+/// One printed page ([`Response::Printed`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrintedPage {
+    /// Its index (0 is the first page).
+    pub index: u32,
+    /// The named page (`page`) of its content.
+    pub name: Option<String>,
+    /// Whether it is a left page.
+    pub left: bool,
+    /// Whether it is blank (inserted by a forced `left` / `right` break).
+    pub blank: bool,
+    /// Its page box in CSS px (width, height).
+    pub size: (f32, f32),
+    /// Its margins in CSS px (top, right, bottom, left).
+    pub margins: [f32; 4],
+    /// The page painted to cells, page-controlled text sanitized.
+    pub snapshot: bmux_html_models::LayoutSnapshot,
+    /// Its pixels, when [`PrintSettings::raster_percent`] asked for them.
+    pub raster: Option<bmux_html_models::RasterImage>,
 }
 
 /// Daemon status information.
@@ -424,6 +498,10 @@ mod tests {
                 find: Some("typed".to_string()),
                 images: None,
             },
+            Request::Print {
+                tab_id: None,
+                settings: crate::PrintSettings::letter(8, 16),
+            },
             Request::VisualRevealMatch {
                 viewport,
                 base: Some(9),
@@ -489,6 +567,30 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn printed_pages_round_trip_with_bmux_codec() {
+        let response = Response::Printed {
+            pages: vec![crate::PrintedPage {
+                index: 1,
+                name: Some("wide".to_string()),
+                left: true,
+                blank: false,
+                size: (320.0, 160.0),
+                margins: [16.0, 0.0, 0.0, 0.0],
+                snapshot: crate::visual::tests::snapshot("printed page"),
+                raster: Some(bmux_html_models::RasterImage {
+                    size: bmux_html_models::PixelSize::new(1, 1),
+                    rgba: vec![0, 128, 0, 255].into(),
+                }),
+            }],
+        };
+        let encoded = encode_response(&response).expect("encode response");
+        assert_eq!(
+            decode_response(&encoded).expect("decode response"),
+            response
+        );
     }
 
     #[test]

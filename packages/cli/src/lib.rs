@@ -23,6 +23,7 @@ use trowser_session_models::ActionId;
 use trowser_terminal::{RenderMode, TerminalRenderOptions, render_plain_text};
 
 mod bmux_interactive;
+mod print;
 mod trace;
 
 /// Runs the trowser CLI.
@@ -104,6 +105,7 @@ pub async fn run() -> Result<u8> {
         }
         Command::Paths => Ok(run_paths(&paths, cli.json)),
         Command::Doctor => Ok(run_doctor(&config, cli.json)),
+        Command::Print(args) => print::run_print(&paths, &config, &args).await,
         #[cfg(feature = "differential")]
         Command::Diff(args) => run_diff(&config, &args, cli.json).await,
     }

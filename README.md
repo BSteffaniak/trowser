@@ -39,6 +39,11 @@ cargo run -p trowser_cli -- server stop
 # Print a page as text (links are numbered for `trowser follow <n>`), or its page model as JSON
 cargo run -p trowser_cli -- open --non-interactive https://example.com
 cargo run -p trowser_cli -- --json open --non-interactive ./page.html
+
+# Print a page (native backend) as paged text, separated by form feeds, or as one PNG
+# per page: `@media print` styles, `@page` sizes, margins and margin boxes, page breaks
+cargo run -p trowser_cli -- print ./page.html --paper letter > page.txt
+cargo run -p trowser_cli -- print ./page.html --format png --out page --scale 150
 ```
 
 ### Native backend

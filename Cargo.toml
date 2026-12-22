@@ -74,6 +74,7 @@ bmux_html_models    = { git = "https://github.com/BSteffaniak/bmux", branch = "m
 bmux_html_view      = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_html_view", default-features = false }
 bmux_image          = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_image", default-features = false }
 bmux_keyboard       = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_keyboard", default-features = false }
+bmux_raster         = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_raster", default-features = false }
 bmux_text_edit      = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_text_edit", default-features = false }
 bmux_tui            = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_tui", default-features = false }
 bmux_tui_components = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_tui_components", default-features = false }

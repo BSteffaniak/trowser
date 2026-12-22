@@ -89,11 +89,53 @@ pub enum Command {
     Paths,
     /// Print terminal capability information.
     Doctor,
+    /// Print the active tab (or a URL, opened on the native backend) as pages:
+    /// `@media print` styles, `@page` sizes and margins, page breaks.
+    Print(PrintArgs),
     /// Compare the native engine against Chromium on pages (DOM, computed
     /// styles, box geometry, semantic blocks). A development tool, built
     /// only with the CLI's `differential` feature.
     #[cfg(feature = "diff")]
     Diff(DiffArgs),
+}
+
+/// Arguments for `trowser print`.
+#[derive(Debug, Clone, Args)]
+pub struct PrintArgs {
+    /// Page to open and print (on the native backend); the active tab without it.
+    pub url: Option<String>,
+    /// Output: `text` (pages as plain text, separated by form feeds) or `png` (one
+    /// image per page).
+    #[arg(long, value_enum, default_value_t = PrintFormat::Text)]
+    pub format: PrintFormat,
+    /// Where to write: a file for `text` (stdout without it), a path stem for `png`
+    /// (`STEM-1.png`, `STEM-2.png`, ...; required).
+    #[arg(long, short)]
+    pub out: Option<PathBuf>,
+    /// Paper size where `@page` rules leave it `auto`.
+    #[arg(long, value_enum, default_value_t = PaperArg::A4)]
+    pub paper: PaperArg,
+    /// Pixels per CSS px for `png`, in percent.
+    #[arg(long, default_value_t = 100)]
+    pub scale: u16,
+}
+
+/// `trowser print` output formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PrintFormat {
+    /// Plain text pages, separated by form feeds.
+    Text,
+    /// One PNG image per page.
+    Png,
+}
+
+/// Paper sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PaperArg {
+    /// ISO A4 (210 x 297 mm).
+    A4,
+    /// US Letter (8.5 x 11 in).
+    Letter,
 }
 
 /// Arguments for `trowser diff`.

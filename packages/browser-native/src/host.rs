@@ -141,6 +141,18 @@ pub trait TabHost: Send + Sync {
     /// * The tab has no document, or the engine fails or has crashed.
     fn layout(&self, tab: &TabId, viewport: Viewport) -> Result<Arc<LayoutSnapshot>, NativeError>;
 
+    /// `tab`'s document laid out for print: `@media print` styles, pages from its `@page`
+    /// rules and `setup`, each page painted to cells (and pixels when `setup` asks).
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn print(
+        &self,
+        tab: &TabId,
+        setup: bmux_html::PrintSetup,
+    ) -> Result<Vec<bmux_html::PrintedPage>, NativeError>;
+
     /// Deliver `event` (in cells of the latest layout) to `tab`'s document.
     ///
     /// # Errors
@@ -504,6 +516,28 @@ impl TabHost for ThreadTabHost {
             hosted.revision.fetch_add(1, Ordering::Relaxed);
         }
         Ok(outcome)
+    }
+
+    fn print(
+        &self,
+        tab: &TabId,
+        setup: bmux_html::PrintSetup,
+    ) -> Result<Vec<bmux_html::PrintedPage>, NativeError> {
+        profiling::scope!("native_print");
+        let hosted = self.tab(tab)?;
+        // Scripts run on the first layout: print the document they made.
+        let viewport = Viewport::new(80, 24);
+        let snapshot = hosted.document.layout(viewport);
+        if let Some(error) = &snapshot.error
+            && error.kind == ErrorKind::Crashed
+        {
+            return Err(engine_error(error));
+        }
+        hosted
+            .document
+            .paginate(setup)
+            .map(Option::unwrap_or_default)
+            .map_err(|error| engine_error(&error))
     }
 
     fn find(&self, tab: &TabId, query: &str) -> Result<Vec<DocumentMatch>, NativeError> {

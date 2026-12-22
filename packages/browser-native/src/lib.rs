@@ -62,6 +62,12 @@ pub mod visual;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
 pub use bmux_html::{DocumentMatch, FindMatch, ScrollTarget};
+
+/// What printing a tab takes and gives ([`NativeBrowser::print`]).
+pub mod print {
+    pub use bmux_html::models::{CellPixels, ColorScheme};
+    pub use bmux_html::{PrintSetup, PrintedPage};
+}
 pub use extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page, page_is_empty};
 pub use fetch::{
     ContentKind, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
@@ -581,6 +587,27 @@ impl NativeBrowser {
         let mut snapshot = LayoutSnapshot::clone(&snapshot);
         sanitize_snapshot(&mut snapshot);
         Ok(snapshot)
+    }
+
+    /// `tab`'s document laid out for print (see [`TabHost::print`]), with every
+    /// page-controlled string sanitized. Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn print(
+        &self,
+        tab: &TabId,
+        setup: bmux_html::PrintSetup,
+    ) -> Result<Vec<bmux_html::PrintedPage>, NativeError> {
+        let mut pages = self.host.print(tab, setup)?;
+        for page in &mut pages {
+            sanitize_snapshot(&mut page.snapshot);
+            if let Some(name) = &mut page.name {
+                *name = trowser_render::sanitize_terminal_text(name);
+            }
+        }
+        Ok(pages)
     }
 
     /// The matches of `query` (ASCII case-insensitive) anywhere in `tab`'s
