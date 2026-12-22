@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use bmux_html::models::{
     Activation as DocumentActivation, CellRect, DispatchOutcome, ErrorKind, InputEvent, IslandId,
     IslandKind, LayoutSnapshot, NodeId, PagePolicy, PixelSize, RasterImage, RasterIsland, Viewport,
+    WindowEvent,
 };
 use bmux_html::{Document, DocumentMatch, DocumentResponse, HtmlEngine, Page, SnapshotOffsets};
 use switchy_thread::sync::{Mutex, PoisonError};
@@ -240,6 +241,21 @@ pub trait TabHost: Send + Sync {
     ///
     /// * The tab has no document, or the engine has crashed.
     fn location(&self, tab: &TabId) -> Result<String, NativeError>;
+
+    /// Tell `tab`'s scripts about a linked tab (its opener, a message from a tab it is
+    /// linked with, or that one closed) and return what they requested in response.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn window_event(
+        &self,
+        tab: &TabId,
+        event: WindowEvent,
+    ) -> Result<Vec<DocumentActivation>, NativeError> {
+        let _ = (tab, event);
+        Ok(Vec::new())
+    }
 
     /// Drop `tab`'s document. Returns whether it had one.
     fn close(&self, tab: &TabId) -> bool;
@@ -612,6 +628,23 @@ impl TabHost for ThreadTabHost {
             activations,
             next_wake,
         })
+    }
+
+    fn window_event(
+        &self,
+        tab: &TabId,
+        event: WindowEvent,
+    ) -> Result<Vec<DocumentActivation>, NativeError> {
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .window_event(event)
+            .map_err(|error| engine_error(&error))?;
+        hosted.revision.fetch_add(1, Ordering::Relaxed);
+        hosted
+            .document
+            .take_activations()
+            .map_err(|error| engine_error(&error))
     }
 
     fn location(&self, tab: &TabId) -> Result<String, NativeError> {

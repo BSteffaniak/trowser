@@ -89,3 +89,70 @@ fn timer_navigations_come_back_as_activations() {
         outcome.activations
     );
 }
+
+#[test]
+fn linked_tabs_exchange_window_events() {
+    use bmux_html::models::WindowEvent;
+    let (native, opener) = hosted(
+        "<script>window.got = [];\
+         addEventListener('message', (e) => got.push(e.data));\
+         window.w = window.open('popup.html'); w.postMessage('hi', '*');\
+         setTimeout(() => {}, 1);</script>",
+    );
+    let _ = text(&native, &opener);
+    let outcome = native.tick(&opener).expect("tick");
+    let mut posted = None;
+    for activation in outcome.activations {
+        if let Activation::PostMessage { handle, data, .. } = activation {
+            posted = Some((handle, data));
+        }
+    }
+    let (handle, data) = posted.expect("a message for the opened window");
+    assert_eq!(handle, 1);
+    let opened = TabId::new("tab-1");
+    let document = FetchedDocument {
+        headers: Vec::new(),
+        url: "https://fixtures.test/popup.html".to_string(),
+        status: 200,
+        kind: ContentKind::Html,
+        source: "<script>window.got = []; addEventListener('message', (e) => { got.push(e.data); e.source.postMessage('back:' + e.data, '*'); });</script>".to_string(),
+    };
+    native
+        .commit(&opened, &document, HistoryMode::Push, None)
+        .expect("commit");
+    native
+        .window_event(&opened, WindowEvent::Opened)
+        .expect("opened");
+    let replies = native
+        .window_event(
+            &opened,
+            WindowEvent::Message {
+                handle: 0,
+                data,
+                origin: "https://fixtures.test".into(),
+                target_origin: "*".into(),
+            },
+        )
+        .expect("message");
+    let reply = replies
+        .into_iter()
+        .find_map(|activation| match activation {
+            Activation::PostMessage {
+                handle: 0, data, ..
+            } => Some(data),
+            _ => None,
+        })
+        .expect("a reply to the opener");
+    native
+        .window_event(
+            &opener,
+            WindowEvent::Message {
+                handle: 1,
+                data: reply,
+                origin: "https://fixtures.test".into(),
+                target_origin: "*".into(),
+            },
+        )
+        .expect("reply");
+    let _ = text(&native, &opener);
+}

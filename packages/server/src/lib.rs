@@ -5,6 +5,7 @@
 //! Daemon runtime for trowser.
 
 mod visual;
+mod windows;
 
 use visual::RevealMatch;
 
@@ -288,6 +289,11 @@ struct ServerState {
     /// input started without a timer (a script's `fetch`, say) is ticked and
     /// shown.
     visual_settle: BTreeMap<TabId, std::time::Instant>,
+    /// Tabs by the window name a `target` link or `window.open` gave them.
+    window_names: BTreeMap<String, TabId>,
+    /// Linked windows (a tab and the one it opened without `noopener`): each side's
+    /// (tab, window handle in its page) to the other's (see `windows`).
+    window_links: BTreeMap<(TabId, u64), (TabId, u64)>,
 }
 
 impl ServerState {
@@ -862,6 +868,7 @@ impl TrowserServer {
     }
 
     async fn handle_close_tab(&self, tab_id: TabId) -> Response {
+        self.forget_windows(&tab_id).await;
         self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
 
         let mut state = self.state.lock().await;

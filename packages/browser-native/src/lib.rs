@@ -685,6 +685,20 @@ impl NativeBrowser {
         self.host.tick(tab)
     }
 
+    /// Tell `tab`'s scripts about a linked tab ([`WindowEvent`]) and return what they asked
+    /// for in response (see [`TabHost::window_event`]). Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn window_event(
+        &self,
+        tab: &TabId,
+        event: bmux_html::models::WindowEvent,
+    ) -> Result<Vec<bmux_html::models::Activation>, NativeError> {
+        self.host.window_event(tab, event)
+    }
+
     /// Follow a URL change a script made in place (`history.pushState` /
     /// `replaceState`, as single-page apps do when they swap content without
     /// loading a new document): record it as a new history entry of `tab`.
