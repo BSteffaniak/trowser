@@ -248,6 +248,20 @@ fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> 
             let query = VisualQuery { find, images };
             return visual_command(client, request, (cols, rows), base, query, generation);
         }
+        if let BrowserAction::PrintPreview { cols } = action {
+            return bmux_tui_runtime::Command::replace(
+                bmux_tui_runtime::CommandKey::new("browser.navigation"),
+                async move {
+                    Some(match print_preview(&client, cols).await {
+                        Ok(pages) => BrowserMessage::PrintPreview { pages, generation },
+                        Err(error) => BrowserMessage::Failed {
+                            message: error.to_string(),
+                            generation,
+                        },
+                    })
+                },
+            );
+        }
         if let BrowserAction::CloseBackgroundTab(tab_id) = action {
             return bmux_tui_runtime::Command::replace(
                 bmux_tui_runtime::CommandKey::new("browser.navigation"),
@@ -444,6 +458,30 @@ async fn visual_request(
     })
 }
 
+/// The active tab laid out for print on A4 pages scaled to fit `cols` cells (cells twice as
+/// tall as wide), each page painted to cells.
+async fn print_preview(
+    client: &TrowserClient,
+    cols: u16,
+) -> Result<Vec<bmux_html_models::LayoutSnapshot>> {
+    let page = trowser_ipc::PrintSettings::a4(1, 1);
+    let width = u16::try_from(page.page_width.div_ceil(u32::from(cols.max(1))))
+        .unwrap_or(u16::MAX)
+        .max(1);
+    let settings = trowser_ipc::PrintSettings::a4(width, width.saturating_mul(2));
+    match client
+        .send(&Request::Print {
+            tab_id: None,
+            settings,
+        })
+        .await?
+    {
+        Response::Printed { pages } => Ok(pages.into_iter().map(|page| page.snapshot).collect()),
+        Response::Error { message } => anyhow::bail!(message),
+        unexpected => anyhow::bail!("unexpected print response: {unexpected:?}"),
+    }
+}
+
 /// Close a tab other than the active one and list the tabs left.
 async fn close_background_tab(
     client: &TrowserClient,
@@ -521,7 +559,9 @@ async fn execute_action(
             Ok(crate::empty_page("Press Ctrl-T or o to open a page."))
         }
         // Routed through `visual_command` and `close_background_tab`.
-        BrowserAction::Visual { .. } | BrowserAction::CloseBackgroundTab(_) => {
+        BrowserAction::Visual { .. }
+        | BrowserAction::CloseBackgroundTab(_)
+        | BrowserAction::PrintPreview { .. } => {
             anyhow::bail!("not a page navigation")
         }
         BrowserAction::ActivateAction(action_id) => {

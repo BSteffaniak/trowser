@@ -866,6 +866,65 @@ pub fn dom_key(stroke: KeyStroke) -> Option<InputEvent> {
     })
 }
 
+/// Printed pages stacked into one snapshot for print preview.
+///
+/// Each page sits below the previous one with `gap` empty rows between them, under a
+/// one-band index (the preview is read, not edited, so its bands need no finer split).
+#[must_use]
+pub fn stack_pages(pages: &[LayoutSnapshot], gap: u32) -> LayoutSnapshot {
+    use bmux_html_models::Band;
+
+    let shift = |rect: &mut CellRect, by: u32| rect.row += by;
+    let mut out = LayoutSnapshot {
+        title: pages.first().and_then(|page| page.title.clone()),
+        ..LayoutSnapshot::default()
+    };
+    let mut top = 0;
+    for (index, page) in pages.iter().enumerate() {
+        if index > 0 {
+            top += gap;
+        }
+        out.cols = out.cols.max(page.cols);
+        for item in &page.boxes {
+            let mut item = item.clone();
+            shift(&mut item.rect, top);
+            if let Some(clip) = &mut item.clip {
+                shift(clip, top);
+            }
+            out.boxes.push(item);
+        }
+        for rule in &page.rules {
+            let mut rule = *rule;
+            rule.start.row += top;
+            if let Some(clip) = &mut rule.clip {
+                shift(clip, top);
+            }
+            out.rules.push(rule);
+        }
+        for run in &page.runs {
+            let mut run = run.clone();
+            run.origin.row += top;
+            run.link = None;
+            if let Some(clip) = &mut run.clip {
+                shift(clip, top);
+            }
+            out.runs.push(run);
+        }
+        top += page.rows;
+    }
+    out.rows = top.max(1);
+    let all = |len: usize| (0..u32::try_from(len).unwrap_or(u32::MAX)).collect();
+    out.bands = vec![Band {
+        rows: 0..out.rows,
+        boxes: all(out.boxes.len()),
+        rules: all(out.rules.len()),
+        runs: all(out.runs.len()),
+        islands: Vec::new(),
+        signature: u64::from(out.rows) ^ (out.runs.len() as u64).rotate_left(17),
+    }];
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use bmux_html_models::InputEvent;

@@ -60,13 +60,15 @@ pub enum KeyAction {
     NewTab,
     /// Open the browser menu.
     OpenMenu,
+    /// Show (or leave) the print preview: the page laid out on paper.
+    PrintPreview,
     /// Switch to tab 1 to 8, or to the last tab (9).
     SelectTab(u8),
 }
 
 impl KeyAction {
     /// Every bindable action.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::Quit,
         Self::ScrollDown,
         Self::ScrollUp,
@@ -93,6 +95,7 @@ impl KeyAction {
         Self::ToggleHelp,
         Self::NewTab,
         Self::OpenMenu,
+        Self::PrintPreview,
         Self::SelectTab(1),
         Self::SelectTab(2),
         Self::SelectTab(3),
@@ -134,6 +137,7 @@ impl KeyAction {
             Self::ToggleHelp => "toggle_help",
             Self::NewTab => "new_tab",
             Self::OpenMenu => "open_menu",
+            Self::PrintPreview => "print_preview",
             Self::SelectTab(1) => "select_tab_1",
             Self::SelectTab(2) => "select_tab_2",
             Self::SelectTab(3) => "select_tab_3",
@@ -176,6 +180,7 @@ impl KeyAction {
             Self::ToggleHelp => "Keyboard shortcuts",
             Self::NewTab => "New tab",
             Self::OpenMenu => "Menu",
+            Self::PrintPreview => "Print preview",
             Self::SelectTab(9..) => "Last tab",
             Self::SelectTab(_) => "Switch to tab",
         }
@@ -208,9 +213,11 @@ impl KeyAction {
             | Self::NextTab
             | Self::PreviousTab
             | Self::SelectTab(_) => KeyGroup::Tabs,
-            Self::CycleRenderMode | Self::ToggleHelp | Self::OpenMenu | Self::Quit => {
-                KeyGroup::Browser
-            }
+            Self::CycleRenderMode
+            | Self::ToggleHelp
+            | Self::OpenMenu
+            | Self::PrintPreview
+            | Self::Quit => KeyGroup::Browser,
         }
     }
 
@@ -242,6 +249,7 @@ impl KeyAction {
             Self::ToggleHelp => &["?", "f1"],
             Self::NewTab => &["t", "ctrl+t"],
             Self::OpenMenu => &["f10"],
+            Self::PrintPreview => &["p", "ctrl+p"],
             Self::SelectTab(1) => &["alt+1", "ctrl+1"],
             Self::SelectTab(2) => &["alt+2", "ctrl+2"],
             Self::SelectTab(3) => &["alt+3", "ctrl+3"],

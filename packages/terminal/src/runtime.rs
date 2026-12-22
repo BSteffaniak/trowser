@@ -162,6 +162,13 @@ pub enum BrowserMessage {
     },
     /// Time to drop expired toasts.
     ToastTick,
+    /// The active tab laid out for print, for print preview.
+    PrintPreview {
+        /// Its pages, painted to cells.
+        pages: Vec<bmux_html_models::LayoutSnapshot>,
+        /// Request generation, to reject stale completions.
+        generation: u64,
+    },
     /// A browser command failed.
     Failed {
         /// Human-readable failure text.
@@ -226,6 +233,12 @@ pub enum BrowserAction {
     CloseBackgroundTab(trowser_session_models::TabId),
     /// Close every daemon-owned browser tab.
     CloseAllTabs,
+    /// Lay the active native tab out for print on pages `cols` cells wide; answered with
+    /// [`BrowserMessage::PrintPreview`].
+    PrintPreview {
+        /// Body width in cells.
+        cols: u16,
+    },
     /// Visual page mode: lay the active native tab out on `cols` x `rows`
     /// cells (after dispatching any input) and return its frame, as a delta of
     /// `base` when the daemon still has it.
@@ -402,6 +415,8 @@ pub struct BrowserProgram {
     synced_y: u32,
     /// The visual page, once the daemon sent one.
     pub visual: Option<VisualPage>,
+    /// The print preview shown over the page (pages laid out on paper), while open.
+    pub preview: Option<VisualPage>,
     sync: VisualSync,
 }
 
@@ -461,6 +476,7 @@ impl BrowserProgram {
             request_generation: 0,
             synced_y,
             visual: None,
+            preview: None,
             sync: VisualSync::default(),
             preferred_mode: render_mode,
             visual_header: None,
@@ -574,14 +590,20 @@ impl BrowserProgram {
     /// The visual page, when the body shows it.
     #[must_use]
     pub fn shown_visual_page(&self) -> Option<&VisualPage> {
-        self.visual
-            .as_ref()
-            .filter(|_| self.render_mode == RenderMode::Visual)
+        self.preview.as_ref().or_else(|| {
+            self.visual
+                .as_ref()
+                .filter(|_| self.render_mode == RenderMode::Visual)
+        })
     }
 
     /// Paint the document into `body`, remembering the layout for input routing.
     pub fn paint_document(&self, cx: &mut PaintCx<'_, '_>, body: Rect) {
         if body.is_empty() {
+            return;
+        }
+        if let Some(preview) = &self.preview {
+            preview.paint(cx, body, &self.theme);
             return;
         }
         if self.render_mode == RenderMode::Visual
@@ -861,6 +883,10 @@ impl BrowserProgram {
     }
 
     fn handle_unprompted_key(&mut self, stroke: KeyStroke) -> Update<BrowserMessage> {
+        if stroke.key == KeyCode::Escape && self.preview.take().is_some() {
+            self.status.clear();
+            return Update::redraw();
+        }
         if stroke.key == KeyCode::Escape && self.find.open {
             self.find.close();
             return Update::redraw();
@@ -891,6 +917,13 @@ impl BrowserProgram {
         let Some(action) = action else {
             return Update::none();
         };
+        if self.preview.is_some() {
+            return self.preview_key_action(action);
+        }
+        if action == KeyAction::PrintPreview {
+            let cols = content_area(self.layout().body).width.max(1);
+            return self.action(BrowserAction::PrintPreview { cols });
+        }
         if self.visual_active()
             && let Some(update) = self.visual_key_action(action)
         {
@@ -900,6 +933,8 @@ impl BrowserProgram {
             KeyAction::Quit => Update::exit(),
             KeyAction::NewTab => self.focus_omnibox(true),
             KeyAction::OpenMenu => self.open_menu(),
+            // Handled before (the print preview's own keys).
+            KeyAction::PrintPreview => Update::none(),
             KeyAction::SelectTab(number) => self.select_tab(number),
             KeyAction::Reload if self.is_loading() => self.stop_loading(),
             KeyAction::NextTab => self.action(BrowserAction::NextTab),
@@ -1787,6 +1822,72 @@ impl BrowserProgram {
     /// Key actions that mean something else on the visual page: scrolling
     /// and search are local, focus moves through the page's focus targets
     /// and activation goes to the document.
+    /// Daemon tabs changed without the active page changing.
+    fn tabs_updated(
+        &mut self,
+        tabs: Vec<trowser_session_models::TabSummary>,
+    ) -> Update<BrowserMessage> {
+        self.set_tabs(tabs);
+        self.pending_action = None;
+        self.status.clear();
+        self.loading = false;
+        // A layout deferred while the request ran.
+        let update = if std::mem::take(&mut self.sync.refresh)
+            && self.render_mode == RenderMode::Visual
+            && !self.tabs.is_empty()
+        {
+            self.visual_request(VisualRequest::Snapshot)
+        } else {
+            Update::redraw()
+        };
+        self.stop_loading_animation(update)
+    }
+
+    /// Show printed `pages` as the print preview.
+    fn print_preview_loaded(
+        &mut self,
+        pages: &[bmux_html_models::LayoutSnapshot],
+    ) -> Update<BrowserMessage> {
+        self.pending_action = None;
+        self.loading = false;
+        let count = pages.len();
+        let snapshot = crate::visual::stack_pages(pages, 1);
+        self.preview = Some(VisualPage::new(crate::visual::VisualBase {
+            frame: 0,
+            snapshot: std::sync::Arc::new(snapshot),
+        }));
+        self.status = format!(
+            "print preview: {count} page{}, p or Esc to leave",
+            if count == 1 { "" } else { "s" },
+        );
+        let note = self.status.clone();
+        self.notify(note, ToastSeverity::Info);
+        self.stop_loading_animation(Update::redraw())
+    }
+
+    /// Keys while the print preview shows: it scrolls; the preview key, `q` and Esc leave it.
+    fn preview_key_action(&mut self, action: KeyAction) -> Update<BrowserMessage> {
+        let rows = self.visual_rows();
+        let page = i64::from(rows.saturating_sub(2).max(1));
+        let Some(preview) = self.preview.as_mut() else {
+            return Update::none();
+        };
+        match action {
+            KeyAction::ScrollDown => preview.scroll_by(rows, 1),
+            KeyAction::ScrollUp => preview.scroll_by(rows, -1),
+            KeyAction::PageDown => preview.scroll_by(rows, page),
+            KeyAction::PageUp => preview.scroll_by(rows, -page),
+            KeyAction::Top => preview.scroll_to_edge(rows, false),
+            KeyAction::Bottom => preview.scroll_to_edge(rows, true),
+            KeyAction::PrintPreview | KeyAction::Quit => {
+                self.preview = None;
+                self.status.clear();
+            }
+            _ => return Update::none(),
+        }
+        Update::redraw()
+    }
+
     fn visual_key_action(&mut self, action: KeyAction) -> Option<Update<BrowserMessage>> {
         if let Some(event) = self.document_scroll_for(action) {
             return Some(self.visual_input(event));
@@ -2007,6 +2108,7 @@ const fn action_status(action: &BrowserAction) -> &'static str {
         BrowserAction::CloseTab | BrowserAction::CloseBackgroundTab(_) => "closing tab",
         BrowserAction::CloseAllTabs => "closing all tabs",
         BrowserAction::Visual { .. } => "rendering",
+        BrowserAction::PrintPreview { .. } => "laying out pages",
     }
 }
 
@@ -2064,20 +2166,7 @@ impl BrowserProgram {
             RuntimeEvent::Message(BrowserMessage::TabsUpdated { tabs, generation })
                 if generation == self.request_generation =>
             {
-                self.set_tabs(tabs);
-                self.pending_action = None;
-                self.status.clear();
-                self.loading = false;
-                // A layout deferred while the request ran.
-                let update = if std::mem::take(&mut self.sync.refresh)
-                    && self.render_mode == RenderMode::Visual
-                    && !self.tabs.is_empty()
-                {
-                    self.visual_request(VisualRequest::Snapshot)
-                } else {
-                    Update::redraw()
-                };
-                self.stop_loading_animation(update)
+                self.tabs_updated(tabs)
             }
             RuntimeEvent::Message(BrowserMessage::ToastTick) => self.expire_toasts(),
             RuntimeEvent::Message(BrowserMessage::ScrollSynced { page, generation })
@@ -2119,6 +2208,11 @@ impl BrowserProgram {
                 self.visual_loading = None;
                 let update = self.visual_failed(message);
                 self.stop_loading_animation(update)
+            }
+            RuntimeEvent::Message(BrowserMessage::PrintPreview { pages, generation })
+                if generation == self.request_generation =>
+            {
+                self.print_preview_loaded(&pages)
             }
             RuntimeEvent::Message(BrowserMessage::Failed {
                 message,
@@ -2993,6 +3087,39 @@ mod tests {
         // Escape clears the search.
         key(&mut program, KeyCode::Escape);
         assert_eq!(program.visual.as_ref().unwrap().matches, Vec::new());
+    }
+
+    #[test]
+    fn print_preview_shows_the_pages_and_esc_leaves_it() {
+        let (mut program, recorded) = program_with(3);
+        key(&mut program, KeyCode::Char('p'));
+        let asked = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|action| matches!(action, BrowserAction::PrintPreview { .. }));
+        assert!(asked, "p asks for the print layout");
+        let generation = program.request_generation;
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::PrintPreview {
+                pages: vec![visual_snapshot(3), visual_snapshot(2)],
+                generation,
+            }))
+            .unwrap();
+        let preview = program.preview.as_ref().expect("the preview shows");
+        // Two pages stacked with a one-row gap.
+        assert_eq!(preview.snapshot().rows, 3 + 1 + 2);
+        assert_eq!(preview.snapshot().runs.len(), 5);
+        assert!(program.status.contains("2 pages"), "{}", program.status);
+        let buffer = paint(&mut program);
+        let body = program.layout().body;
+        let row: String = (body.x..body.right())
+            .filter_map(|x| buffer.get(bmux_tui::geometry::Point::new(x, body.y)))
+            .map(|cell| cell.symbol.to_string())
+            .collect();
+        assert!(row.contains("visual row 0"), "{row:?}");
+        key(&mut program, KeyCode::Escape);
+        assert!(program.preview.is_none());
     }
 
     #[test]

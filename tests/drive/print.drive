@@ -1,0 +1,25 @@
+# Print preview on a native tab: `p` lays the page out for print (`@media print`
+# styles, `@page` margins and margin boxes, forced page breaks) and shows the pages;
+# Esc leaves the preview.
+#
+#   bmux drive run tests/drive/print.drive --size 100x30
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser --backend native open tests/drive/pages/print.html
+wait --text 'Screen-only line' --timeout 60
+wait --text 'Visual|◧' --timeout 30
+press p
+wait --text 'print preview: 2 pages' --timeout 30
+expect --text 'Printed by trowser'
+expect --text 'First page'
+expect --no-text 'Screen-only line'
+# The second page's top: its print-only paragraph.
+press pagedown*2
+wait --text 'Second page' --timeout 30
+expect --text 'Only on paper'
+press G
+wait --text 'Page 2 of 2' --timeout 30
+press Esc
+wait --text 'Screen-only line' --timeout 30
+expect --no-text 'Only on paper'
+press q
+wait --exit
+expect --exit-code 0

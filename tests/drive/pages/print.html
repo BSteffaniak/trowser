@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Print</title>
+<style>
+  @page { margin: 48px; @top-center { content: "Printed by trowser" } @bottom-center { content: "Page " counter(page) " of " counter(pages) } }
+  @media print { .screen-only { display: none } }
+  @media screen { .print-only { display: none } }
+  section { break-after: page }
+</style>
+</head>
+<body>
+  <p class="screen-only">Screen-only line</p>
+  <section><h1>First page</h1><p>The first section ends with a forced page break.</p></section>
+  <section><h1>Second page</h1><p class="print-only">Only on paper</p></section>
+</body>
+</html>
