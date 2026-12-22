@@ -278,6 +278,11 @@ Runs after J1 step 3, because it depends on the new object layout.
     the same treatment.
   - Each specialized form carries its guard and a miss counter that rewrites the instruction
     back to the generic form.
+  - **As built:** code bytes stay read-only. Specialization lives in the per-function feedback,
+    plus guards checked when each instruction runs, instead of rewriting instructions in place.
+    That keeps compiled code shareable between runtimes (J5). "Protectors" for array iteration
+    are identity checks on use rather than global cells, which keeps them free of pointer
+    tables.
 - **Protectors.** Global "nobody modified X" cells: `Array.prototype` iteration, array
   `Symbol.iterator`, `Promise.prototype.then`, `Object.prototype` element-free. They let
   for-of, spread, destructuring, `await` and the array builtins take fast paths with one check.
