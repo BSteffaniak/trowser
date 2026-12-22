@@ -71,10 +71,19 @@ Gates, in the order they unlock things:
 
 | gate | time | memory | unlocks |
 | --- | --- | --- | --- |
-| **G1 switch** | page turns ≤ 1.0x QuickJS, cold and warm | page peak ≤ 1.0x QuickJS | `bmux_js` becomes the default; QuickJS deleted after one release cycle |
+| **G1 switch** | page turns ≤ 1.0x QuickJS, cold and warm | per-document private memory ≤ 1.0x QuickJS, and resident code plus relocation-dirtied pages ≤ 1.0x QuickJS | `bmux_js` becomes the default; QuickJS deleted after one release cycle |
 | **G2 lead** | beats QuickJS-ng, Hermes and Boa on every page gate and on workload geomean | lowest peak of the whole set on every page gate and workload | "fastest small engine" |
 | **G3 best** | page turns (cold) below V8 `--jitless`; workload geomean within 1.2x of V8 `--jitless` and LLInt | still lowest of the set | "fastest interpreter" on real pages |
 
+- **Memory is judged in two parts.**
+  - Per-document private memory (anonymous and dirty pages that grow while a page runs) is what
+    scales with tabs in the long-lived daemon.
+  - The binary's resident code and the pages its relocations dirty at load are paid once per
+    process, so they have their own leanness target.
+  - Attribution (`bench_engines --peak-sites`) showed that on every small page the remaining
+    gap to QuickJS was executable pages (+1.5–1.7 MB): about 8 MB resident against 6.5 MB, plus
+    about 1.3 MB dirtied by pointer tables in statics. Data memory was already at or below
+    QuickJS on most pages, and mermaid peaked 27 MB lower.
 - **Pages are judged cold.** For a browser, cold page time is the metric that matters, and
   there snapshots, laziness and a small heap beat raw dispatch speed.
 - **G3 is a stretch goal.** V8's and JavaScriptCore's interpreters are generated machine
@@ -223,6 +232,16 @@ and GC stress) and the page gates:
      placeholders, element buffers, strings outside the cage, DOM and web API structures,
      style, layout and paint data, and allocator slack.
    - Cut the largest owners, with each lane taking its own subsystem.
+   - Found so far:
+     - whole-file font reads during indexing (10.4 MB transient, the peak on chart.js, d3 and
+       mermaid);
+     - about 2.4 KB per compiled regexp;
+     - a second source copy in the code cache;
+     - 80-byte string boxes for atoms;
+     - doubling element buffers;
+     - the parser arena's growth while compiling the prelude;
+     - Intl installed on pages that never use it;
+     - pointer tables in builtin statics (about 44 K relocations against about 12 K).
 
 Exit criteria:
 
