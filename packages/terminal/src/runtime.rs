@@ -5,7 +5,8 @@
 //! reflow, resizes and the background re-extractions of scroll syncs.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bmux_html_models::{InputEvent, NodeId};
@@ -1490,6 +1491,22 @@ impl BrowserProgram {
     /// Send a visual request, or queue it behind the one in flight (input
     /// keeps its order; a layout request is merged into the next one).
     fn visual_request(&mut self, request: VisualRequest) -> Update<BrowserMessage> {
+        self.visual_request_drawing(request, Update::redraw())
+    }
+
+    /// Poll for the page's next frame (its timers and scripts run in the
+    /// daemon): nothing changes on screen until the frame arrives.
+    fn visual_poll(&mut self) -> Update<BrowserMessage> {
+        self.visual_request_drawing(VisualRequest::Snapshot, Update::none())
+    }
+
+    /// Send `request` (or queue it behind the one in flight), with `draw` as
+    /// the update to the screen meanwhile.
+    fn visual_request_drawing(
+        &mut self,
+        request: VisualRequest,
+        draw: Update<BrowserMessage>,
+    ) -> Update<BrowserMessage> {
         if let VisualRequest::Input(_) = &request {
             self.sync.semantic_stale = true;
         }
@@ -1500,7 +1517,7 @@ impl BrowserProgram {
             // now (on a resize) would show that page. The new page's
             // arrival asks for its layout.
             self.sync.refresh = true;
-            return Update::redraw();
+            return draw;
         }
         if self.sync.in_flight {
             match request {
@@ -1508,7 +1525,7 @@ impl BrowserProgram {
                 VisualRequest::Input(events) => self.sync.pending.extend(events),
                 VisualRequest::RevealMatch(key) => self.sync.pending_reveal = Some(key),
             }
-            return Update::redraw();
+            return draw;
         }
         let content = content_area(self.layout().body);
         let find = (!self.search_query.is_empty()).then(|| self.search_query.clone());
@@ -1530,12 +1547,12 @@ impl BrowserProgram {
         };
         self.pending_action = Some(action.clone());
         let Some(effect) = self.effect.clone() else {
-            return Update::redraw();
+            return draw;
         };
         self.sync.generation = self.sync.generation.saturating_add(1);
         self.sync.in_flight = true;
         self.sync.refresh = false;
-        Update::redraw().with_command(effect(action, self.sync.generation, self.terminal_size))
+        draw.with_command(effect(action, self.sync.generation, self.terminal_size))
     }
 
     fn visual_input(&mut self, event: InputEvent) -> Update<BrowserMessage> {
@@ -1544,6 +1561,9 @@ impl BrowserProgram {
 
     fn visual_loaded(&mut self, loaded: VisualLoaded) -> Update<BrowserMessage> {
         self.sync.in_flight = false;
+        // The daemon keeps polling a page for a while after input (for its
+        // scripts): a frame that changes nothing shown needs no redraw.
+        let before = self.visual_view();
         let rows = self.visual_rows();
         let visual = self
             .visual
@@ -1597,12 +1617,33 @@ impl BrowserProgram {
         if self.wants_rasters() {
             return self.visual_request(VisualRequest::Snapshot);
         }
+        let redraw = if before.is_some() && before == self.visual_view() {
+            Update::none()
+        } else {
+            Update::redraw()
+        };
         if let Some(wake) = loaded.wake {
             // The page's timers run in the daemon; poll for their frames.
             self.sync.semantic_stale = true;
-            return Update::redraw().with_command(visual_tick(wake, self.sync.generation));
+            return redraw.with_command(visual_tick(wake, self.sync.generation));
         }
-        Update::redraw()
+        redraw
+    }
+
+    /// What the visual page shows (to tell frames that change nothing).
+    fn visual_view(&self) -> Option<VisualView> {
+        let visual = self.visual.as_ref()?;
+        Some(VisualView {
+            snapshot: Arc::clone(&visual.base.snapshot),
+            state: visual.state,
+            typing: visual.typing,
+            matches: visual.matches.clone(),
+            current_match: visual.current_match,
+            rasters: visual.raster_hashes.clone(),
+            status: self.status.clone(),
+            header: self.visual_header.clone(),
+            tabs: self.tabs.len(),
+        })
     }
 
     fn visual_failed(&mut self, message: String) -> Update<BrowserMessage> {
@@ -2199,7 +2240,7 @@ impl BrowserProgram {
                     && !self.sync.in_flight
                     && self.render_mode == RenderMode::Visual =>
             {
-                self.visual_request(VisualRequest::Snapshot)
+                self.visual_poll()
             }
             RuntimeEvent::Message(BrowserMessage::VisualFailed {
                 message,
@@ -2226,6 +2267,33 @@ impl BrowserProgram {
             }
             RuntimeEvent::Message(_) | RuntimeEvent::Timer(_) => Update::none(),
         }
+    }
+}
+
+/// What the visual page shows: equal views draw the same.
+struct VisualView {
+    snapshot: Arc<bmux_html_models::LayoutSnapshot>,
+    state: bmux_html_view::HtmlViewState,
+    typing: bool,
+    matches: Vec<crate::visual::PageMatch>,
+    current_match: Option<usize>,
+    rasters: BTreeMap<bmux_html_models::IslandId, u64>,
+    status: String,
+    header: Option<(String, String)>,
+    tabs: usize,
+}
+
+impl PartialEq for VisualView {
+    fn eq(&self, other: &Self) -> bool {
+        (Arc::ptr_eq(&self.snapshot, &other.snapshot) || self.snapshot == other.snapshot)
+            && self.state == other.state
+            && self.typing == other.typing
+            && self.matches == other.matches
+            && self.current_match == other.current_match
+            && self.rasters == other.rasters
+            && self.status == other.status
+            && self.header == other.header
+            && self.tabs == other.tabs
     }
 }
 

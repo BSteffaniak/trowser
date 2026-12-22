@@ -12,8 +12,8 @@ use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, SessionSnapshot, TabId};
 
 pub use visual::{
-    BandContent, BandUpdate, IslandRaster, VisualFrame, VisualFrameError, VisualHeader,
-    VisualImages, VisualMatch, VisualUpdate, layout,
+    BandContent, BandPatch, BandUpdate, HeaderPatch, IslandRaster, ItemRun, VisualFrame,
+    VisualFrameError, VisualHeader, VisualImages, VisualMatch, VisualUpdate, layout,
 };
 
 /// Current trowser IPC protocol version.
@@ -27,8 +27,10 @@ pub use visual::{
 /// [`Request::NavigateActive`] and each tab's history position
 /// (`TabSummary::history`). Version 10 added matches inside scroll panes:
 /// [`VisualMatch::hidden`] and [`Request::VisualRevealMatch`]. Version 11 added
-/// [`Request::Print`] and [`Response::Printed`].
-pub const PROTOCOL_VERSION: u16 = 11;
+/// [`Request::Print`] and [`Response::Printed`]. Version 12 added patched bands
+/// ([`BandUpdate::Patch`]) and header lists patched from the base frame
+/// ([`HeaderPatch`]).
+pub const PROTOCOL_VERSION: u16 = 12;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1442,4 +1442,191 @@ mod native_tests {
         assert!(text.contains("Item beta"), "{text}");
         assert!(text.contains("Item visit=1"), "{text}");
     }
+
+    /// The bmux.dev docs layout (a full-height flex column with a scrolling sidebar and
+    /// content column) with `sections` content sections (about 13 elements each).
+    fn synthetic_docs(sections: usize) -> String {
+        use std::fmt::Write as _;
+        let mut html = String::from(
+            "<!DOCTYPE html><html style=\"height:100%\"><head><title>Docs</title></head>\
+             <body style=\"height:100%;overflow:auto;margin:0\">\
+             <div style=\"display:flex;flex-direction:column;overflow-y:auto;width:100%;height:100%\">\
+             <header style=\"display:flex;padding:12px;gap:8px\"><a href=\"/\">bmux</a></header>\
+             <main style=\"display:flex;min-height:0;flex-grow:1\">\
+             <aside style=\"overflow-y:auto;width:200px;min-width:200px\">",
+        );
+        for index in 0..sections / 4 {
+            let _ = write!(
+                html,
+                "<a href=\"#s{index}\" style=\"display:block;padding:4px\">Page {index}</a>"
+            );
+        }
+        html.push_str(
+            "</aside><div style=\"overflow-y:auto;min-height:0;flex-grow:1;padding:24px\">\
+             <div id=\"docs-body\">",
+        );
+        for index in 0..sections {
+            let _ = write!(
+                html,
+                "<h2 id=\"s{index}\">Section {index}</h2>\
+                 <div style=\"margin-bottom:16px\">Paragraph {index} with <a href=\"#s{index}\">a \
+                 link</a>, <code>inline code</code> and <strong>some strong text</strong> that \
+                 wraps over several lines at narrow widths.</div>\
+                 <ul><li>One</li><li>Two <em>three</em></li></ul>"
+            );
+        }
+        html.push_str("</div></div></main></div></body></html>");
+        html
+    }
+
+    /// What the frames of scroll steps, an insert and a relayout cost over IPC: encoded
+    /// bytes and daemon time per request, with the band updates they carry, on the bmux.dev
+    /// docs page (`TROWSER_BENCH_DOCS`, a path to its HTML) and a synthetic docs page of
+    /// about 20 000 elements.
+    ///
+    /// ```sh
+    /// TROWSER_BENCH_DOCS=../bmux/packages/html/tests/fixtures/bmuxdev/docs.html \
+    ///   cargo test --release -p trowser_server --features native -- --ignored --nocapture visual_frame_costs
+    /// ```
+    #[tokio::test]
+    #[ignore = "benchmark"]
+    async fn visual_frame_costs() {
+        // A key appends a paragraph to the content column.
+        let script = "<script>document.addEventListener('keydown', () => {\
+            const host = document.getElementById('docs-body') || document.querySelector('main') \
+            || document.body; const p = document.createElement('p'); \
+            p.textContent = 'An inserted paragraph.'; host.appendChild(p); });</script>";
+        let mut pages = vec![("synthetic-20k", synthetic_docs(1500))];
+        if let Some(docs) = std::env::var_os("TROWSER_BENCH_DOCS") {
+            pages.insert(0, ("bmux.dev/docs", std::fs::read_to_string(docs).unwrap()));
+        }
+        for (name, html) in pages {
+            let (server, dir) = native_server(
+                &format!("bench-{}", name.len()),
+                &format!("{html}{script}"),
+                true,
+            )
+            .await;
+            let viewport = ViewportHint::from_terminal_cells(120, 40);
+            let first = visual(
+                &server,
+                Request::VisualSnapshot {
+                    viewport,
+                    base: None,
+                    find: None,
+                    images: None,
+                },
+            )
+            .await;
+            let mut base = (first.frame.generation, first.frame.apply(None).unwrap());
+            println!(
+                "{name}: first frame {} bytes, {} bands",
+                bmux_codec::to_vec(&first).unwrap().len(),
+                first.frame.bands.len()
+            );
+            let cases: [(&str, Vec<InputEvent>, ViewportHint); 4] = [
+                ("scroll line", vec![scroll(1)], viewport),
+                ("scroll page", vec![scroll_page()], viewport),
+                (
+                    "insert",
+                    vec![InputEvent::Key {
+                        key: "x".to_string(),
+                        modifiers: Modifiers::default(),
+                    }],
+                    viewport,
+                ),
+                (
+                    "relayout",
+                    Vec::new(),
+                    ViewportHint::from_terminal_cells(100, 40),
+                ),
+            ];
+            for (case, events, at) in cases {
+                if std::env::var("TROWSER_BENCH_CASE").is_ok_and(|only| only != case) {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                let mut times = Vec::new();
+                let mut kinds = [0_usize; 4];
+                let steps = std::env::var("TROWSER_BENCH_STEPS")
+                    .ok()
+                    .and_then(|steps| steps.parse().ok())
+                    .unwrap_or(20);
+                for step in 0..steps {
+                    // Relayouts alternate between two widths.
+                    let at = if step % 2 == 0 { at } else { viewport };
+                    let start = std::time::Instant::now();
+                    let update = visual(&server, frame_request(&events, at, base.0)).await;
+                    times.push(start.elapsed());
+                    bytes.push(bmux_codec::to_vec(&update).unwrap().len());
+                    for band in &update.frame.bands {
+                        kinds[match band {
+                            BandUpdate::Keep(_) => 0,
+                            BandUpdate::Paint(_) => 1,
+                            BandUpdate::Shift { .. } => 2,
+                            BandUpdate::Patch(_) => 3,
+                        }] += 1;
+                    }
+                    let snapshot = update.frame.apply(Some(&base.1)).unwrap();
+                    base = (update.frame.generation, snapshot);
+                }
+                times.sort_unstable();
+                bytes.sort_unstable();
+                println!(
+                    "{name:<14} {case:<12} median {:>9.2?} {:>6} bytes (max {:>6}), bands per \
+                     frame: keep {} paint {} shift {} patch {}",
+                    times[times.len() / 2],
+                    bytes[bytes.len() / 2],
+                    bytes[bytes.len() - 1],
+                    kinds[0] / steps,
+                    kinds[1] / steps,
+                    kinds[2] / steps,
+                    kinds[3] / steps,
+                );
+            }
+            drop(server);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// `events` for the frame based on `base`, or a snapshot at `viewport`
+    /// without events.
+    fn frame_request(events: &[InputEvent], viewport: ViewportHint, base: u64) -> Request {
+        if events.is_empty() {
+            Request::VisualSnapshot {
+                viewport,
+                base: Some(base),
+                find: None,
+                images: None,
+            }
+        } else {
+            Request::VisualInput {
+                events: events.to_vec(),
+                viewport,
+                base: Some(base),
+                find: None,
+                images: None,
+            }
+        }
+    }
+
+    /// One line down in the document's main scroller.
+    const fn scroll(rows: i32) -> InputEvent {
+        InputEvent::Scroll {
+            point: None,
+            delta_cols: 0,
+            delta_rows: rows,
+            granularity: trowser_ipc::layout::ScrollGranularity::Line,
+        }
+    }
+
+    /// One page down in the document's main scroller.
+    const fn scroll_page() -> InputEvent {
+        InputEvent::Scroll {
+            point: None,
+            delta_cols: 0,
+            delta_rows: 1,
+            granularity: trowser_ipc::layout::ScrollGranularity::Page,
+        }
+    }
 }
