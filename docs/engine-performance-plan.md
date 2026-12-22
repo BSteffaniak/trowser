@@ -198,6 +198,16 @@ and GC stress) and the page gates:
    - Opportunistic evacuation of fragmented regions during full collections.
    - Collection pacing driven by the survival rate and an optional memory-pressure signal from
      the host (a background tab collects and shrinks).
+8. **Cell relocation** (the prerequisite for evacuation in steps 6–7 and for restoring a realm
+   image in J5).
+   - A fix-up visitor, `relocate_cell`, rewrites the few raw addresses a cell holds (its
+     `SlotVec` and `CellBox` pointers, `PackedSlot` accessor addresses, `EnvSlots`) when the
+     cell moves or is restored. Property access keeps absolute pointers and pays nothing.
+     Cage-relative pointers were rejected: they would add an indirection to every slot read.
+   - Evacuation runs only at safepoints with no native frames on the Rust stack, so builtins
+     keep plain `Gc` locals; other collections stay non-moving.
+   - `ResolveRef`'s environment-index registers follow, and the private-element and host weak
+     tables are re-keyed by cell rather than by address.
 
 Exit criteria:
 
@@ -324,6 +334,22 @@ Exit criteria:
   - Writes to a shared object copy it into the document's heap on first write, through the same
     write barrier.
   - New documents start in well under a millisecond and use only their own mutable part.
+- **Order of work** (measured: a document in a warm process costs about 30 M instructions for
+  scripts, against 6 M for the same page with scripts off).
+  1. Per-code dirtiness for the code cache (done): only code a runtime compiled lazy
+     functions in is serialized again when it drops.
+  2. The prelude's compiled code shared between runtimes (needs read-only code: J2's feedback,
+     quickened state and slack tracking moved out of `FunctionCode`), on a frozen atom base
+     every runtime of the process starts from.
+  3. An in-process image first: the first realm of a process is captured after the prelude's
+     definitions stage and later documents restore it (a copy of its regions at the same
+     offsets plus relocations; restored cells are old and immortal). Host natives become
+     identifiers that read the document's state from a per-realm slot, and the prelude splits
+     into definitions and a per-document attach stage. Build-time embedding (`build.rs`, off
+     by default) only for cold command-line startup, if measured worthwhile.
+  4. Sharing the image's pages between documents only if a later design keeps image cells
+     free of raw pointers (relocation fix-ups dirty the pages), with image marks in a side
+     bitmap. Until then each document gets its own copy.
 - **Lazy builtins.** Builtin function objects that are not in the snapshot's hot set are
   created on first access.
 - **Bytecode flushing.** In long-lived tabs, functions that have not run for a while drop their
