@@ -208,6 +208,21 @@ and GC stress) and the page gates:
      keep plain `Gc` locals; other collections stay non-moving.
    - `ResolveRef`'s environment-index registers follow, and the private-element and host weak
      tables are re-keyed by cell rather than by address.
+   - **Status:** `relocate_cell` and `adopt_regions` (immortal image regions) are done.
+     Evacuation itself is deferred because measurement says it doesn't pay:
+     - the shipped collector (step 6) is generational but non-moving, with a sticky mark bit
+       and a remembered set, and it meets the pause targets without moving cells;
+     - the cage is 1.0–1.7x the live cell bytes;
+     - allocation is about 4% of splay's cycles;
+     - on pages the cell heap is a tenth of process peak or less (mermaid: 8.7 MB of 79 MB).
+
+     Revisit it when a workload shows fragmentation. Page peak memory is mostly outside the
+     cell heap, and the work goes there instead (J1 step 9).
+9. **Page peak outside the cell heap.**
+   - Attribute every page's process peak by owner: compiled code and its tables and
+     placeholders, element buffers, strings outside the cage, DOM and web API structures,
+     style, layout and paint data, and allocator slack.
+   - Cut the largest owners, with each lane taking its own subsystem.
 
 Exit criteria:
 
