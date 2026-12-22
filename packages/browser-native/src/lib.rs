@@ -663,6 +663,21 @@ impl NativeBrowser {
         self.host.scroll_to_anchor(tab, fragment)
     }
 
+    /// Lay out and list only the root content on document rows `rows` of
+    /// `tab`'s document from its next layout on (what the view shows), or all
+    /// of it (`None`).
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn set_root_window(
+        &self,
+        tab: &TabId,
+        rows: Option<std::ops::Range<u32>>,
+    ) -> Result<(), NativeError> {
+        self.host.set_root_window(tab, rows)
+    }
+
     /// Deliver visual-mode input to `tab`'s document: hit testing, default
     /// actions, focus, text editing and script listeners run in the engine.
     /// Links, form submissions and script navigation come back as

@@ -57,6 +57,11 @@ pub struct VisualHeader {
     pub scroll_containers: Vec<ScrollContainer>,
     /// The lists sent as patches of the base frame's (left empty above).
     pub patch: HeaderPatch,
+    /// The document rows whose root content the frame lists (around the view the
+    /// request gave), or `None` for every row.
+    pub root_rows: Option<Range<u32>>,
+    /// Whether the document's layout goes on below what the frame lists.
+    pub pending: bool,
 }
 
 /// The header lists of a delta frame sent as patches of the base frame's:
@@ -804,6 +809,8 @@ fn header(
             snapshot.scroll_containers.clone()
         },
         patch,
+        root_rows: snapshot.root_rows.clone(),
+        pending: snapshot.pending,
     }
 }
 
@@ -988,6 +995,8 @@ impl VisualFrame {
             error: header.error,
             streaming: header.streaming,
             scroll_containers: header.scroll_containers,
+            root_rows: header.root_rows,
+            pending: header.pending,
             ..LayoutSnapshot::default()
         };
         let mut previous = Band::default();

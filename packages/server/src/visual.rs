@@ -452,10 +452,16 @@ impl TrowserServer {
         let (tick, snapshot, moved, found) = {
             let (native, tab) = (Arc::clone(&native), tab_id.clone());
             let (cols, rows) = (viewport.width_cells, viewport.height_cells);
+            let scroll_row = viewport.scroll_row;
             run_blocking(move || {
                 let tick = native.tick(&tab)?;
                 // A single-page app may have moved to a new URL in place.
                 let moved = native.sync_script_location(&tab)?;
+                // Only the root content around the client's view.
+                native.set_root_window(
+                    &tab,
+                    scroll_row.map(|row| row..row.saturating_add(u32::from(rows))),
+                )?;
                 let snapshot = native.visual_layout(&tab, cols, rows)?;
                 // Matches anywhere in the document, inside scroll panes too.
                 let found = match &find {
@@ -467,21 +473,18 @@ impl TrowserServer {
             .await?
         };
         let snapshot = Arc::new(snapshot);
-        let matches = found
-            .into_iter()
-            .map(|found| VisualMatch {
-                hidden: !found.shown(),
-                context: found.found.context,
-                source: found.found.source,
-                rects: found.found.rects,
-            })
-            .collect();
+        let matches = found.into_iter().map(visual_match).collect();
         let rasters = match result.images.take() {
             Some(images) => draw_islands(Arc::clone(&native), tab_id, &snapshot, images).await,
             None => Vec::new(),
         };
         let mut state = self.state.lock().await;
-        let wake_ms = settle_wake(&state, tab_id, tick.next_wake);
+        // A layout that stopped below the view goes on at the next frame.
+        let wake_ms = if snapshot.pending {
+            Some(poll_after(Duration::ZERO))
+        } else {
+            settle_wake(&state, tab_id, tick.next_wake)
+        };
         follow_moved_location(&mut state, tab_id, moved, snapshot.title.as_deref());
         state.next_visual_generation = state.next_visual_generation.saturating_add(1);
         if !tick.activations.is_empty() {
@@ -789,6 +792,16 @@ fn follow_moved_location(
             title.clone_into(&mut tab.title);
         }
         tab.semantic_stale = true;
+    }
+}
+
+/// A find match in the document as the client gets it.
+fn visual_match(found: trowser_browser_native::DocumentMatch) -> VisualMatch {
+    VisualMatch {
+        hidden: !found.shown(),
+        context: found.found.context,
+        source: found.found.source,
+        rects: found.found.rects,
     }
 }
 
@@ -1154,6 +1167,53 @@ mod native_tests {
             snapshot.runs.iter().any(|run| run.text.contains("needle")),
             "the pane shows the match"
         );
+        drop(server);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn frames_list_the_root_rows_around_the_view() {
+        let lines = (0..400).fold(String::new(), |mut lines, i| {
+            let _ = std::fmt::Write::write_fmt(&mut lines, format_args!("<p>Line {i}</p>"));
+            lines
+        });
+        let (server, dir) = native_server("visual-window", &lines, false).await;
+        let at = |scroll_row| ViewportHint {
+            scroll_row,
+            ..ViewportHint::from_terminal_cells(60, 20)
+        };
+        let request = |scroll_row| Request::VisualSnapshot {
+            viewport: at(scroll_row),
+            base: None,
+            find: None,
+            images: None,
+        };
+        let whole = visual(&server, request(None))
+            .await
+            .frame
+            .apply(None)
+            .unwrap();
+        let top = visual(&server, request(Some(0))).await;
+        let snapshot = top.frame.apply(None).unwrap();
+        let listed = snapshot.root_rows.clone().expect("a window");
+        assert!(listed.end < whole.rows, "{listed:?} of {}", whole.rows);
+        assert!(snapshot.runs.len() < whole.runs.len());
+        // Lower down: the rows around the view, as the whole frame has them.
+        let low = visual(&server, request(Some(300)))
+            .await
+            .frame
+            .apply(None)
+            .unwrap();
+        let rows = |snapshot: &trowser_ipc::layout::LayoutSnapshot| -> Vec<String> {
+            snapshot
+                .runs
+                .iter()
+                .filter(|run| (300..320).contains(&run.origin.row))
+                .map(|run| run.text.clone())
+                .collect()
+        };
+        assert_eq!(rows(&low), rows(&whole));
+        assert_ne!(rows(&low).len(), 0);
         drop(server);
         let _ = std::fs::remove_dir_all(dir);
     }

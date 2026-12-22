@@ -197,6 +197,19 @@ pub trait TabHost: Send + Sync {
         fragment: &str,
     ) -> Result<Option<CellRect>, NativeError>;
 
+    /// Lay out and list only the root content on document rows `rows` of
+    /// `tab`'s document (what the view shows; see
+    /// `bmux_html::Document::set_root_window`), or all of it (`None`).
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn set_root_window(
+        &self,
+        tab: &TabId,
+        rows: Option<std::ops::Range<u32>>,
+    ) -> Result<(), NativeError>;
+
     /// The value of attribute `name` of element `node` in `tab`'s document.
     ///
     /// # Errors
@@ -597,6 +610,18 @@ impl TabHost for ThreadTabHost {
         hosted
             .document
             .scroll_to_anchor(fragment)
+            .map_err(|error| engine_error(&error))
+    }
+
+    fn set_root_window(
+        &self,
+        tab: &TabId,
+        rows: Option<std::ops::Range<u32>>,
+    ) -> Result<(), NativeError> {
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .set_root_window(rows)
             .map_err(|error| engine_error(&error))
     }
 

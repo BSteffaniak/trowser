@@ -257,6 +257,9 @@ pub enum BrowserAction {
         /// The islands whose pixels the frame should carry (clients that can
         /// show images).
         images: Option<RasterWant>,
+        /// The document row the view starts at (the daemon lists the root
+        /// content around it).
+        scroll_row: Option<u32>,
     },
 }
 
@@ -1542,6 +1545,7 @@ impl BrowserProgram {
             cols: content.width.max(1),
             rows: content.height.max(1),
             base: self.visual.as_ref().map(|visual| visual.base.clone()),
+            scroll_row: self.visual.as_ref().map(|visual| visual.state.scroll_row),
             find,
             images,
         };
@@ -1681,10 +1685,29 @@ impl BrowserProgram {
     /// After scrolling the visual page: ask for the pixels of islands that
     /// came into view.
     fn fetch_rasters_after(&mut self, update: Update<BrowserMessage>) -> Update<BrowserMessage> {
-        if self.wants_rasters() {
+        if self.wants_rasters() || self.wants_window() {
             return self.visual_request(VisualRequest::Snapshot);
         }
         update
+    }
+
+    /// Whether the view scrolled near the edge of the root content rows the
+    /// frame lists (the daemon lists those around the view): ask for the rows
+    /// around it now, before it reaches rows the frame leaves out.
+    fn wants_window(&self) -> bool {
+        let rows = self.visual_rows().max(1);
+        let Some(visual) = self.visual.as_ref() else {
+            return false;
+        };
+        let snapshot = &visual.base.snapshot;
+        let Some(listed) = snapshot.root_rows.as_ref() else {
+            return false;
+        };
+        let top = visual.state.scroll_row;
+        let bottom = top.saturating_add(rows);
+        let slack = rows / 2;
+        (listed.start > 0 && top < listed.start.saturating_add(slack))
+            || (listed.end < snapshot.rows && bottom.saturating_add(slack) > listed.end)
     }
 
     /// The document scroll a scrolling key means on a page that scrolls

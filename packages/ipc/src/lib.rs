@@ -29,8 +29,9 @@ pub use visual::{
 /// [`VisualMatch::hidden`] and [`Request::VisualRevealMatch`]. Version 11 added
 /// [`Request::Print`] and [`Response::Printed`]. Version 12 added patched bands
 /// ([`BandUpdate::Patch`]) and header lists patched from the base frame
-/// ([`HeaderPatch`]).
-pub const PROTOCOL_VERSION: u16 = 12;
+/// ([`HeaderPatch`]). Version 13 added windowed visual frames
+/// ([`ViewportHint::scroll_row`]).
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +68,11 @@ pub struct ViewportHint {
     pub width_cells: u16,
     /// Terminal height in cells.
     pub height_cells: u16,
+    /// For visual frames: the document row the client's view of the page starts at. The
+    /// daemon then lays out and lists the root content the view shows, with a margin
+    /// (`LayoutSnapshot::root_rows`), instead of the whole document; ask again (with the new
+    /// row) before scrolling past it. `None`: the whole document.
+    pub scroll_row: Option<u32>,
 }
 
 impl ViewportHint {
@@ -76,6 +82,7 @@ impl ViewportHint {
         Self {
             width_cells,
             height_cells,
+            scroll_row: None,
         }
     }
 

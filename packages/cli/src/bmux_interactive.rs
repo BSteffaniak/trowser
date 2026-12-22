@@ -243,9 +243,14 @@ fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> 
             base,
             find,
             images,
+            scroll_row,
         } = action
         {
-            let query = VisualQuery { find, images };
+            let query = VisualQuery {
+                find,
+                images,
+                scroll_row,
+            };
             return visual_command(client, request, (cols, rows), base, query, generation);
         }
         if let BrowserAction::PrintPreview { cols } = action {
@@ -333,6 +338,8 @@ struct VisualQuery {
     find: Option<String>,
     /// The islands whose pixels it carries.
     images: Option<RasterWant>,
+    /// The document row the view starts at.
+    scroll_row: Option<u32>,
 }
 
 /// One visual-mode request: input and/or a layout of the active native tab,
@@ -371,12 +378,19 @@ async fn visual_request(
     base: Option<VisualBase>,
     query: VisualQuery,
 ) -> Result<VisualLoaded> {
-    let VisualQuery { find, images } = query;
+    let VisualQuery {
+        find,
+        images,
+        scroll_row,
+    } = query;
     let images = images.map(|images| VisualImages {
         want: images.want,
         held: images.held,
     });
-    let viewport = ViewportHint::from_terminal_cells(cols, rows);
+    let viewport = ViewportHint {
+        scroll_row,
+        ..ViewportHint::from_terminal_cells(cols, rows)
+    };
     let base_frame = base.as_ref().map(|base| base.frame);
     let request = match request {
         VisualRequest::Snapshot => Request::VisualSnapshot {

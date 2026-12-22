@@ -461,6 +461,7 @@ const fn config_viewport_hint(config: &TrowserConfig) -> ViewportHint {
     ViewportHint {
         width_cells: config.render.max_width,
         height_cells: 40,
+        scroll_row: None,
     }
 }
 
