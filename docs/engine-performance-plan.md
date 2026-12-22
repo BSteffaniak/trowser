@@ -435,6 +435,13 @@ script time in binding code, measured by the J0 profile.
     `bmux_js` and QuickJS (later V8 `--jitless`) and compares outputs.
   - A GC-stress fuzzer collects at every allocation.
   - A bytecode-mutation fuzzer runs against the verifier.
+- **Bounded native loops.**
+  - Every native loop whose trip count comes from script (array lengths, repeat counts,
+    spread, `apply`) charges the step budget and checks the interrupt, the deadline and the
+    heap bound.
+  - Before this, `[...a]` with `a.length = 2**32 - 1` grew without bound, and the
+    differential fuzzer found it.
+  - The fuzzers run every program under heap, step and wall-clock limits.
 - **Symbol collection and id reuse.** Atoms and shapes get generation-tagged ids, so freed ids
   can be reused safely.
 
@@ -479,6 +486,33 @@ Exit criteria:
 | engine work per scroll step on a 20 000-element page | under 1 ms (from about 100 ms) |
 | scroll step on bmux.dev/docs | under 0.2 ms |
 | relayout after a small DOM change | cost grows with the changed subtree |
+
+**Status:** items 1–6 are done. Also done:
+- the root row window (protocol 13);
+- progressive and parallel layout;
+- `content-visibility`, with spec relevance, containment, remembered sizes and the state
+  event;
+- CSS counters;
+- deferred display lists.
+
+Windowed pages relayout in 0.2–2 ms.
+
+Next steps:
+7. **No eager whole-document snapshot.**
+   - Whole-document queries (find, focus order, anchors, links, print, the accessibility
+     export) run lazily over the display list and fragment tree, and project only what they
+     return.
+   - `full_snapshot` becomes a versioned, band-on-demand API in `bmux_html_models`.
+   - Target: whole-document queries on a 20 000-element page cost close to the windowed
+     relayout.
+   - This replaces the earlier "whole-document new-width step under 40 ms" goal. Every
+     consumer lays out against a root window, and the measured floor of eager whole-document
+     work was layout plus projection, about 160 ms.
+8. **Layout speed at a new width.**
+   - Instrument the layout stages.
+   - Raise shaping-cache hit rates, and cache line-break opportunities per text node.
+   - Cut the roughly 310 K allocations per 20 000-node layout several-fold.
+   - Target: well under 40 ms per new-width layout of 20 000 nodes.
 
 ## Track R: remaining gaps
 
