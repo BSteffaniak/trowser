@@ -67,7 +67,10 @@ impl TrowserServer {
             }
             tab
         } else {
-            match Box::pin(self.open_url(url.clone(), None, None, None)).await {
+            // On the opener's engine: linked pages message each other in native tabs.
+            let backend = (self.tab_engine(opener).await == crate::TabEngine::Native)
+                .then_some(trowser_ipc::BackendPreference::Native);
+            match Box::pin(self.open_url(url.clone(), None, None, backend)).await {
                 Response::Opened { tab_id } => tab_id,
                 Response::Error { message } => {
                     return format!("could not open {url} in a new tab: {message}");
@@ -146,6 +149,7 @@ impl TrowserServer {
         let peers: Vec<(TabId, u64)> = {
             let mut state = self.state.lock().await;
             state.window_names.retain(|_, tab| tab != closed);
+            state.hidden_tabs.remove(closed);
             let ours: Vec<(TabId, u64)> = state
                 .window_links
                 .keys()
@@ -191,16 +195,32 @@ impl TrowserServer {
         else {
             return;
         };
+        self.route_window_activations(tab, activations, depth).await;
+    }
+
+    /// Carry out what `tab`'s page asked for outside input: messages and closes of linked
+    /// windows now, everything else at the tab's next visual request.
+    pub(crate) async fn route_window_activations(
+        &self,
+        tab: &TabId,
+        activations: Vec<Activation>,
+        depth: u32,
+    ) {
         let mut pending = Vec::new();
         for activation in activations {
+            // Order matters (a window.open, then a message to it): once something waits for
+            // the visual request, what follows waits with it.
+            if !pending.is_empty() {
+                pending.push(activation);
+                continue;
+            }
             match activation {
                 Activation::PostMessage {
                     handle,
                     data,
                     target_origin,
                 } => {
-                    self.post_to_window(tab, handle, data, target_origin, depth)
-                        .await;
+                    Box::pin(self.post_to_window(tab, handle, data, target_origin, depth)).await;
                 }
                 Activation::CloseWindow { handle } => self.close_window(tab, handle).await,
                 other => pending.push(other),
@@ -214,6 +234,21 @@ impl TrowserServer {
                 .entry(tab.clone())
                 .or_default()
                 .extend(pending);
+        }
+    }
+
+    /// `tab` loaded a new document: if it was opened by another tab, its new page's
+    /// `window.opener` is that tab again (the opener survives navigation of the opened
+    /// context; only its window objects are new).
+    pub(crate) async fn relink_opened(&self, tab: &TabId) {
+        let opened = self
+            .state
+            .lock()
+            .await
+            .window_links
+            .contains_key(&(tab.clone(), 0));
+        if opened {
+            self.window_event(tab, WindowEvent::Opened, 0).await;
         }
     }
 }

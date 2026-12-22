@@ -685,6 +685,22 @@ impl NativeBrowser {
         self.host.tick(tab)
     }
 
+    /// Tell `tab`'s scripts the tab is hidden (in the background) or shown (see
+    /// [`TabHost::set_hidden`]). Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn set_hidden(&self, tab: &TabId, hidden: bool) -> Result<(), NativeError> {
+        self.host.set_hidden(tab, hidden)
+    }
+
+    /// The tabs that hold a native document.
+    #[must_use]
+    pub fn native_tabs(&self) -> Vec<TabId> {
+        self.host.tabs()
+    }
+
     /// Tell `tab`'s scripts about a linked tab ([`WindowEvent`]) and return what they asked
     /// for in response (see [`TabHost::window_event`]). Blocks on the document worker.
     ///

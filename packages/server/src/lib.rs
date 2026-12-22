@@ -291,6 +291,8 @@ struct ServerState {
     visual_settle: BTreeMap<TabId, std::time::Instant>,
     /// Tabs by the window name a `target` link or `window.open` gave them.
     window_names: BTreeMap<String, TabId>,
+    /// Native tabs told they are hidden (background tabs, ticked slowly).
+    hidden_tabs: BTreeSet<TabId>,
     /// Linked windows (a tab and the one it opened without `noopener`): each side's
     /// (tab, window handle in its page) to the other's (see `windows`).
     window_links: BTreeMap<(TabId, u64), (TabId, u64)>,
@@ -1712,7 +1714,9 @@ impl TrowserServer {
         let native = self.native_browser().await?;
         let document = native.fetch(url).await?;
         let tab = tab_id.clone();
-        run_blocking(move || native.commit(&tab, &document, history, viewport)).await
+        let page = run_blocking(move || native.commit(&tab, &document, history, viewport)).await?;
+        self.relink_opened(tab_id).await;
+        Ok(page)
     }
 
     async fn native_traverse(

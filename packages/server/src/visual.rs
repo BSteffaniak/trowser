@@ -38,6 +38,8 @@ const TICK_LEASE: Duration = Duration::from_secs(5);
 /// The shortest gap between two ticks of the focused visual tab, which
 /// bounds the CPU a busy animation loop costs (about 30 ticks a second).
 const MIN_TICK_INTERVAL: Duration = Duration::from_millis(33);
+/// How often background tabs are ticked: their timers run at most this often.
+const BACKGROUND_TICK: Duration = Duration::from_secs(1);
 /// The shortest and longest delay the client is told to wait before asking
 /// for the next frame of a document with scheduled timers.
 const MIN_POLL: Duration = Duration::from_millis(100);
@@ -428,7 +430,11 @@ impl TrowserServer {
         let native = self.native_browser().await?;
         let document = native.submit(submission).await?;
         let tab = tab_id.clone();
-        run_blocking(move || native.commit(&tab, &document, HistoryMode::Push, viewport)).await
+        let page =
+            run_blocking(move || native.commit(&tab, &document, HistoryMode::Push, viewport))
+                .await?;
+        self.relink_opened(tab_id).await;
+        Ok(page)
     }
 
     /// Lay the tab out and build its frame against `base` when the daemon
@@ -570,6 +576,8 @@ impl TrowserServer {
         if !self.ticker.started.swap(true, Ordering::SeqCst) {
             let server = self.clone();
             tokio::spawn(async move { server.run_visual_ticker().await });
+            let server = self.clone();
+            tokio::spawn(async move { server.run_background_ticker().await });
         }
         self.ticker.wake.notify_one();
     }
@@ -614,6 +622,52 @@ impl TrowserServer {
         }
     }
 
+    /// Keep background native tabs running: once every [`BACKGROUND_TICK`], each native tab
+    /// other than the one a client shows is told it is hidden (its animation frames pause)
+    /// and ticked, so its timers, microtasks and messages run, throttled as browsers throttle
+    /// background tabs. The shown tab is told it shows again.
+    async fn run_background_ticker(self) {
+        loop {
+            tokio::time::sleep(BACKGROUND_TICK).await;
+            let Ok(native) = self.native_browser().await else {
+                continue;
+            };
+            let shown = self.ticking_tab().await.map(|(tab, _)| tab);
+            let (background, unhide) = {
+                let mut state = self.state.lock().await;
+                let unhide = shown
+                    .as_ref()
+                    .filter(|tab| state.hidden_tabs.remove(*tab))
+                    .cloned();
+                let mut background = Vec::new();
+                for tab in native.native_tabs() {
+                    let awake = state
+                        .tabs
+                        .get(&tab)
+                        .is_some_and(|entry| !entry.lifecycle.is_sleeping());
+                    if awake && Some(&tab) != shown.as_ref() {
+                        let newly = state.hidden_tabs.insert(tab.clone());
+                        background.push((tab, newly));
+                    }
+                }
+                drop(state);
+                (background, unhide)
+            };
+            if let Some(tab) = unhide {
+                let native = Arc::clone(&native);
+                let _ = run_blocking(move || native.set_hidden(&tab, false)).await;
+            }
+            for (tab, newly) in background {
+                if newly {
+                    let native = Arc::clone(&native);
+                    let hide = tab.clone();
+                    let _ = run_blocking(move || native.set_hidden(&hide, true)).await;
+                }
+                let _ = self.tick_tab(&tab).await;
+            }
+        }
+    }
+
     /// Run `tab_id`'s due timers, remember what they asked for, and return
     /// how long until the document is due again.
     async fn tick_tab(&self, tab_id: &TabId) -> TabResult<Option<Duration>> {
@@ -629,14 +683,10 @@ impl TrowserServer {
         {
             tab.semantic_stale = true;
         }
-        if !outcome.activations.is_empty() {
-            state
-                .visual_pending
-                .entry(tab_id.clone())
-                .or_default()
-                .extend(outcome.activations);
-        }
         drop(state);
+        // Messages to linked tabs go now; the rest waits for the tab's next visual request.
+        self.route_window_activations(tab_id, outcome.activations, 0)
+            .await;
         Ok(outcome.next_wake)
     }
 
@@ -919,6 +969,98 @@ mod native_tests {
             .store_page_state_with(tab, page, Some(TabEngine::Native))
             .await;
         (server, dir)
+    }
+
+    fn page_text(server_native: &trowser_browser_native::NativeBrowser, tab: &TabId) -> String {
+        server_native
+            .visual_layout(tab, 60, 10)
+            .expect("layout")
+            .runs
+            .iter()
+            .map(|run| run.text.clone())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Tabs linked by `window.open`: messages both ways through the daemon, a named
+    /// target reusing its tab, and closing one tab setting `closed` in the other.
+    #[cfg(feature = "native-scripts")]
+    #[tokio::test]
+    async fn linked_tabs_message_through_the_daemon() {
+        let (server, dir) = native_server(
+            "windows",
+            "<p id=out>none</p><p id=closed>open</p><script>\
+             const out = document.getElementById('out');\
+             addEventListener('message', (e) => { out.textContent = 'got ' + e.data; });\
+             window.popup = window.open('popup.html', 'pop');\
+             popup.postMessage('hello', '*');\
+             setInterval(() => { document.getElementById('closed').textContent = popup.closed ? 'closed' : 'open'; }, 5);\
+             </script>",
+            true,
+        )
+        .await;
+        std::fs::write(
+            dir.join("popup.html"),
+            "<p id=in>waiting</p><script>\
+             addEventListener('message', (e) => {\
+               document.getElementById('in').textContent = 'popup got ' + e.data;\
+               e.source.postMessage('reply to ' + e.data, '*');\
+             });</script>",
+        )
+        .unwrap();
+        let opener = TabId::new("tab-0");
+        // The harness opened tab-0 without allocating its id.
+        server.state.lock().await.next_tab_id = 1;
+        let viewport = ViewportHint::from_terminal_cells(60, 10);
+        let _ = server
+            .handle_request(Request::VisualSnapshot {
+                viewport,
+                base: None,
+                find: None,
+                images: None,
+            })
+            .await;
+        // The opener's load-time requests (open, then post) wait for its next visual request.
+        let _ = server.tick_tab(&opener).await;
+        let _ = server
+            .handle_request(Request::VisualInput {
+                events: Vec::new(),
+                viewport,
+                base: None,
+                find: None,
+                images: None,
+            })
+            .await;
+        let native = server.native_browser().await.expect("native");
+        let popup = server
+            .state
+            .lock()
+            .await
+            .window_names
+            .get("pop")
+            .cloned()
+            .expect("the popup tab is named");
+        assert!(page_text(&native, &popup).contains("popup got hello"));
+        assert!(page_text(&native, &opener).contains("got reply to hello"));
+        // A named target reuses its tab.
+        let tabs = server.state.lock().await.tabs.len();
+        let _ = server
+            .open_window(
+                &opener,
+                path_to_file_url(&dir.join("next.html")),
+                "pop".into(),
+                false,
+                0,
+            )
+            .await;
+        assert_eq!(server.state.lock().await.tabs.len(), tabs);
+        assert!(page_text(&native, &popup).contains("Second"));
+        // Closing the popup's tab closes its window in the opener.
+        let _ = server.handle_close_tab(popup).await;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let _ = server.tick_tab(&opener).await;
+        assert!(page_text(&native, &opener).contains("closed"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

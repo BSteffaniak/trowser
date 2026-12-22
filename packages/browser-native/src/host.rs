@@ -257,6 +257,17 @@ pub trait TabHost: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Tell `tab`'s scripts the tab is hidden (a background tab) or shown again: its
+    /// animation frames pause while hidden.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn set_hidden(&self, tab: &TabId, hidden: bool) -> Result<(), NativeError> {
+        let _ = (tab, hidden);
+        Ok(())
+    }
+
     /// Drop `tab`'s document. Returns whether it had one.
     fn close(&self, tab: &TabId) -> bool;
 
@@ -628,6 +639,14 @@ impl TabHost for ThreadTabHost {
             activations,
             next_wake,
         })
+    }
+
+    fn set_hidden(&self, tab: &TabId, hidden: bool) -> Result<(), NativeError> {
+        let hosted = self.tab(tab)?;
+        hosted
+            .document
+            .set_hidden(hidden)
+            .map_err(|error| engine_error(&error))
     }
 
     fn window_event(
