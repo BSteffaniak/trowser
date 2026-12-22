@@ -18,7 +18,9 @@ use bmux_html::models::{
     IslandKind, LayoutSnapshot, NodeId, PagePolicy, PixelSize, RasterImage, RasterIsland, Viewport,
     WindowEvent,
 };
-use bmux_html::{Document, DocumentMatch, DocumentResponse, HtmlEngine, Page, SnapshotOffsets};
+use bmux_html::{
+    Document, DocumentMatch, DocumentResponse, HtmlEngine, Page, SnapshotOffsets, SnapshotRequest,
+};
 use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_browser::{InspectRequest, InspectedElement};
 use trowser_render::{SemanticPage, SemanticViewport};
@@ -386,16 +388,16 @@ fn engine_viewport(viewport: Option<SemanticViewport>) -> Viewport {
 }
 
 /// Lay `document` out on `viewport` and read the geometry extraction needs
-/// from the whole document: the layout snapshot holds only what clips show,
-/// and list markers inside a scroll pane (clipped, or scrolled away) still
-/// count.
+/// from the whole document: the layout snapshot holds only what clips and
+/// the root window show, and list markers inside a scroll pane (clipped, or
+/// scrolled away) still count. Only the markers are painted for it.
 fn page_geometry(document: &Document, viewport: Viewport) -> Result<PageGeometry, NativeError> {
     let snapshot = document.layout(viewport);
     if let Some(error) = &snapshot.error {
         return Err(engine_error(error));
     }
     let full = document
-        .full_snapshot(SnapshotOffsets::Origin)
+        .snapshot(SnapshotRequest::markers(SnapshotOffsets::Origin))
         .map_err(|error| engine_error(&error))?;
     Ok(PageGeometry::from_snapshot(
         full.as_deref().unwrap_or(&snapshot),
@@ -878,7 +880,7 @@ mod tests {
     use bmux_html::models::{
         CellPoint, InputEvent, PagePolicy, ScrollGranularity, TextRunKind, Viewport,
     };
-    use bmux_html::{HtmlEngine, SnapshotOffsets};
+    use bmux_html::{HtmlEngine, SnapshotOffsets, SnapshotRequest};
     use trowser_render::SemanticViewport;
 
     use super::{engine_viewport, page_geometry};
@@ -908,7 +910,7 @@ mod tests {
         // Every item's marker, wherever the pane has it: one marker run each.
         let whole = |document: &bmux_html::Document| {
             document
-                .full_snapshot(SnapshotOffsets::Origin)
+                .snapshot(SnapshotRequest::markers(SnapshotOffsets::Origin))
                 .unwrap()
                 .expect("the native engine gives the whole document")
                 .runs
