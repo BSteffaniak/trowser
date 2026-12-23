@@ -435,6 +435,15 @@ script time in binding code, measured by the J0 profile.
     `bmux_js` and QuickJS (later V8 `--jitless`) and compares outputs.
   - A GC-stress fuzzer collects at every allocation.
   - A bytecode-mutation fuzzer runs against the verifier.
+- **Full test262, later.**
+  - Today's gate is a curated, vendored subset (about 29.7 K tests). It leaves out features not
+    implemented yet, sampled generated families, and tests needing host hooks.
+  - Vendoring 100% of the corpus and hill-climbing on it waits until all of these hold:
+    - the subset passes cleanly;
+    - the performance targets against QuickJS are met;
+    - the trowser work is done;
+    - the bmux libraries are in good, usable shape.
+  - No lane starts it before then.
 - **Bounded native loops.**
   - Every native loop whose trip count comes from script (array lengths, repeat counts,
     spread, `apply`) charges the step budget and checks the interrupt, the deadline and the
