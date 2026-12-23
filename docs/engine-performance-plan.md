@@ -544,6 +544,32 @@ Next steps:
 - **CSP.** Reporting (`report-to` / `report-uri`, `securitypolicyviolation` events) and the
   remaining directive gaps.
 
+## Track T: a `bmux js` REPL and script runner
+
+bmux_js is a library only today. It has no binary of its own, and is driven through trowser,
+the test262 runner, the benches and the fuzzers. Near the end of the plan it gets a direct
+way in:
+
+- **`bmux js` subcommand in the bmux CLI.**
+  - `bmux js` starts an interactive REPL.
+  - `bmux js FILE` runs a script or module.
+  - `bmux js -e CODE` evaluates one expression.
+- **REPL basics.**
+  - Line editing and history; multi-line input that continues while a statement is incomplete.
+  - Results printed with a readable inspector for objects, arrays, Maps, errors and stack
+    traces.
+  - Top-level `await`, and the job queue drained after each input.
+  - Built from bmux_tui components where that fits.
+- **Host.**
+  - A small console and timers host, kept separate from the web prelude.
+  - An option to run with bmux_web_api's platform objects for trying DOM-free web APIs.
+- **Engine knobs.**
+  - Flags for the heap bound, GC stress, script profiling, and printing bytecode for a function.
+  - The same flags as `RuntimeOptions`, so the REPL doubles as a debugging tool.
+- **Tests.**
+  - Scripted REPL sessions (`bmux drive`) and golden output for the inspector.
+  - Exit codes for uncaught errors.
+
 ## Order and parallelism
 
 Each lane runs as one agent, with isolated worktrees and the shared brief:
@@ -559,6 +585,7 @@ Each lane runs as one agent, with isolated worktrees and the shared brief:
 | then | J3 | J1 step 4 |
 | then | J6 | J3's handle-scope API |
 | then | J5 | J2's code format and J1's final heap layout |
+| near the end | Track T: `bmux js` REPL and script runner | J3's embedding API |
 | last | G1 switch, QuickJS removal, J8 | G1 numbers |
 
 Every lane follows the cross-repo workflow:
