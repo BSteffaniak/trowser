@@ -544,6 +544,27 @@ Next steps:
 - **CSP.** Reporting (`report-to` / `report-uri`, `securitypolicyviolation` events) and the
   remaining directive gaps.
 
+## Track B: release build flavours (speed or memory)
+
+The user decided this on 2026-12-23. Release builds are a choice of flavour, set at build time:
+
+| Flavour | What it does | Measured effect |
+| --- | --- | --- |
+| `speed` (default) | PGO: an instrumented build, a training run over the page set, then a build that uses the profile | −11 to −14% instructions, −10 to −20% cycles on pages; executable residency unchanged (~10 MB) |
+| `lean` | Hot-code ordering: a callgrind training run, then an lld symbol-ordering relink | −2.7 MB resident executable (7.3 MB mean, at or below QuickJS); speed unchanged |
+| `plain` | An ordinary release build | Baseline |
+
+- **Building it.**
+  - One entry point: a script, and the nix packages, taking `--flavour speed|lean|plain`.
+  - trowser and bmux binaries both use it.
+  - The flavour is recorded in `--version` output and in `trowser doctor`.
+- **Robustness.**
+  - Any missing piece falls back to `plain` with a clear warning: `llvm-profdata`, a failed training run, or an empty or mismatched profile.
+  - A stale profile or ordering file never breaks a build.
+  - The training uses the same cargo profile settings as the final build, or the profile matches nothing.
+- **CI.** Release workflows build `speed` by default. A check confirms the profile was applied (profile-use found functions) rather than silently dropped.
+- **Later.** Find why profile-optimized code grows from 4.3 MB to 7 MB. If that's curbed, a `speed` + ordering combination could give both wins (about 7.5 MB).
+
 ## Track T: a `bmux js` REPL and script runner
 
 bmux_js is a library only today. It has no binary of its own, and is driven through trowser,
