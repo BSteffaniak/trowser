@@ -552,8 +552,25 @@ way in:
 
 - **`bmux js` subcommand in the bmux CLI.**
   - `bmux js` starts an interactive REPL.
-  - `bmux js FILE` runs a script or module.
+  - `bmux js run FILE [ARGS…]` runs any JavaScript file, in the spirit of `bun run`. `bmux js
+    FILE` is shorthand for it.
   - `bmux js -e CODE` evaluates one expression.
+- **`bmux js run`: a runtime for arbitrary scripts.**
+  - ES modules and classic scripts, decided by extension (`.mjs` / `.cjs`) or by
+    `package.json` `"type"`.
+  - File module loading: relative and absolute `import`, `import.meta`, dynamic `import()`, and
+    JSON modules.
+  - Package resolution later, in steps:
+    - `node_modules` lookup and `package.json` `exports` / `main`;
+    - `require` for CommonJS.
+  - A host API set grown by need, starting with:
+    - `console`, timers and `queueMicrotask`;
+    - `process.argv`, `process.env`, exit codes;
+    - `fetch` (switchy networking), `TextEncoder` / `TextDecoder`, `URL`, `structuredClone`;
+    - a small file-system and path API.
+  - Node API compatibility (`node:fs`, `node:path`, …) is a non-goal at first. It's added as a
+    thin layer only where real scripts need it.
+  - Uses the code cache across runs (keyed by file content), so repeat runs start warm.
 - **REPL basics.**
   - Line editing and history; multi-line input that continues while a statement is incomplete.
   - Results printed with a readable inspector for objects, arrays, Maps, errors and stack
@@ -569,6 +586,17 @@ way in:
 - **Tests.**
   - Scripted REPL sessions (`bmux drive`) and golden output for the inspector.
   - Exit codes for uncaught errors.
+  - A corpus of real scripts and modules run under `bmux js run`, compared against node.
+- **Later: `bmux_ts`, TypeScript support.**
+  - A separate front-end crate that strips TypeScript's erasable syntax to JavaScript before
+    bmux_js parses it: types, interfaces, generics, `as` / `satisfies`, type-only imports and
+    exports.
+  - Ideally it plugs into the existing parser as a syntax mode rather than a second parser,
+    with source positions kept so errors and stack traces point at the `.ts` file.
+  - Then the non-erasable features: `enum`, `namespace`, parameter properties, legacy
+    decorators.
+  - `bmux js run file.ts` works with no build step.
+  - Type checking is out of scope; it's a separate, much larger project.
 
 ## Order and parallelism
 
@@ -585,7 +613,8 @@ Each lane runs as one agent, with isolated worktrees and the shared brief:
 | then | J3 | J1 step 4 |
 | then | J6 | J3's handle-scope API |
 | then | J5 | J2's code format and J1's final heap layout |
-| near the end | Track T: `bmux js` REPL and script runner | J3's embedding API |
+| near the end | Track T: `bmux js` REPL and `bmux js run` | J3's embedding API |
+| after T | `bmux_ts` (TypeScript stripping) | Track T |
 | last | G1 switch, QuickJS removal, J8 | G1 numbers |
 
 Every lane follows the cross-repo workflow:
