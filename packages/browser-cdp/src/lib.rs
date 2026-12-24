@@ -327,11 +327,19 @@ impl CdpBrowser {
         if self.pages.contains_key(&tab_id) {
             self.close_tab(&tab_id).await?;
         }
-        let mut page = CdpPage::create(self.port, &self.resource_policy).await?;
-        page.set_viewport(viewport).await?;
-        let semantic_page = page.navigate(url).await?;
-        self.pages.insert(tab_id, page);
-        Ok(semantic_page)
+        // Held from the start, so that a tab closed while it loads (its caller dropped this)
+        // has a page to close.
+        let page = CdpPage::create(self.port, &self.resource_policy).await?;
+        let page = self.pages.entry(tab_id.clone()).or_insert(page);
+        let opened = async {
+            page.set_viewport(viewport).await?;
+            page.navigate(url).await
+        }
+        .await;
+        if opened.is_err() {
+            let _ = self.close_tab(&tab_id).await;
+        }
+        opened
     }
 
     /// Navigates an existing tab, creating the page target if necessary.

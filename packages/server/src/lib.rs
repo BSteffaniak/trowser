@@ -5,6 +5,7 @@
 //! Daemon runtime for trowser.
 
 mod lifecycle;
+mod loading;
 mod visual;
 mod windows;
 
@@ -273,6 +274,8 @@ impl TabEntry {
 #[derive(Debug, Clone, Default)]
 struct ServerState {
     tabs: BTreeMap<TabId, TabEntry>,
+    /// Tabs whose first page is still loading (not in `tabs` yet).
+    loading: BTreeMap<TabId, loading::LoadingTab>,
     active_tab: Option<TabId>,
     next_tab_id: u64,
     activity_seq: u64,
@@ -307,6 +310,24 @@ impl ServerState {
         let seq = self.activity_seq;
         self.activity_seq = self.activity_seq.saturating_add(1);
         seq
+    }
+
+    /// Stores a tab's page and makes the tab the active one; `engine` sets the backend of a
+    /// new tab (CDP when `None`) or switches an existing one.
+    fn show_page(&mut self, tab_id: TabId, page: SemanticPage, engine: Option<TabEngine>) {
+        let seq = self.next_activity_seq();
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.update_page(page, seq);
+            if let Some(engine) = engine {
+                tab.engine = engine;
+            }
+        } else {
+            self.tabs.insert(
+                tab_id.clone(),
+                TabEntry::awake_from_page(page, seq, engine.unwrap_or(TabEngine::Cdp)),
+            );
+        }
+        self.active_tab = Some(tab_id);
     }
 }
 
@@ -577,27 +598,36 @@ impl TrowserServer {
         let selection = backend.map_or(self.config.browser.backend, backend_selection);
         let engine = TabEngine::select(&self.config.browser, selection, &url);
         let fallback = self.may_fall_back(selection, engine, &url);
-        let (page, engine) = self
-            .open_with_fallback(
+        let closed = self.begin_loading(&tab_id, &url, engine, fallback).await;
+        let opened = tokio::select! {
+            opened = self.open_with_fallback(
                 engine,
                 fallback,
                 tab_id.clone(),
                 &url,
                 viewport.map(ViewportHint::semantic_viewport),
-            )
-            .await;
-        if fallback && engine == TabEngine::Native {
-            self.state.lock().await.auto_tabs.insert(tab_id.clone());
-        }
+            ) => Some(opened),
+            () = closed.wait() => None,
+        };
         if let Some(request_id) = request_id.as_ref()
             && self.take_canceled_request(request_id).await
         {
+            self.close_loading(&tab_id).await;
+            self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
             return Response::Error {
                 message: format!("request {request_id} canceled"),
             };
         }
-        self.store_page_state_with(tab_id.clone(), page, Some(engine))
-            .await;
+        let shown = match opened {
+            Some((page, engine)) => self.finish_loading(&tab_id, page, engine, fallback).await,
+            None => false,
+        };
+        if !shown {
+            self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
+            return Response::Error {
+                message: format!("tab {} was closed while it loaded", tab_id.as_str()),
+            };
+        }
         self.sleep_excess_tabs().await;
         let _ = self.save_session_to_disk().await;
         Response::Opened { tab_id }
@@ -689,7 +719,7 @@ impl TrowserServer {
 
     async fn open_tab_count(&self) -> usize {
         let state = self.state.lock().await;
-        let count = state.tabs.len();
+        let count = state.tabs.len() + state.loading.len();
         drop(state);
         count
     }
@@ -770,9 +800,12 @@ impl TrowserServer {
         let mut state = self.state.lock().await;
         let seq = state.next_activity_seq();
         let Some(tab) = state.tabs.get_mut(&tab_id) else {
-            return Response::Error {
-                message: format!("unknown tab {}", tab_id.as_str()),
+            let message = if state.loading.contains_key(&tab_id) {
+                format!("tab {} is still loading", tab_id.as_str())
+            } else {
+                format!("unknown tab {}", tab_id.as_str())
             };
+            return Response::Error { message };
         };
         tab.last_active_seq = seq;
         state.active_tab = Some(tab_id.clone());
@@ -814,6 +847,13 @@ impl TrowserServer {
     }
 
     async fn handle_close_tab(&self, tab_id: TabId) -> Response {
+        if self.close_loading(&tab_id).await {
+            let _ = self.save_session_to_disk().await;
+            return self
+                .active_tab_id()
+                .await
+                .map_or(Response::Ok, |tab_id| Response::Opened { tab_id });
+        }
         self.forget_windows(&tab_id).await;
         self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
 
@@ -1123,20 +1163,7 @@ impl TrowserServer {
         page: SemanticPage,
         engine: Option<TabEngine>,
     ) {
-        let mut state = self.state.lock().await;
-        let seq = state.next_activity_seq();
-        if let Some(tab) = state.tabs.get_mut(&tab_id) {
-            tab.update_page(page, seq);
-            if let Some(engine) = engine {
-                tab.engine = engine;
-            }
-        } else {
-            state.tabs.insert(
-                tab_id.clone(),
-                TabEntry::awake_from_page(page, seq, engine.unwrap_or(TabEngine::Cdp)),
-            );
-        }
-        state.active_tab = Some(tab_id);
+        self.state.lock().await.show_page(tab_id, page, engine);
     }
 
     async fn handle_snapshot(&self, tab_id: &TabId, viewport: Option<ViewportHint>) -> Response {
@@ -1657,10 +1684,20 @@ impl TrowserServer {
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> TabResult<SemanticPage> {
+        // (Taken before the fetch: a tab that is closed is not among the loading ones any more.)
+        let closed = self.loading_closed(tab_id).await;
         let native = self.native_browser().await?;
         let document = native.fetch(url).await?;
         let tab = tab_id.clone();
-        let page = run_blocking(move || native.commit(&tab, &document, history, viewport)).await?;
+        let page = run_blocking(move || {
+            let page = native.commit(&tab, &document, history, viewport);
+            // (Closed before the document was there to close.)
+            if closed.is_some_and(|closed| closed.is_closed()) {
+                native.close_tab(&tab);
+            }
+            page
+        })
+        .await?;
         self.relink_opened(tab_id).await;
         Ok(page)
     }
@@ -1748,7 +1785,8 @@ impl TrowserServer {
 
     async fn save_session_to_disk(&self) -> std::io::Result<()> {
         let save = self.session_file.begin();
-        let snapshot = self.snapshot().await;
+        let mut snapshot = self.snapshot().await;
+        snapshot.tabs.iter_mut().for_each(loading::forget_loading);
         let json = serde_json::to_vec_pretty(&snapshot).map_err(std::io::Error::other)?;
         self.session_file
             .write(save, self.paths.session_file(), json)
@@ -1835,6 +1873,11 @@ impl TrowserServer {
             .filter(|(_, tab)| tab.engine == TabEngine::Native)
             .map(|(id, _)| id.clone())
             .collect::<BTreeSet<_>>();
+        let loading = state
+            .loading
+            .iter()
+            .map(|(id, tab)| tab.summary(id))
+            .collect::<Vec<_>>();
         let active_tab = state.active_tab.clone();
         drop(state);
         // Native tabs keep their history in the daemon; Chromium's is not
@@ -1850,6 +1893,8 @@ impl TrowserServer {
             }
         }
 
+        tabs.extend(loading);
+        tabs.sort_by(|a, b| a.id.cmp(&b.id));
         SessionSnapshot { tabs, active_tab }
     }
 }

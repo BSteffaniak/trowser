@@ -3,3 +3,5 @@
 
 mod harness;
 mod stop;
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+mod tabs;
