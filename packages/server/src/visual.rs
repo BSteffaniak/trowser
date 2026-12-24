@@ -579,9 +579,11 @@ impl TrowserServer {
         });
         if !self.ticker.started.swap(true, Ordering::SeqCst) {
             let server = self.clone();
-            tokio::spawn(async move { server.run_visual_ticker().await });
+            self.lifecycle
+                .spawn(async move { server.run_visual_ticker().await });
             let server = self.clone();
-            tokio::spawn(async move { server.run_background_ticker().await });
+            self.lifecycle
+                .spawn(async move { server.run_background_ticker().await });
         }
         self.ticker.wake.notify_one();
     }
@@ -663,14 +665,14 @@ impl TrowserServer {
             if let Some(tab) = unhide {
                 let native = Arc::clone(&native);
                 let shown = tab.clone();
-                let task = tokio::spawn(async move {
+                let task = self.lifecycle.spawn(async move {
                     let _ = run_blocking(move || native.set_hidden(&shown, false)).await;
                 });
                 working.insert(tab, task);
             }
             for (tab, newly) in background {
                 let (server, native, hide) = (self.clone(), Arc::clone(&native), tab.clone());
-                let task = tokio::spawn(async move {
+                let task = self.lifecycle.spawn(async move {
                     if newly {
                         let tab = hide.clone();
                         let _ = run_blocking(move || native.set_hidden(&tab, true)).await;

@@ -4,9 +4,8 @@
 
 use std::process::ExitCode;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    match trowser_cli::run().await {
+fn main() -> ExitCode {
+    match trowser_cli::run_to_exit() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("trowser error: {error:#}");

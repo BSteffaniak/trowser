@@ -18,7 +18,7 @@ use trowser_cli_schema::{
 use trowser_client::{ClientError, TrowserClient};
 use trowser_config::{BackendSelection, ConfigPaths, TROWSER_DAEMON_READY_FILE_ENV, TrowserConfig};
 use trowser_ipc::{BackendPreference, Request, Response, ServerStatus, ViewportHint};
-use trowser_server::TrowserServer;
+use trowser_server::{STOP_TIMEOUT, TrowserServer};
 use trowser_session_models::ActionId;
 use trowser_terminal::{RenderMode, TerminalRenderOptions, render_plain_text};
 
@@ -26,12 +26,29 @@ mod bmux_interactive;
 mod print;
 mod trace;
 
+/// How long the end of the process waits for blocking work, such as a page that keeps its
+/// thread busy.
+const EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// Runs the trowser CLI to its end and returns the exit code.
+///
+/// # Errors
+///
+/// Returns an error when the async runtime cannot start or the command fails.
+pub fn run_to_exit() -> Result<u8> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run());
+    // (Dropping the runtime would wait for all of that work.)
+    runtime.shutdown_timeout(EXIT_GRACE);
+    result
+}
+
 /// Runs the trowser CLI.
 ///
 /// # Errors
 ///
 /// Returns an error when config loading or command execution fails.
-pub async fn run() -> Result<u8> {
+async fn run() -> Result<u8> {
     trace::init_trace();
     let cli = Cli::parse();
     apply_runtime_override(cli.runtime.as_deref());
@@ -812,9 +829,19 @@ async fn run_server_stop(paths: &ConfigPaths, json: bool) -> Result<()> {
 
 async fn request_shutdown_or_terminate(paths: &ConfigPaths) -> Result<StopOutcome> {
     let client = TrowserClient::new(paths.clone());
+    // (Read now: the daemon removes the file before its process ends.)
+    let pid = read_pid_file(paths)?;
     match client.send(&Request::Shutdown).await {
         Ok(Response::Ok) => {
-            if wait_for_daemon_shutdown(paths, Duration::from_secs(2)).await {
+            if let Some(pid) = pid {
+                // Stopped means gone, not only out of reach: its profile and its Chromium
+                // would be in the way of the next daemon.
+                if !wait_for_pid_exit(pid, STOP_TIMEOUT).await {
+                    terminate_pid(pid).await?;
+                }
+                remove_stale_runtime_files(paths)?;
+                Ok(StopOutcome::Stopped)
+            } else if wait_for_daemon_shutdown(paths, Duration::from_secs(2)).await {
                 remove_stale_runtime_files(paths)?;
                 Ok(StopOutcome::Stopped)
             } else {
@@ -902,7 +929,8 @@ fn parse_pid(value: &str) -> Option<u32> {
 
 async fn terminate_pid(pid: u32) -> Result<()> {
     send_signal(pid, "TERM")?;
-    if wait_for_pid_exit(pid, Duration::from_secs(3)).await {
+    // (The daemon saves its state and closes its Chromium first.)
+    if wait_for_pid_exit(pid, STOP_TIMEOUT).await {
         return Ok(());
     }
 
@@ -940,14 +968,22 @@ async fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
     }
 }
 
+/// Whether process `pid` runs. One that ended but whose parent has not asked for its status
+/// yet (an interactive trowser that started the daemon) does not.
 fn process_exists(pid: u32) -> bool {
-    ProcessCommand::new("kill")
-        .arg("-0")
-        .arg(pid.to_string())
+    let pid = pid.to_string();
+    let known = ProcessCommand::new("kill")
+        .args(["-0", &pid])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .is_ok_and(|status| status.success());
+    known
+        && !ProcessCommand::new("ps")
+            .args(["-o", "stat=", "-p", &pid])
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|output| output.stdout.trim_ascii_start().starts_with(b"Z"))
 }
 
 fn legacy_daemon_pids() -> Result<Vec<u32>> {

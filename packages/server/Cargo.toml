@@ -23,6 +23,7 @@ tokio = { workspace = true, features = [
     "rt",
     "signal",
     "sync",
+    "time",
 ] }
 trowser_browser_cdp = { workspace = true }
 trowser_browser_native = { workspace = true }

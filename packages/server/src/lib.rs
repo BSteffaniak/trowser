@@ -4,9 +4,13 @@
 
 //! Daemon runtime for trowser.
 
+mod lifecycle;
 mod visual;
 mod windows;
 
+pub use lifecycle::STOP_TIMEOUT;
+
+use lifecycle::{Lifecycle, SessionFile};
 use visual::RevealMatch;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,7 +20,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::Mutex;
 use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpError, CdpResourcePolicy};
 use trowser_browser_native::{
     Activation, FetchLimits, HistoryMode, IsolationMode, NativeBackendConfig, NativeBrowser,
@@ -319,7 +323,8 @@ pub struct TrowserServer {
     /// directory unless the profile is temporary or private), shared by
     /// every native navigation and page fetch.
     cookies: Arc<ProfileCookies>,
-    shutdown: Arc<Notify>,
+    lifecycle: Lifecycle,
+    session_file: SessionFile,
     /// Wakes the visual-mode timer ticker; it is started on first use.
     ticker: Arc<visual::VisualTicker>,
 }
@@ -339,7 +344,8 @@ impl TrowserServer {
             state: Arc::new(Mutex::new(ServerState::default())),
             browser: Arc::new(Mutex::new(None)),
             native: Arc::new(Mutex::new(None)),
-            shutdown: Arc::new(Notify::new()),
+            lifecycle: Lifecycle::default(),
+            session_file: SessionFile::default(),
             ticker: Arc::default(),
         }
     }
@@ -371,65 +377,6 @@ impl TrowserServer {
     #[must_use]
     pub const fn paths(&self) -> &ConfigPaths {
         &self.paths
-    }
-
-    /// Runs the daemon in the foreground until interrupted.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the local IPC listener cannot be created or accepts fail.
-    pub async fn run_foreground(&self) -> ServerResult<()> {
-        #[cfg(unix)]
-        {
-            let socket_path = self.paths.server_socket_path();
-            if let Some(parent) = socket_path.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            remove_if_present(&socket_path).await?;
-            let listener = tokio::net::UnixListener::bind(&socket_path)?;
-            let pid_path = self.paths.daemon_pid_path();
-            write_pid_file(&pid_path).await?;
-            let _ = self.restore_session_from_disk().await;
-            write_ready_file_if_requested(&socket_path).await?;
-            let mut terminate =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-
-            loop {
-                tokio::select! {
-                    signal = tokio::signal::ctrl_c() => {
-                        signal?;
-                        break;
-                    }
-                    _ = terminate.recv() => {
-                        break;
-                    }
-                    () = self.shutdown.notified() => {
-                        break;
-                    }
-                    accepted = listener.accept() => {
-                        let (stream, _) = accepted?;
-                        let server = self.clone();
-                        tokio::spawn(async move {
-                            if let Err(error) = server.handle_stream(stream).await {
-                                eprintln!("trowser daemon connection error: {error}");
-                            }
-                        });
-                    }
-                }
-            }
-
-            self.shutdown_browser().await;
-            remove_if_present(&socket_path).await?;
-            remove_pid_file_if_current(&pid_path).await?;
-            Ok(())
-        }
-        #[cfg(not(unix))]
-        {
-            Err(ServerError::Io(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "foreground daemon transport is only implemented for Unix sockets so far",
-            )))
-        }
     }
 
     #[cfg(unix)]
@@ -495,7 +442,7 @@ impl TrowserServer {
             }
             Request::Snapshot { tab_id, viewport } => self.handle_snapshot(&tab_id, viewport).await,
             Request::Shutdown => {
-                self.shutdown.notify_waiters();
+                self.lifecycle.stop();
                 Response::Ok
             }
             Request::VisualSnapshot {
@@ -855,6 +802,7 @@ impl TrowserServer {
     }
 
     async fn handle_clear_session(&self) -> Response {
+        self.session_file.set_ours(false);
         let path = self.paths.session_file();
         match tokio::fs::remove_file(&path).await {
             Ok(()) => Response::Ok,
@@ -1265,7 +1213,9 @@ impl TrowserServer {
         };
         if needs_launch {
             *browser = None;
-            *browser = Some(CdpBrowser::launch(&self.cdp_config()).await?);
+            let config = self.cdp_config();
+            let launch = move || async move { CdpBrowser::launch(&config).await };
+            *browser = Some(self.lifecycle.launch(launch).await?);
         }
         Ok(())
     }
@@ -1797,13 +1747,12 @@ impl TrowserServer {
     }
 
     async fn save_session_to_disk(&self) -> std::io::Result<()> {
+        let save = self.session_file.begin();
         let snapshot = self.snapshot().await;
-        let path = self.paths.session_file();
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
         let json = serde_json::to_vec_pretty(&snapshot).map_err(std::io::Error::other)?;
-        tokio::fs::write(path, json).await
+        self.session_file
+            .write(save, self.paths.session_file(), json)
+            .await
     }
 
     async fn restore_session_from_disk(&self) -> std::io::Result<Option<TabId>> {
@@ -1860,6 +1809,7 @@ impl TrowserServer {
         }
         state.active_tab.clone_from(&active_tab);
         drop(state);
+        self.session_file.set_ours(true);
         Ok(active_tab)
     }
 

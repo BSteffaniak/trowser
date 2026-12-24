@@ -486,7 +486,11 @@ impl CdpBrowser {
         if !self.is_running()? {
             return Ok(());
         }
-        let _ = request_browser_close(&self.browser_web_socket_url).await;
+        let _ = tokio::time::timeout(
+            BROWSER_CLOSE_TIMEOUT,
+            request_browser_close(&self.browser_web_socket_url),
+        )
+        .await;
         if !wait_for_child_exit(&mut self.child, BROWSER_CLOSE_TIMEOUT).await {
             terminate_child(&mut self.child).await;
         }
