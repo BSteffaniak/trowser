@@ -385,9 +385,7 @@ impl TrowserServer {
             if let Some(parent) = socket_path.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
-            if socket_path.exists() {
-                tokio::fs::remove_file(&socket_path).await?;
-            }
+            remove_if_present(&socket_path).await?;
             let listener = tokio::net::UnixListener::bind(&socket_path)?;
             let pid_path = self.paths.daemon_pid_path();
             write_pid_file(&pid_path).await?;
@@ -421,9 +419,7 @@ impl TrowserServer {
             }
 
             self.shutdown_browser().await;
-            if socket_path.exists() {
-                tokio::fs::remove_file(&socket_path).await?;
-            }
+            remove_if_present(&socket_path).await?;
             remove_pid_file_if_current(&pid_path).await?;
             Ok(())
         }
@@ -1952,15 +1948,24 @@ async fn write_pid_file(pid_path: &Path) -> ServerResult<()> {
 }
 
 async fn remove_pid_file_if_current(pid_path: &Path) -> ServerResult<()> {
-    if !pid_path.exists() {
-        return Ok(());
-    }
-
-    let contents = tokio::fs::read_to_string(pid_path).await?;
+    let contents = match tokio::fs::read_to_string(pid_path).await {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
     if contents.trim() == std::process::id().to_string() {
-        tokio::fs::remove_file(pid_path).await?;
+        remove_if_present(pid_path).await?;
     }
     Ok(())
+}
+
+/// Removes a runtime file. `server stop` cleans up the same files while the daemon exits, so
+/// one that is gone already is no error.
+async fn remove_if_present(path: &Path) -> ServerResult<()> {
+    match tokio::fs::remove_file(path).await {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 async fn write_ready_file_if_requested(socket_path: &Path) -> ServerResult<()> {
@@ -2029,6 +2034,24 @@ mod tests {
     use super::{TabEngine, TabEntry, TabLifecycle, TrowserServer, backend_selection};
     use trowser_config::BackendSelection;
     use trowser_ipc::BackendPreference;
+
+    /// `server stop` and the exiting daemon both clean up, in either order.
+    #[tokio::test]
+    async fn runtime_files_already_gone_are_no_error() {
+        let dir = std::env::temp_dir().join(format!("trowser-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("daemon.pid");
+        std::fs::write(&file, std::process::id().to_string()).unwrap();
+        super::remove_pid_file_if_current(&file).await.unwrap();
+        assert!(!file.exists());
+        super::remove_pid_file_if_current(&file).await.unwrap();
+        super::remove_if_present(&file).await.unwrap();
+        assert!(
+            super::remove_if_present(&dir).await.is_err(),
+            "other errors are reported"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn auto_selection_prefers_native_and_honours_site_overrides() {

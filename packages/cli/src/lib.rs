@@ -676,19 +676,20 @@ fn should_recover_daemon(error: &ClientError) -> bool {
 }
 
 fn remove_stale_socket(paths: &ConfigPaths) -> Result<()> {
-    let socket = paths.server_socket_path();
-    if socket.exists() {
-        std::fs::remove_file(&socket)?;
-    }
-    Ok(())
+    remove_if_present(&paths.server_socket_path())
 }
 
 fn remove_stale_pid_file(paths: &ConfigPaths) -> Result<()> {
-    let pid_file = paths.daemon_pid_path();
-    if pid_file.exists() {
-        std::fs::remove_file(pid_file)?;
+    remove_if_present(&paths.daemon_pid_path())
+}
+
+/// Removes a runtime file. A daemon that is exiting removes its own at the same time, so one
+/// that is gone already is no error.
+fn remove_if_present(path: &std::path::Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn remove_stale_runtime_files(paths: &ConfigPaths) -> Result<()> {
