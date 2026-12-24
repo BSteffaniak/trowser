@@ -370,3 +370,38 @@ fn a_page_that_waits_for_a_request_is_read_meanwhile() {
         settling.join().unwrap();
     });
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_browser_ends_with_a_daemon_that_is_killed() {
+    if !enabled() {
+        return;
+    }
+    let root = site(&[
+        ("static", None),
+        (
+            "busy",
+            Some("setTimeout(() => { show('busy'); for (;;); }, 90);"),
+        ),
+    ]);
+    let mut daemon = Daemon::start("crkill", CHROMIUM);
+    read(&daemon, &format!("{root}/static"));
+    // (The threads of the async runtime come and go; the browser does not go with them.)
+    std::thread::sleep(Duration::from_secs(12));
+    read(&daemon, &format!("{root}/busy"));
+    let left = browsers(&daemon);
+    assert_eq!(left.len(), 1, "{left:?}");
+    daemon.process.kill().unwrap();
+    daemon.process.wait().unwrap();
+    let deadline = Instant::now() + SOON;
+    while left.iter().any(|pid| runs(pid)) {
+        if Instant::now() > deadline {
+            let _ = std::process::Command::new("kill")
+                .arg("-KILL")
+                .args(&left)
+                .status();
+            panic!("the browser outlived its daemon: {left:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

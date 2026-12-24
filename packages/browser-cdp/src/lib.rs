@@ -30,6 +30,7 @@ use trowser_render::{SemanticPage, SemanticViewport};
 mod extract;
 mod inspect;
 mod keyring;
+mod process;
 mod sending;
 mod settle;
 
@@ -884,7 +885,7 @@ fn launch_browser(
         command.arg("--password-store=basic");
     }
 
-    command.spawn().map_err(CdpError::Launch)
+    process::spawn(command).map_err(CdpError::Launch)
 }
 
 fn capture_browser_stderr(child: &mut Child) -> Option<BrowserStderrCapture> {
