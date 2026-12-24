@@ -163,7 +163,8 @@ impl Default for NativeBackendConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScriptLimits {
     /// Largest script heap, in bytes, one document may allocate: a page that
-    /// exceeds it stops running scripts and keeps its last render.
+    /// exceeds it stops running scripts and keeps its last render. `0` sets no
+    /// limit (to turn scripts off, use [`NativeBackendConfig::scripts`]).
     pub memory_bytes: u64,
     /// Longest CPU time of one script turn (a script, timer, animation frame
     /// or event's listeners) before it is interrupted; later turns still run.
@@ -288,7 +289,10 @@ impl NativeBrowser {
             },
             limits: ResourceLimits {
                 max_asset_bytes: config.limits.max_bytes,
-                script_memory_bytes: config.script_limits.memory_bytes,
+                script_memory_bytes: match config.script_limits.memory_bytes {
+                    0 => u64::MAX,
+                    bytes => bytes,
+                },
                 script_turn_ms: u64::try_from(config.script_limits.turn.as_millis())
                     .unwrap_or(u64::MAX),
                 ..ResourceLimits::default()

@@ -97,6 +97,24 @@ fn a_page_over_its_heap_bound_stops_scripting_and_keeps_its_render() {
     assert!(!shown.contains("not reached"), "{shown}");
 }
 
+#[test]
+fn a_zero_heap_bound_is_no_limit() {
+    let native = browser(ScriptLimits {
+        memory_bytes: 0,
+        ..ScriptLimits::default()
+    });
+    // More than the bound the test above stops a page at.
+    let tab = open(
+        &native,
+        "big",
+        "<p id=a>waiting</p>\
+         <script>const keep = []; for (let i = 0; i < 3000; i++) keep.push(new Array(1024).fill(i));\
+         document.getElementById('a').textContent = 'kept ' + keep.length;</script>",
+    );
+    let shown = text(&native, &tab);
+    assert!(shown.contains("kept 3000"), "{shown}");
+}
+
 /// A library whose function is big enough to be offered and compiles on its
 /// first call (bmux_js compiles function bodies lazily).
 #[cfg(feature = "native-scripts")]

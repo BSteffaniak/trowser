@@ -691,11 +691,9 @@ impl TabHost for ThreadTabHost {
             .map_err(|error| engine_error(&error))?;
         if hidden {
             // A background tab compiles little more: hand the rest of the daemon
-            // what it compiled now rather than when it closes.
-            hosted
-                .document
-                .offer_code()
-                .map_err(|error| engine_error(&error))?;
+            // what it compiled now rather than when it closes. Only an
+            // optimization: the tab is hidden whether or not it works.
+            let _ = hosted.document.offer_code();
         }
         Ok(())
     }

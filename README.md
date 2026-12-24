@@ -85,7 +85,7 @@ connect_timeout_secs = 10
 max_response_bytes = 16777216
 
 [resources]            # page-script bounds of native tabs
-script_memory_mb = 256 # heap per document; a page over it stops scripting, keeps its render
+script_memory_mb = 256 # heap per document; a page over it stops scripting, keeps its render; 0: no limit
 script_turn_ms = 10000 # CPU per script turn; an unresponsive script is interrupted
 script_code_cache_mb = 192 # compiled scripts shared by all tabs (bmux_js); 0 turns it off
 ```

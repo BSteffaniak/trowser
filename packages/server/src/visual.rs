@@ -3,6 +3,7 @@
 //! frame the client last received when possible), and dispatches the
 //! client's input to the document.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -628,10 +629,13 @@ impl TrowserServer {
     /// Keep background native tabs running: once every [`BACKGROUND_TICK`], each native tab
     /// other than the one a client shows is told it is hidden (its animation frames pause)
     /// and ticked, so its timers, microtasks and messages run, throttled as browsers throttle
-    /// background tabs. The shown tab is told it shows again.
+    /// background tabs. The shown tab is told it shows again. Each tab works in a task of
+    /// its own, one at a time, so a tab in a long script turn holds up no other.
     async fn run_background_ticker(self) {
+        let mut working: BTreeMap<TabId, tokio::task::JoinHandle<()>> = BTreeMap::new();
         loop {
             tokio::time::sleep(BACKGROUND_TICK).await;
+            working.retain(|_, task| !task.is_finished());
             let Ok(native) = self.native_browser().await else {
                 continue;
             };
@@ -640,7 +644,7 @@ impl TrowserServer {
                 let mut state = self.state.lock().await;
                 let unhide = shown
                     .as_ref()
-                    .filter(|tab| state.hidden_tabs.remove(*tab))
+                    .filter(|tab| !working.contains_key(*tab) && state.hidden_tabs.remove(*tab))
                     .cloned();
                 let mut background = Vec::new();
                 for tab in native.native_tabs() {
@@ -648,7 +652,7 @@ impl TrowserServer {
                         .tabs
                         .get(&tab)
                         .is_some_and(|entry| !entry.lifecycle.is_sleeping());
-                    if awake && Some(&tab) != shown.as_ref() {
+                    if awake && Some(&tab) != shown.as_ref() && !working.contains_key(&tab) {
                         let newly = state.hidden_tabs.insert(tab.clone());
                         background.push((tab, newly));
                     }
@@ -658,15 +662,22 @@ impl TrowserServer {
             };
             if let Some(tab) = unhide {
                 let native = Arc::clone(&native);
-                let _ = run_blocking(move || native.set_hidden(&tab, false)).await;
+                let shown = tab.clone();
+                let task = tokio::spawn(async move {
+                    let _ = run_blocking(move || native.set_hidden(&shown, false)).await;
+                });
+                working.insert(tab, task);
             }
             for (tab, newly) in background {
-                if newly {
-                    let native = Arc::clone(&native);
-                    let hide = tab.clone();
-                    let _ = run_blocking(move || native.set_hidden(&hide, true)).await;
-                }
-                let _ = self.tick_tab(&tab).await;
+                let (server, native, hide) = (self.clone(), Arc::clone(&native), tab.clone());
+                let task = tokio::spawn(async move {
+                    if newly {
+                        let tab = hide.clone();
+                        let _ = run_blocking(move || native.set_hidden(&tab, true)).await;
+                    }
+                    let _ = server.tick_tab(&hide).await;
+                });
+                working.insert(tab, task);
             }
         }
     }
@@ -1458,6 +1469,100 @@ mod native_tests {
         assert!(next.navigated);
         assert_eq!(next.title, "Next");
         assert_eq!(next.wake_ms, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A background tab stuck in a long script turn delays neither switching to another
+    /// tab nor telling that tab it shows.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    #[tokio::test]
+    async fn a_busy_background_tab_does_not_hold_up_a_tab_switch() {
+        use std::time::{Duration, Instant};
+
+        const SPIN: Duration = Duration::from_secs(6);
+
+        let (server, dir) = native_server("busy-background", "<title>Shown</title>", true).await;
+        std::fs::write(
+            dir.join("quiet.html"),
+            "<p id=out>loaded</p><script>addEventListener('visibilitychange', () => {\
+             document.getElementById('out').textContent = 'now ' + document.visibilityState; });\
+             </script>",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("busy.html"),
+            format!(
+                "<p>busy</p><script>addEventListener('visibilitychange', () => {{\
+                 const end = Date.now() + {}; while (Date.now() < end) {{}} }});</script>",
+                SPIN.as_millis()
+            ),
+        )
+        .unwrap();
+        let quiet = TabId::new("tab-1");
+        let busy = TabId::new("tab-2");
+        for (tab, page) in [(&quiet, "quiet.html"), (&busy, "busy.html")] {
+            let url = path_to_file_url(&dir.join(page));
+            let page = server
+                .open_engine_tab(TabEngine::Native, tab.clone(), &url, None)
+                .await
+                .expect("open");
+            server
+                .store_page_state_with(tab.clone(), page, Some(TabEngine::Native))
+                .await;
+        }
+        let show = || {
+            visual(
+                &server,
+                Request::VisualSnapshot {
+                    viewport: ViewportHint::from_terminal_cells(60, 10),
+                    base: None,
+                    find: None,
+                    images: None,
+                },
+            )
+        };
+        let native = server.native_browser().await.expect("native");
+        // Show the first tab until the busy one, in the background, is in its long turn: its
+        // document answers nothing.
+        server.state.lock().await.active_tab = Some(TabId::new("tab-0"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let _ = show().await;
+            let (native, busy) = (std::sync::Arc::clone(&native), busy.clone());
+            let layout = tokio::task::spawn_blocking(move || page_text(&native, &busy));
+            if tokio::time::timeout(Duration::from_millis(500), layout)
+                .await
+                .is_err()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the busy tab was never told it is hidden"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(page_text(&native, &quiet).contains("now hidden"));
+
+        let switched = Instant::now();
+        let _ = server
+            .handle_request(Request::SwitchTab {
+                tab_id: quiet.clone(),
+            })
+            .await;
+        let _ = show().await;
+        let framed = switched.elapsed();
+        while !page_text(&native, &quiet).contains("now visible") {
+            assert!(
+                switched.elapsed() < SPIN,
+                "the shown tab still counts as hidden"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let shown = switched.elapsed();
+        println!("switched: first frame {framed:?}, visible {shown:?}");
+        assert!(framed < Duration::from_secs(2), "{framed:?}");
+        assert!(shown < SPIN / 2, "{shown:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

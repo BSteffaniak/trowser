@@ -233,12 +233,13 @@ pub struct ResourcePolicyConfig {
     /// Block common tracker URL patterns by default.
     pub block_trackers: bool,
     /// Largest script heap, in MiB, one native tab's page may allocate. A page
-    /// that exceeds it stops running scripts and keeps its last render.
+    /// that exceeds it stops running scripts and keeps its last render. `0` sets
+    /// no limit (`browser.native_scripts = false` turns scripts off).
     pub script_memory_mb: u64,
     /// Longest CPU time, in milliseconds, one script turn of a native tab may
     /// run (one script, timer, animation frame or event's listeners) before it
     /// is interrupted. Later turns still run, so an unresponsive page cannot
-    /// hang its tab.
+    /// hang its tab. `0` counts as 1 ms.
     pub script_turn_ms: u64,
     /// Largest cache of compiled page scripts, in MiB, the daemon keeps for all
     /// native tabs together (pages that load the same bundle again skip
