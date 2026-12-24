@@ -26,7 +26,7 @@ trowser_render         = { workspace = true }
 trowser_session_models = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
 
 [features]
 default = []

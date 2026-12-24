@@ -92,6 +92,8 @@ pub enum Command {
     Back,
     /// Navigate the active tab forward.
     Forward,
+    /// Load the active tab's page again, trying Chromium again if it failed.
+    Reload,
     /// Click/activate a numbered form control.
     Click {
         /// Control id to click.

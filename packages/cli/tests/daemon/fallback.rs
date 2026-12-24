@@ -7,12 +7,12 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use trowser_ipc::{Request, Response};
+use trowser_ipc::{Request, Response, ViewportHint};
 
 use crate::harness::{Daemon, SOON, wait_until};
 use crate::settle::{ask, output, socket};
 
-/// The Chromium of these tests is no program: a tab that moved there says so. (A file, as an
+/// The Chromium of these tests is no program: it cannot show a page either. (A file, as an
 /// installed browser takes the place of a missing one.)
 const AUTO: &str = concat!(
     "[browser]\nbackend = \"auto\"\nbinary = \"",
@@ -44,13 +44,13 @@ const FULL: &str = "<title>At load</title><p>content</p>\
     <script>setTimeout(() => { document.title = 'Waited'; }, 0);</script>";
 
 /// A web server on this machine.
-struct Site {
+pub struct Site {
     root: String,
     asked: Arc<Mutex<BTreeMap<String, usize>>>,
 }
 
 impl Site {
-    fn start() -> Self {
+    pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let root = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(Mutex::new(BTreeMap::new()));
@@ -87,16 +87,16 @@ impl Site {
         Self { root, asked }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub fn url(&self, path: &str) -> String {
         format!("{}/{path}", self.root)
     }
 
-    fn asked(&self, path: &str) -> usize {
+    pub fn asked(&self, path: &str) -> usize {
         self.asked.lock().unwrap().get(path).copied().unwrap_or(0)
     }
 }
 
-fn open(url: String) -> Request {
+pub fn open(url: String) -> Request {
     Request::Open {
         url,
         viewport: None,
@@ -104,7 +104,7 @@ fn open(url: String) -> Request {
     }
 }
 
-fn navigate(url: String) -> Request {
+pub fn navigate(url: String) -> Request {
     Request::NavigateActive {
         url,
         viewport: None,
@@ -112,7 +112,7 @@ fn navigate(url: String) -> Request {
 }
 
 /// Asks the daemon for a page and returns how long that took.
-fn shown(daemon: &Daemon, request: &Request) -> Duration {
+pub fn shown(daemon: &Daemon, request: &Request) -> Duration {
     let started = Instant::now();
     let answer = ask(&socket(&daemon.root), request);
     assert!(
@@ -123,7 +123,7 @@ fn shown(daemon: &Daemon, request: &Request) -> Duration {
 }
 
 /// The last line of `tabs list` and whether its tab is on Chromium.
-fn last_tab(daemon: &Daemon) -> (String, bool) {
+pub fn last_tab(daemon: &Daemon) -> (String, bool) {
     let list = output(daemon, &["tabs", "list"]).0;
     let json = output(daemon, &["--json", "tabs", "list"]).0;
     let backend = json
@@ -153,23 +153,65 @@ fn a_page_rendered_by_its_scripts_stays_native() {
     assert_eq!((site.asked("/app"), site.asked("/app.js")), (2, 2));
 }
 
+/// The notice of the active page, as `--json` has it.
+pub fn notice(daemon: &Daemon) -> String {
+    let answer = ask(
+        &socket(&daemon.root),
+        &Request::ActiveSnapshot {
+            viewport: Some(ViewportHint::from_terminal_cells(100, 30)),
+        },
+    );
+    let Some(Response::ActiveSnapshot { page, .. }) = answer else {
+        panic!("{answer:?}");
+    };
+    page.notice.map_or_else(String::new, |notice| {
+        assert!(notice.retry);
+        format!("{}. {}", notice.title, notice.detail)
+    })
+}
+
 #[test]
-fn an_empty_page_moves_to_chromium_within_the_bound() {
+fn an_empty_page_is_tried_in_chromium_within_the_bound() {
     let site = Site::start();
     let daemon = Daemon::start("fbempty", AUTO);
     for path in ["empty", "endless", "slow"] {
         let took = shown(&daemon, &open(site.url(path)));
         let (tab, chromium) = last_tab(&daemon);
-        assert!(tab.contains("Failed to load") && chromium, "{path}: {tab}");
+        // Chromium cannot show it either, so what there is stays, with a word on that.
+        assert!(!tab.contains("Failed") && !chromium, "{path}: {tab}");
+        let notice = notice(&daemon);
+        assert!(
+            notice.starts_with("This page looks empty here. Chromium could not open it: "),
+            "{notice}"
+        );
         // (A second, whatever its turns take; and time for a loaded machine.)
         assert!(took < Duration::from_secs(4), "{path}: {took:?}");
         assert_eq!(site.asked(&format!("/{path}")), 1);
     }
     shown(&daemon, &open(site.url("full")));
-    assert!(!last_tab(&daemon).1);
+    assert_eq!(
+        (last_tab(&daemon).1, notice(&daemon)),
+        (false, String::new())
+    );
     shown(&daemon, &navigate(site.url("endless")));
     let (tab, chromium) = last_tab(&daemon);
-    assert!(tab.contains("Failed to load") && chromium, "{tab}");
+    assert!(tab.contains("Endless") && !chromium, "{tab}");
+    assert!(notice(&daemon).contains("Chromium"));
+}
+
+#[test]
+fn commands_tell_that_the_fallback_failed_and_reload_tries_again() {
+    let site = Site::start();
+    let daemon = Daemon::start("fbnote", AUTO);
+    let (_, note) = output(&daemon, &["open", "--non-interactive", &site.url("empty")]);
+    for text in ["looks empty here", "Chromium could not", "`trowser reload`"] {
+        assert!(note.contains(text), "{text}: {note}");
+    }
+    assert_eq!(site.asked("/empty"), 1, "reading the page loads nothing");
+    let (page, _) = output(&daemon, &["--json", "reload"]);
+    assert!(page.contains("Chromium could not open it"), "{page}");
+    assert_eq!(site.asked("/empty"), 2);
+    assert!(!last_tab(&daemon).1);
 }
 
 #[test]

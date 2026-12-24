@@ -29,8 +29,10 @@ use trowser_render::{SemanticPage, SemanticViewport};
 
 mod extract;
 mod inspect;
+mod sending;
 
 use extract::PreviewCache;
+use sending::Sending;
 use trowser_session_models::{ActionId, TabId};
 
 /// Configuration for the Chromium/CDP backend.
@@ -181,6 +183,9 @@ pub enum CdpError {
     /// A `CDP` request or event wait exceeded its deadline.
     #[error("CDP operation timed out: {0}")]
     OperationTimeout(String),
+    /// The browser holds its requests back.
+    #[error("Chromium is not sending requests; the desktop's keyring may be locked")]
+    NotSending,
     /// Expected `CDP` response field was missing.
     #[error("CDP response missing field: {0}")]
     MissingField(&'static str),
@@ -225,6 +230,7 @@ pub struct CdpBrowser {
     port: u16,
     resource_policy: CdpResourcePolicy,
     pages: BTreeMap<TabId, CdpPage>,
+    sending: Sending,
 }
 
 impl std::fmt::Debug for CdpBrowser {
@@ -315,6 +321,7 @@ impl CdpBrowser {
             port: endpoint.port,
             resource_policy: config.resource_policy.clone(),
             pages: BTreeMap::new(),
+            sending: Sending::default(),
         })
     }
 
@@ -334,7 +341,7 @@ impl CdpBrowser {
         }
         // Held from the start, so that a tab closed while it loads (its caller dropped this)
         // has a page to close.
-        let page = CdpPage::create(self.port, &self.resource_policy).await?;
+        let page = CdpPage::create(self.port, &self.resource_policy, self.sending.clone()).await?;
         let page = self.pages.entry(tab_id.clone()).or_insert(page);
         let opened = async {
             page.set_viewport(viewport).await?;
@@ -490,6 +497,13 @@ impl CdpBrowser {
             .map_err(CdpError::Launch)
     }
 
+    /// Whether the last page asked for failed because the browser holds its requests back
+    /// ([`CdpError::NotSending`]). Only a new browser is sure to ask the keyring again.
+    #[must_use]
+    pub fn is_stuck(&self) -> bool {
+        self.sending.is_stuck()
+    }
+
     /// Requests graceful Chromium shutdown, then force-terminates it after a bounded deadline.
     ///
     /// # Errors
@@ -522,10 +536,15 @@ struct CdpPage {
     cdp: CdpConnection,
     viewport: Option<SemanticViewport>,
     previews: PreviewCache,
+    sending: Sending,
 }
 
 impl CdpPage {
-    async fn create(port: u16, resource_policy: &CdpResourcePolicy) -> CdpResult<Self> {
+    async fn create(
+        port: u16,
+        resource_policy: &CdpResourcePolicy,
+        sending: Sending,
+    ) -> CdpResult<Self> {
         let target = create_page_target(port).await?;
         let mut cdp = CdpConnection::connect(&target.web_socket_debugger_url).await?;
         cdp.call("Page.enable", json!({})).await?;
@@ -537,6 +556,7 @@ impl CdpPage {
             cdp,
             viewport: None,
             previews: PreviewCache::default(),
+            sending,
         })
     }
 
@@ -565,9 +585,7 @@ impl CdpPage {
     }
 
     async fn navigate(&mut self, url: &str) -> CdpResult<SemanticPage> {
-        self.cdp
-            .call("Page.navigate", json!({ "url": url }))
-            .await?;
+        self.cdp.navigate(url, &self.sending).await?;
         self.wait_for_page_load(Duration::from_secs(15)).await;
         self.cdp
             .extract_semantic_page(self.viewport, &mut self.previews)
@@ -1115,6 +1133,17 @@ impl CdpConnection {
     }
 
     async fn call_inner(&mut self, method: &str, params: Value) -> CdpResult<Value> {
+        let id = self.send(method, params).await?;
+        loop {
+            let message = self.receive().await?;
+            if message.id == Some(id) {
+                return message.into_result(method);
+            }
+        }
+    }
+
+    /// Sends a request and returns the id its answer will have.
+    async fn send(&mut self, method: &str, params: Value) -> CdpResult<u64> {
         let id = self.next_id;
         self.next_id += 1;
         let request = json!({
@@ -1125,24 +1154,16 @@ impl CdpConnection {
         self.socket
             .send(Message::Text(serde_json::to_string(&request)?.into()))
             .await?;
+        Ok(id)
+    }
 
+    /// The next answer or event.
+    async fn receive(&mut self) -> CdpResult<CdpMessage> {
         while let Some(message) = self.socket.next().await {
-            let message = message?;
-            let Message::Text(text) = message else {
-                continue;
-            };
-            let response: CdpMessage = serde_json::from_str(&text)?;
-            if response.id == Some(id) {
-                if let Some(error) = response.error {
-                    return Err(CdpError::Method {
-                        method: method.to_string(),
-                        message: error.to_string(),
-                    });
-                }
-                return Ok(response.result.unwrap_or(Value::Null));
+            if let Message::Text(text) = message? {
+                return Ok(serde_json::from_str(&text)?);
             }
         }
-
         Err(CdpError::MissingField("response"))
     }
 
@@ -1154,17 +1175,8 @@ impl CdpConnection {
     }
 
     async fn wait_for_event_inner(&mut self, method: &str) -> CdpResult<()> {
-        while let Some(message) = self.socket.next().await {
-            let message = message?;
-            let Message::Text(text) = message else {
-                continue;
-            };
-            let response: CdpMessage = serde_json::from_str(&text)?;
-            if response.method.as_deref() == Some(method) {
-                return Ok(());
-            }
-        }
-        Err(CdpError::MissingField("event"))
+        while self.receive().await?.method.as_deref() != Some(method) {}
+        Ok(())
     }
 }
 
@@ -1174,6 +1186,21 @@ struct CdpMessage {
     method: Option<String>,
     result: Option<Value>,
     error: Option<Value>,
+}
+
+impl CdpMessage {
+    /// What `method` was answered with.
+    fn into_result(self, method: &str) -> CdpResult<Value> {
+        self.error.map_or_else(
+            || Ok(self.result.unwrap_or(Value::Null)),
+            |error| {
+                Err(CdpError::Method {
+                    method: method.to_string(),
+                    message: error.to_string(),
+                })
+            },
+        )
+    }
 }
 
 fn runtime_exception_message(result: &Value) -> Option<String> {
@@ -1495,6 +1522,7 @@ mod tests {
             port: 1,
             resource_policy: super::CdpResourcePolicy::default(),
             pages: std::collections::BTreeMap::new(),
+            sending: super::Sending::default(),
         };
         assert!(browser.is_running().unwrap());
         browser.shutdown().await.unwrap();

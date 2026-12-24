@@ -64,6 +64,8 @@ trowser_terminal = { workspace = true }
 [dev-dependencies]
 # The native fixture snapshots run the real engine.
 trowser_browser_native = { workspace = true, features = ["native-engine"] }
+# A stand-in for Chromium's DevTools server.
+tokio-tungstenite = { workspace = true }
 
 [features]
 # The native engine is the default backend (`auto`), so the binary carries it,

@@ -1596,6 +1596,9 @@ impl BrowserProgram {
         if loaded.navigated {
             self.history.record(&loaded.url, &loaded.title);
             self.pointer.link = None;
+            if loaded.url != self.page.url {
+                self.drop_page_notice();
+            }
         }
         if let Some(notice) = loaded.notice {
             self.notify(notice, ToastSeverity::Info);
@@ -2200,6 +2203,7 @@ impl BrowserProgram {
                 generation,
             }) if generation == self.request_generation => {
                 self.show_new_page(*page);
+                self.sync_page_notice();
                 self.set_tabs(tabs);
                 self.history.record(&self.page.url, &self.page.title);
                 if self.tabs.is_empty() {
@@ -2241,6 +2245,9 @@ impl BrowserProgram {
                 let synced = page.scroll_y_px;
                 self.page = *page;
                 self.page.scroll_y_px = synced;
+                if self.page.notice.is_none() {
+                    self.drop_page_notice();
+                }
                 self.rebuild_document();
                 Update::redraw()
             }

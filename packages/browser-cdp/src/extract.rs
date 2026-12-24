@@ -131,8 +131,8 @@ impl CdpConnection {
             url: dom.url,
             title: dom.title,
             blocks: dom.blocks,
-            viewport: None,
             scroll_y_px: dom.scroll_y_px,
+            ..SemanticPage::default()
         })
     }
 

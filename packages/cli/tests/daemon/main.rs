@@ -10,4 +10,6 @@ mod private;
 mod settle;
 mod stop;
 #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+mod stuck;
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 mod tabs;

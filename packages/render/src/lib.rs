@@ -27,6 +27,22 @@ pub struct SemanticPage {
     pub viewport: Option<SemanticViewport>,
     /// Browser vertical scroll offset in CSS pixels at extraction time.
     pub scroll_y_px: u32,
+    /// The page could not be loaded: this one says why.
+    pub failed: bool,
+    /// What the user should know about how the page is shown.
+    pub notice: Option<PageNotice>,
+}
+
+/// A remark about a page that is not part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageNotice {
+    /// What is the matter, in a few words.
+    pub title: String,
+    /// Why.
+    pub detail: String,
+    /// Whether loading the page again may help.
+    pub retry: bool,
 }
 
 impl SemanticPage {
@@ -866,6 +882,14 @@ impl Sanitize for SemanticPage {
         self.url.sanitize();
         self.title.sanitize();
         self.blocks.sanitize();
+        self.notice.sanitize();
+    }
+}
+
+impl Sanitize for PageNotice {
+    fn sanitize(&mut self) {
+        self.title.sanitize();
+        self.detail.sanitize();
     }
 }
 

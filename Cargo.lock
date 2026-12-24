@@ -2349,6 +2349,7 @@ dependencies = [
  "clap",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tracing-subscriber",
  "trowser_browser_cdp",
  "trowser_browser_native",

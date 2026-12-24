@@ -886,7 +886,7 @@ const fn toast_policy(body: Rect) -> ToastStackPolicy {
         spacing: 1,
         close_button: true,
         mouse: true,
-        max_body_lines: 2,
+        max_body_lines: 5,
         padding: 1,
         accent_bar: true,
         body: ToastBody::Inert,
@@ -909,7 +909,10 @@ fn toast_items(program: &BrowserProgram) -> Vec<ToastItem<'_>> {
     program
         .toasts
         .iter()
-        .map(|toast| ToastItem::new(&toast.id, &toast.title).severity(toast.severity))
+        .map(|toast| {
+            let item = ToastItem::new(&toast.id, &toast.title).severity(toast.severity);
+            toast.body.as_ref().map_or(item, |body| item.body(body))
+        })
         .collect()
 }
 

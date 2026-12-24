@@ -104,6 +104,17 @@ async fn run() -> Result<u8> {
             )
             .await
         }
+        Command::Reload => {
+            run_navigation(
+                &paths,
+                &config,
+                Request::Reload {
+                    viewport: Some(config_viewport_hint(&config)),
+                },
+                cli.json,
+            )
+            .await
+        }
         Command::Click { control_id } => {
             run_navigation(
                 &paths,
@@ -291,6 +302,12 @@ fn print_page(
     if json {
         println!("{}", serde_json::to_string_pretty(page)?);
     } else {
+        if let Some(notice) = &page.notice {
+            eprintln!("note: {}. {}", notice.title, notice.detail);
+            if notice.retry {
+                eprintln!("note: `trowser reload` tries again");
+            }
+        }
         let rendered = render_plain_text(
             page,
             &TerminalRenderOptions {

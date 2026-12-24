@@ -31,8 +31,9 @@ pub use visual::{
 /// ([`BandUpdate::Patch`]) and header lists patched from the base frame
 /// ([`HeaderPatch`]). Version 13 added windowed visual frames
 /// ([`ViewportHint::scroll_row`]). Version 14 added [`Request::Settle`] and
-/// [`Response::Settled`]; an older daemon drops the connection that asks.
-pub const PROTOCOL_VERSION: u16 = 14;
+/// [`Response::Settled`]; an older daemon drops the connection that asks. Version 15 added
+/// [`SemanticPage::notice`] and [`SemanticPage::failed`].
+pub const PROTOCOL_VERSION: u16 = 15;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -645,6 +646,26 @@ mod tests {
                     rgba: vec![0, 128, 0, 255].into(),
                 }),
             }],
+        };
+        let encoded = encode_response(&response).expect("encode response");
+        assert_eq!(
+            decode_response(&encoded).expect("decode response"),
+            response
+        );
+    }
+
+    #[test]
+    fn page_notices_round_trip_with_bmux_codec() {
+        let response = Response::Snapshot {
+            page: trowser_render::SemanticPage {
+                failed: true,
+                notice: Some(trowser_render::PageNotice {
+                    title: "This page looks empty here".to_string(),
+                    detail: "Chromium could not open it: timed out".to_string(),
+                    retry: true,
+                }),
+                ..trowser_render::SemanticPage::default()
+            },
         };
         let encoded = encode_response(&response).expect("encode response");
         assert_eq!(

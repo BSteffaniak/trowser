@@ -240,8 +240,7 @@ pub fn extract_page(
         url,
         title,
         blocks,
-        viewport: None,
-        scroll_y_px: 0,
+        ..SemanticPage::default()
     })
 }
 

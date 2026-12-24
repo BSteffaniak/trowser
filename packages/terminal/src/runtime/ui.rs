@@ -40,6 +40,8 @@ pub const DEFAULT_SEARCH_URL: &str = "https://lite.duckduckgo.com/lite/?q={}";
 const TOAST_DURATION: Duration = Duration::from_secs(4);
 /// How long an error stays.
 const ERROR_TOAST_DURATION: Duration = Duration::from_secs(8);
+/// The toast slot of [`trowser_render::SemanticPage::notice`].
+const PAGE_NOTICE: &str = "page";
 /// Most toasts kept at once.
 const MAX_TOASTS: usize = 3;
 
@@ -146,10 +148,12 @@ pub struct Toast {
     pub slot: Option<&'static str>,
     /// The text.
     pub title: String,
+    /// More of it, below the title.
+    pub body: Option<String>,
     /// Its tone.
     pub severity: ToastSeverity,
-    /// When it goes away.
-    pub expires: Instant,
+    /// When it goes away; `None`: with what it is about.
+    pub expires: Option<Instant>,
 }
 
 /// Commands of the browser menu.
@@ -409,8 +413,9 @@ impl BrowserProgram {
                 id: format!("toast-{}", self.next_toast),
                 slot,
                 title,
+                body: None,
                 severity,
-                expires: Instant::now() + duration,
+                expires: Some(Instant::now() + duration),
             },
         );
         self.toasts.truncate(MAX_TOASTS);
@@ -418,11 +423,47 @@ impl BrowserProgram {
         self.status = text;
     }
 
+    /// Shows the page's notice as long as the page is shown, in place of another page's.
+    pub(super) fn sync_page_notice(&mut self) {
+        let Some(notice) = &self.page.notice else {
+            self.drop_page_notice();
+            return;
+        };
+        let title = chrome_text(&notice.title);
+        let retry = self
+            .keymap
+            .key_label(KeyAction::Reload)
+            .filter(|_| notice.retry)
+            .map(|key| format!("Press {key} to try again. "));
+        let body = format!(
+            "{}{}",
+            retry.unwrap_or_default(),
+            chrome_text(&notice.detail)
+        );
+        self.drop_page_notice();
+        self.next_toast += 1;
+        let toast = Toast {
+            id: format!("toast-{}", self.next_toast),
+            slot: Some(PAGE_NOTICE),
+            title,
+            body: Some(body),
+            severity: ToastSeverity::Warning,
+            expires: None,
+        };
+        self.toasts.insert(0, toast);
+        self.toasts.truncate(MAX_TOASTS);
+    }
+
+    pub(super) fn drop_page_notice(&mut self) {
+        self.toasts.retain(|toast| toast.slot != Some(PAGE_NOTICE));
+    }
+
     /// Drop expired toasts and schedule the next expiry.
     pub(super) fn expire_toasts(&mut self) -> Update<BrowserMessage> {
         let now = Instant::now();
         let before = self.toasts.len();
-        self.toasts.retain(|toast| toast.expires > now);
+        self.toasts
+            .retain(|toast| toast.expires.is_none_or(|expires| expires > now));
         self.toasts_changed = !self.toasts.is_empty();
         if self.toasts.len() == before {
             Update::none()
@@ -448,7 +489,7 @@ impl BrowserProgram {
         if !std::mem::take(&mut self.toasts_changed) {
             return update;
         }
-        let Some(next) = self.toasts.iter().map(|toast| toast.expires).min() else {
+        let Some(next) = self.toasts.iter().filter_map(|toast| toast.expires).min() else {
             return update;
         };
         let wait = next.saturating_duration_since(Instant::now()) + Duration::from_millis(10);

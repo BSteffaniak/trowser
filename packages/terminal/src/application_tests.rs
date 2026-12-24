@@ -435,11 +435,56 @@ fn toasts_show_then_expire() {
     let rect = super::toast_rects(&program)[0].expect("toast placed");
     click(&mut program, rect);
     assert_eq!(program.toasts.len(), 1);
-    program.toasts[0].expires = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    program.toasts[0].expires = Instant::now().checked_sub(Duration::from_secs(1));
     program
         .update(RuntimeEvent::Message(BrowserMessage::ToastTick))
         .unwrap();
     assert_eq!(program.toasts.len(), 0);
+}
+
+/// Reloads, for the `generation`th time, and gets `page`.
+fn load(program: &mut super::BrowserProgram, page: trowser_render::SemanticPage, generation: u64) {
+    key(program, KeyCode::Char('r'));
+    program
+        .update(RuntimeEvent::Message(BrowserMessage::PageLoaded {
+            page: Box::new(page),
+            tabs: tabs(),
+            generation,
+        }))
+        .unwrap();
+}
+
+#[test]
+fn a_page_notice_stays_until_the_next_page() {
+    let (mut program, _) = program(100, 30);
+    let mut empty = page();
+    empty.notice = Some(trowser_render::PageNotice {
+        title: "This page looks empty here".to_string(),
+        detail: "Chromium could not open it: Chromium is not sending requests; the desktop's \
+                 keyring may be locked"
+            .to_string(),
+        retry: true,
+    });
+    load(&mut program, empty, 1);
+    program.notify("Saved", ToastSeverity::Info);
+    program.toasts[0].expires = Instant::now().checked_sub(Duration::from_secs(1));
+    program
+        .update(RuntimeEvent::Message(BrowserMessage::ToastTick))
+        .unwrap();
+    assert_eq!(program.toasts.len(), 1, "only the other toast went away");
+    let rows = render(&mut program);
+    for text in [
+        "This page looks empty here",
+        "Press r to try again.",
+        "keyring may be locked",
+    ] {
+        assert!(
+            rows.iter().any(|row| row.contains(text)),
+            "{text}: {rows:?}"
+        );
+    }
+    load(&mut program, page(), 2);
+    assert!(program.toasts.is_empty(), "{:?}", program.toasts);
 }
 
 #[test]

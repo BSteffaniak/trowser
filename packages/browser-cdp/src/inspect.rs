@@ -34,7 +34,8 @@ impl CdpBrowser {
         if self.pages.contains_key(&tab_id) {
             self.close_tab(&tab_id).await?;
         }
-        let mut page = CdpPage::create(self.port, &self.resource_policy).await?;
+        let mut page =
+            CdpPage::create(self.port, &self.resource_policy, self.sending.clone()).await?;
         let viewport = SemanticViewport {
             width_px: request.viewport_width_px,
             height_px: request.viewport_height_px,

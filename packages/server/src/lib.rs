@@ -36,7 +36,10 @@ use trowser_ipc::{
     BackendPreference, ClientHello, PROTOCOL_VERSION, ProtocolCapabilities, Request, Response,
     ServerHello, ServerStatus, ViewportHint,
 };
-use trowser_render::{Block, BlockId, BlockKind, SemanticPage, SemanticRegion, SemanticViewport};
+use trowser_render::{
+    Block, BlockId, BlockKind, PageNotice, SemanticPage, SemanticRegion, SemanticViewport,
+    sanitize_page,
+};
 use trowser_session_models::{
     ActionId, SessionSnapshot, TabBackend, TabHistory, TabId, TabSummary,
 };
@@ -129,6 +132,16 @@ impl TabEngine {
 const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 /// Time the native engine gets before an automatic choice falls back to CDP.
 const NATIVE_FALLBACK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Who wants a page opened in Chromium.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    /// The native engine could not show it. Not tried on a Chromium that is known to hold its
+    /// requests back.
+    Automatic,
+    /// The user: tried whatever happened before.
+    Asked,
+}
 
 /// Whether this build includes the native engine.
 const NATIVE_ENGINE: bool = cfg!(feature = "native");
@@ -265,7 +278,32 @@ impl TabEntry {
         }
     }
 
-    fn update_page(&mut self, page: SemanticPage, last_active_seq: u64) {
+    /// Whether a client that shows pages at `viewport` needs a new extraction (or load).
+    fn needs_refresh(&self, viewport: Option<SemanticViewport>) -> bool {
+        let Some(page) = &self.cached_page else {
+            return true;
+        };
+        if self.lifecycle.is_sleeping() {
+            return true;
+        }
+        // An error page looks the same at any size. Refreshing it would load the page it is
+        // about again, and wait for that as long as the first time.
+        if page.failed {
+            return self.semantic_stale;
+        }
+        self.semantic_stale || viewport.is_some_and(|viewport| page.viewport != Some(viewport))
+    }
+
+    fn update_page(&mut self, mut page: SemanticPage, last_active_seq: u64) {
+        // A page extracted again is still the one its notice is about, until it shows
+        // something.
+        if page.notice.is_none() && self.engine == TabEngine::Native && page_is_empty(&page) {
+            page.notice = self
+                .cached_page
+                .as_mut()
+                .filter(|cached| cached.url == page.url)
+                .and_then(|cached| cached.notice.take());
+        }
         self.url.clone_from(&page.url);
         self.title.clone_from(&page.title);
         self.cached_page = Some(page);
@@ -321,10 +359,10 @@ impl ServerState {
     fn show_page(&mut self, tab_id: TabId, page: SemanticPage, engine: Option<TabEngine>) {
         let seq = self.next_activity_seq();
         if let Some(tab) = self.tabs.get_mut(&tab_id) {
-            tab.update_page(page, seq);
             if let Some(engine) = engine {
                 tab.engine = engine;
             }
+            tab.update_page(page, seq);
         } else {
             self.tabs.insert(
                 tab_id.clone(),
@@ -587,7 +625,18 @@ impl TrowserServer {
         viewport: Option<ViewportHint>,
     ) -> Response {
         let viewport = viewport.map(ViewportHint::semantic_viewport);
-        let page = match self.navigate_tab(&tab_id, url, viewport).await {
+        let page = self.navigate_tab(&tab_id, url, viewport).await;
+        self.store_loaded(tab_id, url, page).await
+    }
+
+    /// Shows what loading `url` in `tab_id` came to, unless the tab is gone.
+    async fn store_loaded(
+        &self,
+        tab_id: TabId,
+        url: &str,
+        page: TabResult<SemanticPage>,
+    ) -> Response {
+        let page = match page {
             Ok(page) => page,
             Err(TabError::Interrupted(message)) => return Response::Error { message },
             Err(error) => error_page(url, &error.to_string()),
@@ -703,34 +752,67 @@ impl TrowserServer {
             }
         })
         .await;
-        let failure = match first {
+        let native = match first {
             Ok(Ok(page)) if !(fallback && page_is_empty(&page)) => return Ok((page, engine)),
-            Ok(Ok(_)) => "the native engine found no content".to_string(),
+            Ok(Ok(page)) => Ok(page),
             Ok(Err(error @ TabError::Interrupted(_))) => return Err(error),
-            Ok(Err(error)) => error.to_string(),
-            Err(_) => "timed out while loading/extracting page".to_string(),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("timed out while loading/extracting page".to_string()),
         };
-        if !fallback {
-            return Ok((error_page(url, &failure), engine));
+        match native {
+            Err(failure) if !fallback => Ok((error_page(url, &failure), engine)),
+            native => Ok(self
+                .fall_back(&tab_id, url, viewport, native, Attempt::Automatic)
+                .await),
         }
-        self.close_native_document(&tab_id).await;
-        let opened = match tokio::time::timeout(
-            OPEN_TIMEOUT,
-            self.open_engine_tab(TabEngine::Cdp, tab_id, url, viewport),
-        )
-        .await
-        {
-            Ok(Ok(page)) => (page, TabEngine::Cdp),
-            Ok(Err(error)) => (
-                error_page(url, &format!("native: {failure}; Chromium: {error}")),
-                TabEngine::Cdp,
-            ),
-            Err(_) => (
-                error_page(url, &format!("native: {failure}; Chromium: timed out")),
-                TabEngine::Cdp,
-            ),
+    }
+
+    /// Opens `url`, which the native engine could not show, in Chromium. `native` is the empty
+    /// page it made of it, or why it has none. Returns the page to show and the engine it is
+    /// on: the native page with a notice when Chromium cannot show the page either, or an
+    /// error page when there is none.
+    ///
+    /// Both engines hold the page until Chromium has it: one document more for a moment.
+    async fn fall_back(
+        &self,
+        tab_id: &TabId,
+        url: &str,
+        viewport: Option<SemanticViewport>,
+        native: Result<SemanticPage, String>,
+        attempt: Attempt,
+    ) -> (SemanticPage, TabEngine) {
+        if native.is_err() {
+            self.close_native_document(tab_id).await;
+        }
+        let opening = self.open_browser_tab(tab_id.clone(), url, viewport, attempt);
+        let reason = match tokio::time::timeout(OPEN_TIMEOUT, opening).await {
+            Ok(Ok(page)) => {
+                if native.is_ok() {
+                    self.close_native_document(tab_id).await;
+                }
+                return (page, TabEngine::Cdp);
+            }
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "timed out".to_string(),
         };
-        Ok(opened)
+        match native {
+            Ok(mut page) => {
+                // (Not there any more, unless the time was up.)
+                if let Some(browser) = self.browser.lock().await.as_mut() {
+                    let _ = browser.close_tab(tab_id).await;
+                }
+                page.notice = Some(PageNotice {
+                    title: "This page looks empty here".to_string(),
+                    detail: format!("Chromium could not open it: {reason}"),
+                    retry: true,
+                });
+                (sanitize_page(&page), TabEngine::Native)
+            }
+            Err(failure) => (
+                error_page(url, &format!("native: {failure}; Chromium: {reason}")),
+                TabEngine::Cdp,
+            ),
+        }
     }
 
     async fn close_native_document(&self, tab_id: &TabId) {
@@ -753,7 +835,9 @@ impl TrowserServer {
         viewport: Option<SemanticViewport>,
     ) -> TabResult<SemanticPage> {
         match engine {
-            TabEngine::Cdp => Ok(self.open_browser_tab(tab_id, url, viewport).await?),
+            TabEngine::Cdp => Ok(self
+                .open_browser_tab(tab_id, url, viewport, Attempt::Asked)
+                .await?),
             TabEngine::Native => {
                 self.native_load(&tab_id, url, HistoryMode::Push, viewport)
                     .await
@@ -967,11 +1051,7 @@ impl TrowserServer {
         };
         let semantic_viewport = viewport.map(ViewportHint::semantic_viewport);
         let cached_page = tab.cached_page.clone();
-        let needs_refresh = cached_page.as_ref().is_none_or(|page| {
-            tab.lifecycle.is_sleeping()
-                || tab.semantic_stale
-                || semantic_viewport.is_some_and(|viewport| page.viewport != Some(viewport))
-        });
+        let needs_refresh = tab.needs_refresh(semantic_viewport);
         let url = tab.url.clone();
         drop(state);
         if needs_refresh {
@@ -993,10 +1073,9 @@ impl TrowserServer {
             };
         };
         let page = self
-            .reload_page(&tab_id, &url, viewport.map(ViewportHint::semantic_viewport))
-            .await
-            .unwrap_or_else(|error| error_page(&url, &error.to_string()));
-        self.store_page(tab_id, page).await
+            .reload_as_asked(&tab_id, &url, viewport.map(ViewportHint::semantic_viewport))
+            .await;
+        self.store_loaded(tab_id, &url, page).await
     }
 
     async fn handle_back(&self, viewport: Option<ViewportHint>) -> Response {
@@ -1160,10 +1239,18 @@ impl TrowserServer {
                 .await
                 .unwrap_or_else(|error| error_page(url, &error.to_string())),
         };
-        self.store_page_state(tab_id, page.clone()).await;
+        self.store_page_state(tab_id.clone(), page.clone()).await;
         self.sleep_excess_tabs().await;
         let _ = self.save_session_to_disk().await;
-        page
+        // (As it is stored: with the notice it had.)
+        let stored = self
+            .state
+            .lock()
+            .await
+            .tabs
+            .get(&tab_id)
+            .and_then(|tab| tab.cached_page.clone());
+        stored.unwrap_or(page)
     }
 
     /// Extract a native tab's live document again, when it has one.
@@ -1216,11 +1303,7 @@ impl TrowserServer {
         };
         let semantic_viewport = viewport.map(ViewportHint::semantic_viewport);
         let cached_page = tab.cached_page.clone();
-        let needs_refresh = cached_page.as_ref().is_none_or(|page| {
-            tab.lifecycle.is_sleeping()
-                || tab.semantic_stale
-                || semantic_viewport.is_some_and(|viewport| page.viewport != Some(viewport))
-        });
+        let needs_refresh = tab.needs_refresh(semantic_viewport);
         let url = tab.url.clone();
         drop(state);
         if needs_refresh {
@@ -1244,8 +1327,16 @@ impl TrowserServer {
         tab_id: TabId,
         url: &str,
         viewport: Option<SemanticViewport>,
+        attempt: Attempt,
     ) -> Result<SemanticPage, trowser_browser_cdp::CdpError> {
         let mut browser = self.browser.lock().await;
+        if attempt == Attempt::Automatic
+            && let Some(browser) = browser.as_mut()
+            && browser.is_stuck()
+            && browser.is_running()?
+        {
+            return Err(CdpError::NotSending);
+        }
         self.ensure_browser_running(&mut browser).await?;
         let Some(browser) = browser.as_mut() else {
             unreachable!("browser initialized above")
@@ -1271,10 +1362,15 @@ impl TrowserServer {
         browser.navigate_tab(tab_id, url, viewport).await
     }
 
+    /// Launches Chromium if it does not run, and anew if it held its last request back: it may
+    /// have what it waited for now, and has no page from the network to lose.
     async fn ensure_browser_running(
         &self,
         browser: &mut Option<CdpBrowser>,
     ) -> Result<(), trowser_browser_cdp::CdpError> {
+        if let Some(stuck) = browser.as_mut().filter(|browser| browser.is_stuck()) {
+            let _ = stuck.shutdown().await;
+        }
         let needs_launch = match browser.as_mut() {
             Some(browser) => !browser.is_running()?,
             None => true,
@@ -1525,27 +1621,67 @@ impl TrowserServer {
         match self.tab_engine(tab_id).await {
             TabEngine::Cdp => Ok(self.navigate_browser_tab(tab_id, url, viewport).await?),
             TabEngine::Native => {
-                let fallback = self.state.lock().await.auto_tabs.contains(tab_id);
-                let mut result = self
-                    .native_load(tab_id, url, HistoryMode::Push, viewport)
-                    .await;
-                if fallback && let Ok(page) = result {
-                    result = self.unless_empty_at_first(tab_id, page, viewport).await;
-                }
-                match result {
-                    Ok(page) if !(fallback && page_is_empty(&page)) => Ok(page),
-                    Err(error @ TabError::Interrupted(_)) => Err(error),
-                    Err(error) if !fallback => Err(error),
-                    Ok(_) | Err(_) => {
-                        // An automatically chosen native tab moves to CDP when
-                        // the native engine cannot show the page.
-                        self.close_native_document(tab_id).await;
-                        self.set_tab_engine(tab_id, TabEngine::Cdp).await;
-                        Ok(self.open_browser_tab(tab_id.clone(), url, viewport).await?)
-                    }
-                }
+                self.load_or_fall_back(tab_id, url, HistoryMode::Push, viewport, Attempt::Automatic)
+                    .await
             }
         }
+    }
+
+    /// Loads `url` in the native `tab_id`. An automatically chosen tab moves to CDP when the
+    /// native engine cannot show the page and Chromium can.
+    async fn load_or_fall_back(
+        &self,
+        tab_id: &TabId,
+        url: &str,
+        history: HistoryMode,
+        viewport: Option<SemanticViewport>,
+        attempt: Attempt,
+    ) -> TabResult<SemanticPage> {
+        let fallback = !is_local_target(url) && self.state.lock().await.auto_tabs.contains(tab_id);
+        let page = self.native_load(tab_id, url, history, viewport).await;
+        if !fallback {
+            return page;
+        }
+        let page = match page {
+            Ok(page) => self.unless_empty_at_first(tab_id, page, viewport).await,
+            Err(error) => Err(error),
+        };
+        let native = match page {
+            Ok(page) if !page_is_empty(&page) => return Ok(page),
+            Ok(page) => Ok(page),
+            Err(error @ TabError::Interrupted(_)) => return Err(error),
+            Err(error) => Err(error.to_string()),
+        };
+        let (page, engine) = self.fall_back(tab_id, url, viewport, native, attempt).await;
+        if !self.state.lock().await.tabs.contains_key(tab_id) {
+            self.close_engine_tabs(std::slice::from_ref(tab_id)).await;
+            return Err(TabError::Interrupted(format!(
+                "tab {} was closed while it loaded",
+                tab_id.as_str()
+            )));
+        }
+        self.set_tab_engine(tab_id, engine).await;
+        Ok(page)
+    }
+
+    /// Loads the page of `tab_id` again because the user asked for it: what failed before is
+    /// tried again.
+    async fn reload_as_asked(
+        &self,
+        tab_id: &TabId,
+        url: &str,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        if !self.state.lock().await.auto_tabs.contains(tab_id) {
+            return self.reload_page(tab_id, url, viewport).await;
+        }
+        let current = self.native_browser().await?.current_url(tab_id);
+        let (url, history) = current.map_or_else(
+            || (url.to_string(), HistoryMode::Push),
+            |url| (url, HistoryMode::Replace),
+        );
+        self.load_or_fall_back(tab_id, &url, history, viewport, Attempt::Asked)
+            .await
     }
 
     async fn reload_page(
@@ -2031,6 +2167,7 @@ fn error_page(url: &str, error: &str) -> SemanticPage {
                 BlockKind::paragraph("Try: r reload · b back · o open a different URL"),
             ),
         ],
+        failed: true,
         ..SemanticPage::default()
     }
 }
