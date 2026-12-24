@@ -4,7 +4,6 @@
 
 //! Command-line interface for trowser.
 
-use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
@@ -743,8 +742,8 @@ fn remove_stale_runtime_files(paths: &ConfigPaths) -> Result<()> {
 
 async fn run_server_start_background(paths: &ConfigPaths, json: bool) -> Result<u8> {
     remove_stale_socket(paths)?;
-    std::fs::create_dir_all(paths.runtime_dir())?;
-    std::fs::create_dir_all(paths.log_dir())?;
+    trowser_private_files::create_dir_all(&paths.runtime_dir())?;
+    trowser_private_files::create_dir_all(&paths.log_dir())?;
 
     let ready_file = paths.runtime_dir().join("daemon.ready");
     if ready_file.exists() {
@@ -752,10 +751,7 @@ async fn run_server_start_background(paths: &ConfigPaths, json: bool) -> Result<
     }
 
     let log_path = paths.log_dir().join("daemon.log");
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)?;
+    let log = trowser_private_files::append(&log_path)?;
     let log_for_stderr = log.try_clone()?;
 
     let exe = std::env::current_exe()?;

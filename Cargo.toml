@@ -10,6 +10,7 @@ members = [
     "packages/differential",
     "packages/flavour",
     "packages/ipc",
+    "packages/private-files",
     "packages/render",
     "packages/server",
     "packages/session/models",
@@ -63,6 +64,7 @@ trowser_client         = { version = "0.0.1-alpha.0", default-features = false, 
 trowser_config         = { version = "0.0.1-alpha.0", default-features = false, path = "packages/config" }
 trowser_differential   = { version = "0.0.1-alpha.0", default-features = false, path = "packages/differential" }
 trowser_ipc            = { version = "0.0.1-alpha.0", default-features = false, path = "packages/ipc" }
+trowser_private_files  = { version = "0.0.1-alpha.0", default-features = false, path = "packages/private-files" }
 trowser_render         = { version = "0.0.1-alpha.0", default-features = false, path = "packages/render" }
 trowser_server         = { version = "0.0.1-alpha.0", default-features = false, path = "packages/server" }
 trowser_session_models = { version = "0.0.1-alpha.0", default-features = false, path = "packages/session/models" }

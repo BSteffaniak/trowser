@@ -161,12 +161,7 @@ impl SessionFile {
             if save < written.save {
                 return Ok(());
             }
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let temporary = path.with_extension("json.tmp");
-            std::fs::write(&temporary, json)?;
-            std::fs::rename(&temporary, &path)?;
+            trowser_private_files::write(&path, &json)?;
             *written = Written { save, ours: true };
             drop(written);
             Ok(())
@@ -230,6 +225,29 @@ impl TrowserServer {
     }
 }
 
+/// Listens at `socket`, in place of what was there, for its owner only: whoever connects reads
+/// the user's pages.
+///
+/// A socket gets its mode after it exists. This one gets it in a directory nobody else can
+/// enter, and is moved to its place from there.
+#[cfg(unix)]
+fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = socket.parent().unwrap_or_else(|| Path::new("."));
+    trowser_private_files::create_dir_all(directory)?;
+    let private = trowser_private_files::create_dir_in(directory)?;
+    // (The path is no longer than the socket's own: a socket's path has little room.)
+    let new = private.join("s");
+    let listener = UnixListener::bind(&new).and_then(|listener| {
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&new, socket)?;
+        Ok(listener)
+    });
+    let _ = std::fs::remove_dir_all(&private);
+    listener
+}
+
 #[cfg(unix)]
 impl TrowserServer {
     /// Runs the daemon in the foreground until it is asked to stop (by a client, `SIGTERM` or
@@ -243,16 +261,12 @@ impl TrowserServer {
     /// Returns an error if the local IPC listener cannot be created or accepts fail.
     pub async fn run_foreground(&self) -> ServerResult<()> {
         let socket_path = self.paths.server_socket_path();
-        if let Some(parent) = socket_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        remove_if_present(&socket_path).await?;
-        let listener = UnixListener::bind(&socket_path)?;
+        let listener = bind_private(&socket_path)?;
         let pid_path = self.paths.daemon_pid_path();
-        write_pid_file(&pid_path).await?;
+        write_pid_file(&pid_path)?;
         let mut signals = StopSignals::new()?;
         let _ = self.restore_session_from_disk().await;
-        write_ready_file_if_requested(&socket_path).await?;
+        write_ready_file_if_requested(&socket_path)?;
 
         let mut connections = JoinSet::new();
         let (served, signalled) = self.serve(listener, &mut signals, &mut connections).await;

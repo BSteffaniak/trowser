@@ -4,6 +4,8 @@
 #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 mod fallback;
 mod harness;
+#[cfg(feature = "native")]
+mod private;
 #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 mod settle;
 mod stop;

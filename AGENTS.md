@@ -67,6 +67,7 @@ Guidance for AI coding agents working on `trowser`.
 - `packages/browser` owns backend-neutral browser abstractions.
 - `packages/browser-cdp` owns Chromium/CDP implementation details.
 - `packages/browser-native` (planned) owns hosting the owned bmux web engine (`bmux_html` and its native backend) as a `BrowserBackend`.
+- `packages/private-files` owns creating files and directories only the user can read; use it for anything trowser keeps about its user.
 - `packages/render` owns semantic render models and sanitization.
 - `packages/terminal` owns terminal UI abstractions.
 - `packages/terminal-image` owns terminal image protocol detection/selection.

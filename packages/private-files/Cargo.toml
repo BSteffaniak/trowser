@@ -1,0 +1,15 @@
+[package]
+authors     = { workspace = true }
+categories  = ["filesystem"]
+description = "Files and directories only their owner can read"
+edition     = { workspace = true }
+keywords    = ["files", "permissions", "trowser"]
+license     = { workspace = true }
+name        = "trowser_private_files"
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[features]
+default          = []
+fail-on-warnings = []

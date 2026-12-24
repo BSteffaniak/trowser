@@ -21,6 +21,7 @@ switchy_http_cookie    = { workspace = true, features = ["serde"] }
 switchy_thread         = { workspace = true, features = ["std"] }
 thiserror              = { workspace = true }
 trowser_browser        = { workspace = true }
+trowser_private_files  = { workspace = true }
 trowser_render         = { workspace = true }
 trowser_session_models = { workspace = true }
 
@@ -36,6 +37,7 @@ fail-on-warnings = [
     "switchy_http_cookie/fail-on-warnings",
     "switchy_thread/fail-on-warnings",
     "trowser_browser/fail-on-warnings",
+    "trowser_private_files/fail-on-warnings",
     "trowser_render/fail-on-warnings",
     "trowser_session_models/fail-on-warnings",
 ]

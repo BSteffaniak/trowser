@@ -2312,6 +2312,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "trowser_browser",
+ "trowser_private_files",
  "trowser_render",
  "trowser_session_models",
 ]
@@ -2330,6 +2331,7 @@ dependencies = [
  "switchy_thread",
  "thiserror",
  "trowser_browser",
+ "trowser_private_files",
  "trowser_render",
  "trowser_session_models",
 ]
@@ -2355,6 +2357,7 @@ dependencies = [
  "trowser_config",
  "trowser_differential",
  "trowser_ipc",
+ "trowser_private_files",
  "trowser_render",
  "trowser_server",
  "trowser_session_models",
@@ -2427,6 +2430,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "trowser_private_files"
+version = "0.0.1-alpha.0"
+
+[[package]]
 name = "trowser_render"
 version = "0.0.1-alpha.0"
 dependencies = [
@@ -2449,6 +2456,7 @@ dependencies = [
  "trowser_browser_native",
  "trowser_config",
  "trowser_ipc",
+ "trowser_private_files",
  "trowser_render",
  "trowser_session_models",
 ]

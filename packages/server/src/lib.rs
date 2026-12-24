@@ -1979,12 +1979,10 @@ fn next_tab_id_after(snapshot: &SessionSnapshot) -> u64 {
         .map_or(0, |value| value.saturating_add(1))
 }
 
-async fn write_pid_file(pid_path: &Path) -> ServerResult<()> {
-    if let Some(parent) = pid_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(pid_path, std::process::id().to_string()).await?;
-    Ok(())
+/// (Private, so that nobody else can have `server stop` signal another process.)
+fn write_pid_file(pid_path: &Path) -> ServerResult<()> {
+    let pid = std::process::id().to_string();
+    Ok(trowser_private_files::write(pid_path, pid.as_bytes())?)
 }
 
 async fn remove_pid_file_if_current(pid_path: &Path) -> ServerResult<()> {
@@ -2008,16 +2006,15 @@ async fn remove_if_present(path: &Path) -> ServerResult<()> {
     }
 }
 
-async fn write_ready_file_if_requested(socket_path: &Path) -> ServerResult<()> {
+fn write_ready_file_if_requested(socket_path: &Path) -> ServerResult<()> {
     let Some(ready_path) = std::env::var_os(TROWSER_DAEMON_READY_FILE_ENV) else {
         return Ok(());
     };
-    let ready_path = std::path::PathBuf::from(ready_path);
-    if let Some(parent) = ready_path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(&ready_path, socket_path.to_string_lossy().as_bytes()).await?;
-    Ok(())
+    let socket = socket_path.to_string_lossy();
+    Ok(trowser_private_files::write(
+        Path::new(&ready_path),
+        socket.as_bytes(),
+    )?)
 }
 
 fn error_page(url: &str, error: &str) -> SemanticPage {

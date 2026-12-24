@@ -265,10 +265,14 @@ impl CdpBrowser {
 
     async fn launch_once(config: &CdpBackendConfig, browser_binary: &Path) -> CdpResult<Self> {
         let (profile_path, profile) = if let Some(profile_dir) = &config.profile_dir {
-            std::fs::create_dir_all(profile_dir).map_err(CdpError::TempDir)?;
+            trowser_private_files::create_dir_all(profile_dir).map_err(CdpError::TempDir)?;
             (profile_dir.clone(), None)
         } else {
-            let profile = tempfile::Builder::new()
+            let mut builder = tempfile::Builder::new();
+            // (`tempfile` leaves a directory's mode to the umask.)
+            #[cfg(unix)]
+            builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            let profile = builder
                 .prefix("trowser-cdp-")
                 .tempdir()
                 .map_err(CdpError::TempDir)?;
@@ -734,7 +738,7 @@ fn profile_backup_path(profile_dir: &Path) -> PathBuf {
 
 fn preserve_crashing_profile(profile_dir: &Path) -> CdpResult<PathBuf> {
     if !profile_dir.exists() {
-        std::fs::create_dir_all(profile_dir).map_err(CdpError::ProfileBackup)?;
+        trowser_private_files::create_dir_all(profile_dir).map_err(CdpError::ProfileBackup)?;
         return Ok(profile_dir.to_path_buf());
     }
     let mut backup = profile_backup_path(profile_dir);
@@ -744,7 +748,7 @@ fn preserve_crashing_profile(profile_dir: &Path) -> CdpResult<PathBuf> {
         backup = profile_backup_path(profile_dir).with_extension(format!("crashed-{suffix}"));
     }
     std::fs::rename(profile_dir, &backup).map_err(CdpError::ProfileBackup)?;
-    std::fs::create_dir_all(profile_dir).map_err(CdpError::ProfileBackup)?;
+    trowser_private_files::create_dir_all(profile_dir).map_err(CdpError::ProfileBackup)?;
     Ok(backup)
 }
 
@@ -1567,6 +1571,19 @@ mod tests {
             kept.contains("--user-data-dir=") && !kept.contains("--password-store"),
             "{kept}"
         );
+    }
+
+    /// Others can read neither kind of profile.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn profiles_are_private() {
+        let show_mode = "for arg; do case $arg in --user-data-dir=*) ls -ld \"${arg#*=}\" >&2;; \
+                         esac; done\nexit 12";
+        let directory = tempfile::tempdir().unwrap();
+        for profile in [None, Some(directory.path().join("profiles/kept"))] {
+            let shown = launch_fake_browser_on(show_mode, profile).await.to_string();
+            assert!(shown.contains("drwx------"), "{shown}");
+        }
     }
 
     /// The exit is seen before the error text arrives: a descendant writes it later.

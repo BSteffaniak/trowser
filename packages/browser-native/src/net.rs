@@ -472,12 +472,7 @@ impl ProfileCookies {
             ..CookieFile::default()
         })
         .map_err(std::io::Error::other)?;
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temporary = file.with_extension("json.tmp");
-        std::fs::write(&temporary, json)?;
-        std::fs::rename(&temporary, file)?;
+        trowser_private_files::write(file, &json)?;
         drop(saving);
         Ok(())
     }
