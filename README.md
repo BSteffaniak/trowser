@@ -52,8 +52,10 @@ Tabs run on trowser's own engine by default: `bmux_html`'s owned native engine
 (`HtmlEngine::native()`: `bmux_html_parser`, `bmux_dom`, `bmux_css`,
 `bmux_text`, `bmux_layout`; see [`docs/engine-plan.md`](docs/engine-plan.md)),
 hosted in the daemon without a browser process. The CLI builds it by default
-(features `native` and `native-scripts` for page scripts on QuickJS;
-`native-images` adds SVG images and inline SVG). The backend is chosen per
+(features `native` and `native-scripts` for page scripts on the owned
+`bmux_js` engine; `native-scripts-quickjs` instead of `native-scripts` runs
+them on QuickJS, the fallback until it is removed; `native-images` adds SVG
+images and inline SVG; `trowser doctor` names the script engine). The backend is chosen per
 command with `--backend auto|native|cdp` or in the config file:
 
 - `auto` (default): local files always use the native engine; `http(s)` pages
@@ -81,6 +83,11 @@ max_redirects = 10
 timeout_secs = 30
 connect_timeout_secs = 10
 max_response_bytes = 16777216
+
+[resources]            # page-script bounds of native tabs
+script_memory_mb = 256 # heap per document; a page over it stops scripting, keeps its render
+script_turn_ms = 10000 # CPU per script turn; an unresponsive script is interrupted
+script_code_cache_mb = 192 # compiled scripts shared by all tabs (bmux_js); 0 turns it off
 ```
 
 Per-site overrides for `auto` (a host also matches its subdomains; the most

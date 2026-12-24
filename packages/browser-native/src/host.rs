@@ -273,7 +273,10 @@ pub trait TabHost: Send + Sync {
     }
 
     /// Tell `tab`'s scripts the tab is hidden (a background tab) or shown again: its
-    /// animation frames pause while hidden.
+    /// animation frames pause while hidden. Going to the background also offers the code
+    /// its scripts compiled to the process's code cache, so other tabs loading the same
+    /// scripts start from it compiled (a document offers on its own only after it has
+    /// been ticked a while, and when it closes).
     ///
     /// # Errors
     ///
@@ -281,6 +284,18 @@ pub trait TabHost: Send + Sync {
     fn set_hidden(&self, tab: &TabId, hidden: bool) -> Result<(), NativeError> {
         let _ = (tab, hidden);
         Ok(())
+    }
+
+    /// Offer the code `tab`'s scripts compiled since they loaded or last offered it to
+    /// the process's code cache now. Returns whether there was any (always `false` on an
+    /// engine without offers, such as `QuickJS`).
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn offer_code(&self, tab: &TabId) -> Result<bool, NativeError> {
+        let _ = tab;
+        Ok(false)
     }
 
     /// Drop `tab`'s document. Returns whether it had one.
@@ -673,6 +688,22 @@ impl TabHost for ThreadTabHost {
         hosted
             .document
             .set_hidden(hidden)
+            .map_err(|error| engine_error(&error))?;
+        if hidden {
+            // A background tab compiles little more: hand the rest of the daemon
+            // what it compiled now rather than when it closes.
+            hosted
+                .document
+                .offer_code()
+                .map_err(|error| engine_error(&error))?;
+        }
+        Ok(())
+    }
+
+    fn offer_code(&self, tab: &TabId) -> Result<bool, NativeError> {
+        self.tab(tab)?
+            .document
+            .offer_code()
             .map_err(|error| engine_error(&error))
     }
 

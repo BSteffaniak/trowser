@@ -27,7 +27,22 @@ inside the daemon, with the semantic page built straight from the engine's DOM.
 
 Features: `native-engine` (default; the owned `bmux_html` engine,
 `HtmlEngine::native()`, required to load pages), `native-scripts` (page scripts
-on QuickJS), `native-images` (inline SVG and SVG images as raster islands).
+on the owned `bmux_js` engine), `native-scripts-quickjs` (page scripts on
+QuickJS instead, the fallback and comparison engine until it is removed; build
+it without `native-scripts`, since with both bmux_js runs them),
+`native-images` (inline SVG and SVG images as raster islands).
+
+Page scripts are bounded by `ScriptLimits` in `NativeBackendConfig` (the
+daemon fills it from `[resources]`): a heap bound per document (a page over it
+stops scripting and keeps its last render; on QuickJS a heap filled by small
+allocations may end only the script that filled it), a CPU budget per script turn (an
+unresponsive script is interrupted; later turns still run), and the bound of
+the compiled-script cache every tab of the process shares. bmux_js also shares
+its prelude's definitions image across the daemon's tabs. A tab sent to the
+background (`set_hidden`) offers the code it compiled to that cache, so other
+tabs loading the same scripts start from it compiled; a document also offers
+after it has been ticked a while and when it closes (a tab put to sleep closes
+its document).
 
 Known differences from the CDP backend: no shadow DOM (custom elements that
 attach shadow roots render their light DOM only), no image previews, media playback is not supported yet, and charset

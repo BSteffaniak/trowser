@@ -1,0 +1,126 @@
+//! Page-script bounds and code offers of native tabs: the script limits of
+//! `NativeBackendConfig` reach the engine (an unresponsive page is interrupted,
+//! a page over its heap bound stops scripting and keeps its render), and a tab
+//! sent to the background offers the code it compiled.
+#![cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+
+use std::time::Duration;
+
+use bmux_html::HtmlEngine;
+use bmux_html::models::TextRunKind;
+use trowser_browser_native::{
+    ContentKind, FetchedDocument, HistoryMode, NativeBackendConfig, NativeBrowser, ScriptLimits,
+    SubresourcePolicy,
+};
+use trowser_session_models::TabId;
+
+fn browser(script_limits: ScriptLimits) -> NativeBrowser {
+    let config = NativeBackendConfig {
+        scripts: true,
+        script_limits,
+        subresources: SubresourcePolicy {
+            local: false,
+            network: false,
+            block_images: true,
+            block_fonts: true,
+        },
+        ..NativeBackendConfig::default()
+    };
+    NativeBrowser::with_engine(HtmlEngine::native(), &config).expect("native")
+}
+
+fn open(native: &NativeBrowser, tab: &str, html: &str) -> TabId {
+    let url = format!("https://fixtures.test/{tab}.html");
+    let tab = TabId::new(tab);
+    let document = FetchedDocument {
+        headers: Vec::new(),
+        url,
+        status: 200,
+        kind: ContentKind::Html,
+        source: html.to_string(),
+    };
+    native
+        .commit(&tab, &document, HistoryMode::Push, None)
+        .expect("commit");
+    tab
+}
+
+fn text(native: &NativeBrowser, tab: &TabId) -> String {
+    native
+        .visual_layout(tab, 60, 10)
+        .expect("layout")
+        .runs
+        .iter()
+        .filter(|run| run.kind == TextRunKind::Content)
+        .map(|run| run.text.clone())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn an_unresponsive_script_is_interrupted_and_later_scripts_run() {
+    let native = browser(ScriptLimits {
+        turn: Duration::from_millis(200),
+        ..ScriptLimits::default()
+    });
+    let tab = open(
+        &native,
+        "spin",
+        "<p id=a>before</p><p id=b>waiting</p>\
+         <script>document.getElementById('a').textContent = 'ran'; for (;;) {}</script>\
+         <script>document.getElementById('b').textContent = 'next';</script>",
+    );
+    let shown = text(&native, &tab);
+    assert!(shown.contains("ran"), "{shown}");
+    assert!(shown.contains("next"), "{shown}");
+}
+
+#[test]
+fn a_page_over_its_heap_bound_stops_scripting_and_keeps_its_render() {
+    let native = browser(ScriptLimits {
+        memory_bytes: 16 * 1024 * 1024,
+        ..ScriptLimits::default()
+    });
+    let tab = open(
+        &native,
+        "grow",
+        "<p id=a>static text</p><p id=b>waiting</p>\
+         <script>document.getElementById('b').textContent = 'started';\
+         const keep = []; for (;;) keep.push(new Array(1024).fill('x'));</script>\
+         <script>document.getElementById('b').textContent = 'not reached';</script>",
+    );
+    let shown = text(&native, &tab);
+    assert!(shown.contains("static text"), "{shown}");
+    // QuickJS throws a catchable `null` once its heap is too full to build an
+    // error: the bound holds, but only that script ends.
+    #[cfg(feature = "native-scripts")]
+    assert!(!shown.contains("not reached"), "{shown}");
+}
+
+/// A library whose function is big enough to be offered and compiles on its
+/// first call (bmux_js compiles function bodies lazily).
+#[cfg(feature = "native-scripts")]
+fn library(name: &str) -> String {
+    let filler = "  // filler to make the body big\n".repeat(700);
+    format!(
+        "<p id=out>x</p><script>\
+         function {name}(n) {{\n{filler}  let s = 0; for (let i = 0; i < n; i++) s += i; return s;\n}}\
+         document.getElementById('out').textContent = String({name}(4));</script>"
+    )
+}
+
+#[cfg(feature = "native-scripts")]
+#[test]
+fn a_tab_sent_to_the_background_offers_what_it_compiled() {
+    let native = browser(ScriptLimits::default());
+    // A tab kept in front still holds the body it compiled on load.
+    let front = open(&native, "front", &library("front_lib"));
+    assert!(text(&native, &front).contains('6'));
+    // One sent to the background offered it then: nothing is left to offer.
+    let back = open(&native, "back", &library("back_lib"));
+    assert!(text(&native, &back).contains('6'));
+    native.set_hidden(&back, true).expect("hide");
+    assert!(!native.offer_code(&back).expect("offer"));
+    assert!(native.offer_code(&front).expect("offer"));
+    assert!(!native.offer_code(&front).expect("offer again"));
+}

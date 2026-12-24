@@ -232,6 +232,29 @@ pub struct ResourcePolicyConfig {
     pub block_ads: bool,
     /// Block common tracker URL patterns by default.
     pub block_trackers: bool,
+    /// Largest script heap, in MiB, one native tab's page may allocate. A page
+    /// that exceeds it stops running scripts and keeps its last render.
+    pub script_memory_mb: u64,
+    /// Longest CPU time, in milliseconds, one script turn of a native tab may
+    /// run (one script, timer, animation frame or event's listeners) before it
+    /// is interrupted. Later turns still run, so an unresponsive page cannot
+    /// hang its tab.
+    pub script_turn_ms: u64,
+    /// Largest cache of compiled page scripts, in MiB, the daemon keeps for all
+    /// native tabs together (pages that load the same bundle again skip
+    /// compiling it). `0` turns the cache off. Only the `bmux_js` engine has a
+    /// settable cache.
+    pub script_code_cache_mb: u64,
+}
+
+impl ResourcePolicyConfig {
+    /// The default script heap bound of one native tab (256 MiB).
+    pub const DEFAULT_SCRIPT_MEMORY_MB: u64 = 256;
+    /// The default CPU time of one script turn (10 s; large libraries take
+    /// seconds to evaluate the first time).
+    pub const DEFAULT_SCRIPT_TURN_MS: u64 = 10_000;
+    /// The default compiled-script cache bound (192 MiB).
+    pub const DEFAULT_SCRIPT_CODE_CACHE_MB: u64 = 192;
 }
 
 impl Default for ResourcePolicyConfig {
@@ -244,6 +267,9 @@ impl Default for ResourcePolicyConfig {
             block_fonts: false,
             block_ads: true,
             block_trackers: true,
+            script_memory_mb: Self::DEFAULT_SCRIPT_MEMORY_MB,
+            script_turn_ms: Self::DEFAULT_SCRIPT_TURN_MS,
+            script_code_cache_mb: Self::DEFAULT_SCRIPT_CODE_CACHE_MB,
         }
     }
 }
@@ -503,6 +529,28 @@ mod tests {
 
         assert_eq!(config.resources.max_tabs, Some(12));
         assert_eq!(config.resources.max_awake_tabs, Some(3));
+    }
+
+    #[test]
+    fn script_bounds_default_and_parse() {
+        let defaults = ResourcePolicyConfig::default();
+        assert_eq!(defaults.script_memory_mb, 256);
+        assert_eq!(defaults.script_turn_ms, 10_000);
+        assert_eq!(defaults.script_code_cache_mb, 192);
+
+        // A config written before the fields existed keeps the defaults.
+        let old = toml::from_str::<TrowserConfig>("[resources]\nmax_tabs = 2\n")
+            .expect("config should parse");
+        assert_eq!(old.resources.script_memory_mb, 256);
+        assert_eq!(old.resources.script_code_cache_mb, 192);
+
+        let config = toml::from_str::<TrowserConfig>(
+            "[resources]\nscript_memory_mb = 64\nscript_turn_ms = 500\nscript_code_cache_mb = 0\n",
+        )
+        .expect("config should parse");
+        assert_eq!(config.resources.script_memory_mb, 64);
+        assert_eq!(config.resources.script_turn_ms, 500);
+        assert_eq!(config.resources.script_code_cache_mb, 0);
     }
 
     #[test]

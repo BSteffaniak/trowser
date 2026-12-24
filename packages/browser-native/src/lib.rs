@@ -23,18 +23,24 @@
 //!   `bmux_text`, `bmux_layout`) that loads documents. Without it,
 //!   `NativeBrowser::new` is unavailable and hosts must pass an engine to
 //!   [`NativeBrowser::with_engine`].
-//! * `native-scripts`: page scripts on `QuickJS` (through `bmux_web_api`).
+//! * `native-scripts`: page scripts on the owned `bmux_js` engine (through
+//!   `bmux_web_api`).
+//! * `native-scripts-quickjs`: page scripts on `QuickJS` instead, the
+//!   fallback and comparison engine (with both features, `bmux_js` runs them).
 //! * `native-images`: inline SVG and SVG images drawn for raster islands.
 //!
 //! # Memory
 //!
 //! A native tab costs one document worker thread plus its DOM, style and
-//! layout data (and a `QuickJS` heap, bounded by `ResourceLimits`, when
-//! scripts run), far less than a Chromium renderer process. No browser
+//! layout data (and a script heap, bounded by [`ScriptLimits`], when scripts
+//! run), far less than a Chromium renderer process. The compiled-script cache
+//! and `bmux_js`'s definitions image are the process's, shared by every tab
+//! (the cache is bounded by [`ScriptLimits::code_cache_bytes`]). No browser
 //! process is started.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bmux_html::models::{
     CellPixels, CellRect, DispatchOutcome, InputEvent, IslandId, IslandSource, LayoutSnapshot,
@@ -127,8 +133,11 @@ pub struct NativeBackendConfig {
     pub limits: FetchLimits,
     /// How tabs are isolated.
     pub isolation: IsolationMode,
-    /// Whether page scripts run (when built with `native-scripts`).
+    /// Whether page scripts run (when built with `native-scripts` or
+    /// `native-scripts-quickjs`).
     pub scripts: bool,
+    /// Bounds on page scripts.
+    pub script_limits: ScriptLimits,
     /// Which subresources pages may load.
     pub subresources: SubresourcePolicy,
     /// The browser profile's cookie jar, which the daemon owns: navigations,
@@ -143,8 +152,38 @@ impl Default for NativeBackendConfig {
             limits: FetchLimits::default(),
             isolation: IsolationMode::Thread,
             scripts: true,
+            script_limits: ScriptLimits::default(),
             subresources: SubresourcePolicy::default(),
             cookies: Arc::new(ProfileCookies::in_memory()),
+        }
+    }
+}
+
+/// Bounds on the page scripts of native tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptLimits {
+    /// Largest script heap, in bytes, one document may allocate: a page that
+    /// exceeds it stops running scripts and keeps its last render.
+    pub memory_bytes: u64,
+    /// Longest CPU time of one script turn (a script, timer, animation frame
+    /// or event's listeners) before it is interrupted; later turns still run.
+    pub turn: Duration,
+    /// Largest cache of compiled scripts, in bytes, all documents of the
+    /// process share (`0` turns it off; only `bmux_js` has a settable cache).
+    pub code_cache_bytes: u64,
+}
+
+impl ScriptLimits {
+    /// The default compiled-script cache bound (192 MiB).
+    pub const DEFAULT_CODE_CACHE_BYTES: u64 = 192 * 1024 * 1024;
+}
+
+impl Default for ScriptLimits {
+    fn default() -> Self {
+        Self {
+            memory_bytes: ResourceLimits::DEFAULT_SCRIPT_MEMORY_BYTES,
+            turn: Duration::from_millis(ResourceLimits::DEFAULT_SCRIPT_TURN_MS),
+            code_cache_bytes: Self::DEFAULT_CODE_CACHE_BYTES,
         }
     }
 }
@@ -249,9 +288,18 @@ impl NativeBrowser {
             },
             limits: ResourceLimits {
                 max_asset_bytes: config.limits.max_bytes,
+                script_memory_bytes: config.script_limits.memory_bytes,
+                script_turn_ms: u64::try_from(config.script_limits.turn.as_millis())
+                    .unwrap_or(u64::MAX),
                 ..ResourceLimits::default()
             },
         };
+        // The cache is the process's: every tab of the daemon shares it, as it
+        // shares the engine's definitions image, so the latest backend's bound
+        // applies.
+        HtmlEngine::set_script_code_cache_limit(
+            usize::try_from(config.script_limits.code_cache_bytes).unwrap_or(usize::MAX),
+        );
         Ok(Self {
             fetcher,
             fetch_host,
@@ -708,6 +756,17 @@ impl NativeBrowser {
     /// * The tab has no document, or the engine has crashed.
     pub fn set_hidden(&self, tab: &TabId, hidden: bool) -> Result<(), NativeError> {
         self.host.set_hidden(tab, hidden)
+    }
+
+    /// Offer the code `tab`'s scripts compiled to the process's code cache now
+    /// (see [`TabHost::offer_code`]). Returns whether there was any. Blocks on
+    /// the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn offer_code(&self, tab: &TabId) -> Result<bool, NativeError> {
+        self.host.offer_code(tab)
     }
 
     /// The tabs that hold a native document.
