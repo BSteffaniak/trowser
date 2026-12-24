@@ -329,6 +329,71 @@ fn commands_that_load_a_page_wait_for_it_as_open_does() {
 }
 
 #[test]
+fn clicks_and_input_wait_for_what_they_set_off() {
+    if !enabled() {
+        return;
+    }
+    // Each page has one control; what it sets off comes 50 ms or more later.
+    let root = site(&[
+        (
+            "click",
+            Some(
+                "const button = document.body.appendChild(document.createElement('button'));\
+                 button.textContent = 'Go'; button.onclick = () => { show('soon');\
+                 setTimeout(() => show('late click'), 60); };",
+            ),
+        ),
+        (
+            "asks",
+            Some(
+                "const button = document.body.appendChild(document.createElement('button'));\
+                 button.textContent = 'Go'; button.onclick = () =>\
+                 fetch('/wait/400').then((answer) => answer.text())\
+                 .then((text) => show(text + ' answer'));",
+            ),
+        ),
+        (
+            "input",
+            Some(
+                "const field = document.body.appendChild(document.createElement('input'));\
+                 field.oninput = () => setTimeout(() => show('late ' + field.value), 60);",
+            ),
+        ),
+        // Scripts that go to another page, at once and later, which renders late itself.
+        (
+            "goes",
+            Some(
+                "const button = document.body.appendChild(document.createElement('button'));\
+                 button.textContent = 'Go'; button.onclick = () => { location.href = '/two'; };",
+            ),
+        ),
+        (
+            "goes-later",
+            Some(
+                "const button = document.body.appendChild(document.createElement('button'));\
+                 button.textContent = 'Go'; button.onclick = () =>\
+                 setTimeout(() => { location.href = '/two'; }, 60);",
+            ),
+        ),
+        ("two", Some("setTimeout(() => show('late two'), 50);")),
+    ]);
+    let daemon = Browser::start("crclick");
+    for (page, command, shown) in [
+        ("click", &["click", "1"][..], "late click"),
+        ("asks", &["click", "1"], "late answer"),
+        ("input", &["input", "1", "typed"], "late typed"),
+        ("goes", &["click", "1"], "late two"),
+        ("goes-later", &["click", "1"], "late two"),
+    ] {
+        let (text, _, _) = read(&daemon, &format!("{root}/{page}"));
+        assert!(text.contains("early"), "{page}: {text}");
+        let (text, note) = output(&daemon, command);
+        assert!(text.contains(shown), "{page}: {text}");
+        assert_eq!(note, "", "{page}");
+    }
+}
+
+#[test]
 fn a_page_that_waits_for_a_request_is_read_meanwhile() {
     if !enabled() {
         return;

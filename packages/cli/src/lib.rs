@@ -276,14 +276,8 @@ async fn run_navigation(
     json: bool,
 ) -> Result<u8> {
     let client = ensure_server(paths).await?;
-    let loads = matches!(
-        request,
-        Request::Back { .. } | Request::Forward { .. } | Request::Reload { .. }
-    );
     let tab_id = navigate(&client, request).await?;
-    if loads {
-        settle(&client, Some(tab_id.clone())).await?;
-    }
+    settle(&client, Some(tab_id.clone())).await?;
     let page = snapshot_tab(&client, tab_id, None).await?;
     print_page(config, &page, json)?;
     Ok(0)
