@@ -46,6 +46,15 @@ pub type ClientResult<T> = Result<T, ClientError>;
 
 const DAEMON_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The process that listens at the daemon's socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listener {
+    /// Its process id, where the system tells it.
+    pub pid: Option<u32>,
+    /// The user it runs as.
+    pub user: u32,
+}
+
 /// Client handle configured for a local trowser daemon.
 #[derive(Debug, Clone)]
 pub struct TrowserClient {
@@ -63,6 +72,28 @@ impl TrowserClient {
     #[must_use]
     pub const fn paths(&self) -> &ConfigPaths {
         &self.paths
+    }
+
+    /// Who listens at the daemon's socket, answering or not; `None` when nobody does.
+    pub async fn listener(&self) -> Option<Listener> {
+        #[cfg(unix)]
+        {
+            let stream = tokio::net::UnixStream::connect(self.paths.server_socket_path())
+                .await
+                .ok()?;
+            let peer = stream.peer_cred().ok()?;
+            Some(Listener {
+                pid: peer
+                    .pid()
+                    .and_then(|pid| u32::try_from(pid).ok())
+                    .filter(|pid| *pid > 0),
+                user: peer.uid(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 
     /// Sends a request to the daemon.

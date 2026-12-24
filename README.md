@@ -131,6 +131,9 @@ a symbolic link, belongs to someone else or lets others in. Earlier versions
 used `/tmp/trowser` there. If a daemon of theirs still runs, `trowser status`
 says so, `trowser server stop` stops it, and no second one starts beside it.
 
+`trowser server stop` only ever stops the daemon of its own runtime directory;
+for another one, name that with `TROWSER_RUNTIME_DIR` or `--runtime`.
+
 Per-site overrides for `auto` (a host also matches its subdomains; the most
 specific entry wins):
 

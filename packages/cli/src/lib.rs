@@ -715,8 +715,7 @@ async fn ensure_server(paths: &ConfigPaths) -> Result<TrowserClient> {
     match client.send(&Request::Status).await {
         Ok(_) => Ok(client),
         Err(error) if should_recover_daemon(&error) => {
-            let allow_legacy_scan = !matches!(&error, ClientError::Connect { .. });
-            let _ = terminate_daemon(paths, allow_legacy_scan).await?;
+            let _ = terminate_daemon(paths).await?;
             remove_stale_runtime_files(paths)?;
             run_server_start_background(paths, false).await?;
             Ok(TrowserClient::new(paths.clone()))
@@ -908,7 +907,16 @@ async fn run_server_stop(paths: &ConfigPaths, json: bool) -> Result<()> {
     } else {
         match outcome {
             StopOutcome::Stopped => println!("trowser daemon stopped"),
-            StopOutcome::NotRunning => println!("trowser daemon is not running"),
+            StopOutcome::NotRunning => {
+                println!(
+                    "trowser daemon is not running in {}",
+                    paths.runtime_dir().display()
+                );
+                eprintln!(
+                    "note: to stop one in another runtime directory, name it with \
+                     TROWSER_RUNTIME_DIR or --runtime"
+                );
+            }
         }
     }
     Ok(())
@@ -923,7 +931,7 @@ async fn request_shutdown_or_terminate(paths: &ConfigPaths) -> Result<StopOutcom
             if let Some(pid) = pid {
                 // Stopped means gone, not only out of reach: its profile and its Chromium
                 // would be in the way of the next daemon.
-                if !wait_for_pid_exit(pid, STOP_TIMEOUT).await {
+                if !wait_for_pid_exit(pid, STOP_TIMEOUT).await && is_its_daemon(paths, pid)? {
                     terminate_pid(pid).await?;
                 }
                 remove_stale_runtime_files(paths)?;
@@ -932,11 +940,11 @@ async fn request_shutdown_or_terminate(paths: &ConfigPaths) -> Result<StopOutcom
                 remove_stale_runtime_files(paths)?;
                 Ok(StopOutcome::Stopped)
             } else {
-                terminate_daemon(paths, true).await
+                terminate_daemon(paths).await
             }
         }
         Ok(response) => anyhow::bail!("unexpected shutdown response: {response:?}"),
-        Err(error) if should_recover_daemon(&error) => terminate_daemon(paths, true).await,
+        Err(error) if should_recover_daemon(&error) => terminate_daemon(paths).await,
         Err(error) => Err(error.into()),
     }
 }
@@ -962,36 +970,111 @@ async fn wait_for_daemon_shutdown(paths: &ConfigPaths, timeout: Duration) -> boo
     }
 }
 
-async fn terminate_daemon(paths: &ConfigPaths, allow_legacy_scan: bool) -> Result<StopOutcome> {
-    if let Some(pid) = read_pid_file(paths)? {
-        if process_exists(pid) {
-            terminate_pid(pid).await?;
-            remove_stale_runtime_files(paths)?;
-            return Ok(StopOutcome::Stopped);
-        }
-        remove_stale_runtime_files(paths)?;
-        return Ok(StopOutcome::NotRunning);
-    }
+/// Ends the daemon of the runtime directory in `paths` that did not stop when asked. Never
+/// another one: without proof of which process it is, none is touched.
+async fn terminate_daemon(paths: &ConfigPaths) -> Result<StopOutcome> {
+    let outcome = if let Some(pid) = daemon_pid(paths).await? {
+        terminate_pid(pid).await?;
+        StopOutcome::Stopped
+    } else {
+        StopOutcome::NotRunning
+    };
+    remove_stale_runtime_files(paths)?;
+    Ok(outcome)
+}
 
-    if !allow_legacy_scan {
-        remove_stale_runtime_files(paths)?;
-        return Ok(StopOutcome::NotRunning);
+/// The process of the daemon in `paths`: the one that listens at its socket, else the one its
+/// pid file names.
+async fn daemon_pid(paths: &ConfigPaths) -> Result<Option<u32>> {
+    let written = read_pid_file(paths)?;
+    let Some(listener) = TrowserClient::new(paths.clone()).listener().await else {
+        return match written {
+            Some(pid) if is_its_daemon(paths, pid)? => Ok(Some(pid)),
+            _ => Ok(None),
+        };
+    };
+    let socket = paths.server_socket_path();
+    #[cfg(unix)]
+    if listener.user != trowser_private_files::user_id() {
+        anyhow::bail!(
+            "the daemon at {} does not stop and belongs to user {}, who has to end it",
+            socket.display(),
+            listener.user
+        );
     }
-
-    match legacy_daemon_pids()?[..] {
-        [] => {
-            remove_stale_runtime_files(paths)?;
-            Ok(StopOutcome::NotRunning)
-        }
-        [pid] => {
-            terminate_pid(pid).await?;
-            remove_stale_runtime_files(paths)?;
-            Ok(StopOutcome::Stopped)
-        }
-        ref pids => anyhow::bail!(
-            "found multiple trowser daemon processes without a pid file: {pids:?}; stop one manually or use a runtime-specific pid file"
+    match listener.pid {
+        Some(pid) => Ok(Some(pid)),
+        None => anyhow::bail!(
+            "the daemon at {} does not stop, and the system does not tell which process it is; \
+             find it (`lsof {0}`) and end it yourself",
+            socket.display()
         ),
     }
+}
+
+/// How much later than its pid file a daemon may seem to have started: the times come from
+/// different clocks.
+const START_TOLERANCE: Duration = Duration::from_secs(60);
+
+/// Whether process `pid`, which the pid file in `paths` names, is the daemon that wrote it. A
+/// daemon that was killed leaves the file, and its number goes to another process in time.
+fn is_its_daemon(paths: &ConfigPaths, pid: u32) -> Result<bool> {
+    if !process_exists(pid) {
+        return Ok(false);
+    }
+    let Ok(written) = std::fs::metadata(paths.daemon_pid_path()).and_then(|file| file.modified())
+    else {
+        return Ok(false);
+    };
+    let output = ProcessCommand::new("ps")
+        .args(["-ww", "-o", "uid=,etime=,command=", "-p", &pid.to_string()])
+        .output()?;
+    let line = String::from_utf8_lossy(&output.stdout);
+    let Some(process) = parse_process(&line) else {
+        if !process_exists(pid) {
+            return Ok(false);
+        }
+        anyhow::bail!(
+            "cannot tell whether process {pid} is the daemon of {}; if it is, end it yourself \
+             (`kill {pid}`)",
+            paths.runtime_dir().display()
+        );
+    };
+    #[cfg(unix)]
+    if process.user != trowser_private_files::user_id() {
+        return Ok(false);
+    }
+    let started = std::time::SystemTime::now() - process.age;
+    Ok(is_daemon_command(process.command) && started <= written + START_TOLERANCE)
+}
+
+/// A line of `ps -o uid=,etime=,command=`.
+#[derive(Debug, PartialEq, Eq)]
+struct Process<'a> {
+    user: u32,
+    age: Duration,
+    command: &'a str,
+}
+
+fn parse_process(line: &str) -> Option<Process<'_>> {
+    let (user, rest) = line.trim().split_once(char::is_whitespace)?;
+    let (age, command) = rest.trim_start().split_once(char::is_whitespace)?;
+    // [[days-]hours:]minutes:seconds
+    let (days, time) = age.split_once('-').unwrap_or(("0", age));
+    let mut seconds = 0;
+    for part in time.split(':') {
+        seconds = seconds * 60 + part.parse::<u64>().ok()?;
+    }
+    Some(Process {
+        user: user.parse().ok()?,
+        age: Duration::from_secs(days.parse::<u64>().ok()? * 86400 + seconds),
+        command: command.trim(),
+    })
+}
+
+/// (Whatever the program is called: it may be a renamed copy.)
+fn is_daemon_command(command: &str) -> bool {
+    command.contains(" server start") && command.contains(" --foreground")
 }
 
 fn read_pid_file(paths: &ConfigPaths) -> Result<Option<u32>> {
@@ -1071,42 +1154,6 @@ fn process_exists(pid: u32) -> bool {
             .stderr(Stdio::null())
             .output()
             .is_ok_and(|output| output.stdout.trim_ascii_start().starts_with(b"Z"))
-}
-
-fn legacy_daemon_pids() -> Result<Vec<u32>> {
-    let output = ProcessCommand::new("ps")
-        .args(["-axo", "pid=,command="])
-        .output()?;
-    if !output.status.success() {
-        anyhow::bail!("failed to list processes while looking for a legacy trowser daemon");
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(legacy_daemon_pids_from_ps(&stdout, std::process::id()))
-}
-
-fn legacy_daemon_pids_from_ps(output: &str, current_pid: u32) -> Vec<u32> {
-    output
-        .lines()
-        .filter_map(parse_ps_line)
-        .filter(|(pid, command)| *pid != current_pid && daemon_process_matches(command))
-        .map(|(pid, _)| pid)
-        .collect()
-}
-
-fn parse_ps_line(line: &str) -> Option<(u32, &str)> {
-    let trimmed = line.trim_start();
-    let split_index = trimmed.find(char::is_whitespace)?;
-    let (pid, command) = trimmed.split_at(split_index);
-    Some((parse_pid(pid)?, command.trim_start()))
-}
-
-fn daemon_process_matches(command: &str) -> bool {
-    let command = command.replace('\0', " ");
-    command.contains("trowser")
-        && command.contains(" server ")
-        && command.contains(" start")
-        && command.contains("--foreground")
 }
 
 async fn run_status(paths: &ConfigPaths, json: bool) -> Result<u8> {
@@ -1292,7 +1339,9 @@ async fn run_diff(
 
 #[cfg(test)]
 mod tests {
-    use super::{daemon_process_matches, legacy_daemon_pids_from_ps, parse_pid, parse_ps_line};
+    use std::time::Duration;
+
+    use super::{Process, is_daemon_command, parse_pid, parse_process};
 
     #[test]
     fn parses_valid_positive_pid() {
@@ -1302,37 +1351,27 @@ mod tests {
     }
 
     #[test]
-    fn parses_ps_lines_with_commands() {
-        assert_eq!(
-            parse_ps_line("  42 /tmp/trowser server start --foreground"),
-            Some((42, "/tmp/trowser server start --foreground"))
-        );
-        assert_eq!(parse_ps_line("not-a-pid /tmp/trowser"), None);
+    fn processes_are_parsed_with_their_age() {
+        let command = "/tmp/a b/trowser server start --foreground";
+        for (age, seconds) in [("00:07", 7), ("02:01:00", 7260), ("3-00:00:01", 259_201)] {
+            assert_eq!(
+                parse_process(&format!(" 1000   {age} {command}\n")),
+                Some(Process {
+                    user: 1000,
+                    age: Duration::from_secs(seconds),
+                    command,
+                })
+            );
+        }
+        for line in ["", "1000 00:07", "me 00:07 trowser", "1000 now trowser"] {
+            assert_eq!(parse_process(line), None, "{line}");
+        }
     }
 
     #[test]
-    fn matches_only_foreground_trowser_daemons() {
-        assert!(daemon_process_matches(
-            "/repo/target/debug/trowser server start --foreground"
-        ));
-        assert!(daemon_process_matches(
-            "/repo/target/debug/trowser\0server\0start\0--foreground"
-        ));
-        assert!(!daemon_process_matches(
-            "/repo/target/debug/trowser server stop"
-        ));
-        assert!(!daemon_process_matches(
-            "/usr/bin/other server start --foreground"
-        ));
-    }
-
-    #[test]
-    fn finds_legacy_daemon_pids_from_ps_output() {
-        let output = "\
-              10 /repo/target/debug/trowser server start --foreground\n\
-              11 /repo/target/debug/trowser server stop\n\
-              12 /usr/bin/other server start --foreground\n\
-              13 /repo/target/debug/trowser server start --foreground\n";
-        assert_eq!(legacy_daemon_pids_from_ps(output, 13), vec![10]);
+    fn only_a_foreground_server_is_a_daemon() {
+        assert!(is_daemon_command("/x/renamed server start --foreground"));
+        assert!(!is_daemon_command("/x/trowser server stop"));
+        assert!(!is_daemon_command("/x/trowser open server start"));
     }
 }
