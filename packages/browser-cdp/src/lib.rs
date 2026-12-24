@@ -548,6 +548,10 @@ struct CdpPage {
     sending: Sending,
     /// What the page had done when it was last read.
     mark: Option<Mark>,
+    /// How many that settle it need it to be in front.
+    in_front: u32,
+    /// How many worlds watched it.
+    worlds: u64,
 }
 
 impl CdpPage {
@@ -571,6 +575,8 @@ impl CdpPage {
             previews: PreviewCache::default(),
             sending,
             mark: None,
+            in_front: 0,
+            worlds: 0,
         })
     }
 

@@ -32,6 +32,9 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(20);
 /// as well; other tabs wait meanwhile.
 const LOOK_TIMEOUT: Duration = Duration::from_millis(250);
 
+/// Least time between two reads of a page that waits for its requests.
+const READ_INTERVAL: Duration = Duration::from_millis(500);
+
 /// Notes in a world of its own, which the page cannot see, whether the document changes.
 const WATCH_JS: &str = "(() => {
   globalThis.watcher?.disconnect();
@@ -124,6 +127,10 @@ pub struct TabSettling {
     world: Option<i64>,
     /// The page did something since it was read.
     ran: bool,
+    /// When the page last did something that was not read yet, also not by
+    /// [`CdpBrowser::read_waiting`].
+    unread_since: Option<Instant>,
+    read_at: Instant,
     /// A script kept the page from answering the last look.
     busy: bool,
 }
@@ -156,6 +163,8 @@ impl CdpBrowser {
             requests_started: page.cdp.requests.started,
             world: None,
             ran: false,
+            read_at: mark.at,
+            unread_since: None,
             busy: false,
         })
     }
@@ -173,6 +182,36 @@ impl CdpBrowser {
         self.page_mut(tab_id)?.settle_step(settling).await
     }
 
+    /// The content of `tab_id` as it is now, if `settling` waits only for requests of the page,
+    /// which may take long, and the page did something since it was read.
+    ///
+    /// # Errors
+    ///
+    /// * The tab is gone, or it cannot be read.
+    pub async fn read_waiting(
+        &mut self,
+        tab_id: &TabId,
+        settling: &mut TabSettling,
+    ) -> CdpResult<Option<SemanticPage>> {
+        let page = self.page_mut(tab_id)?;
+        let rests = (settling.unread_since).is_some_and(|since| since.elapsed() >= LOOK_AHEAD)
+            && settling.read_at.elapsed() >= READ_INTERVAL;
+        if !rests || settling.busy || page.cdp.requests.in_flight.is_empty() {
+            return Ok(None);
+        }
+        settling.unread_since = None;
+        settling.read_at = Instant::now();
+        let content = page.extract().await?;
+        // (Reading marks the elements that can be acted on: not a change of the page's own.)
+        if let Some(world) = settling.world {
+            match page.cdp.evaluate_in(world, CHANGED_JS).await {
+                Ok(_) | Err(CdpError::Method { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Some(content))
+    }
+
     /// The content of `tab_id` as it is now, if `settling` saw the page do anything since it
     /// was last read (`None`, too, for one that is too busy to be read).
     ///
@@ -186,7 +225,10 @@ impl CdpBrowser {
     ) -> CdpResult<Option<SemanticPage>> {
         let page = self.page_mut(tab_id)?;
         if settling.in_front {
-            page.set_in_front(false).await?;
+            page.in_front = page.in_front.saturating_sub(1);
+            if page.in_front == 0 {
+                page.set_in_front(false).await?;
+            }
         }
         if !settling.ran || settling.busy {
             return Ok(None);
@@ -221,6 +263,9 @@ impl CdpPage {
             settling.ran = true;
             settling.idle_since = Instant::now();
         }
+        if ran || changed || asked {
+            settling.unread_since = Some(Instant::now());
+        }
         if started >= settling.deadline {
             return Ok(SettleStep::OutOfTime);
         }
@@ -250,6 +295,7 @@ impl CdpPage {
         }
         if !settling.in_front {
             settling.in_front = true;
+            self.in_front += 1;
             self.set_in_front(true).await?;
         }
         let changed = match settling.world {
@@ -298,11 +344,14 @@ impl CdpPage {
             .pointer("/frameTree/frame/id")
             .and_then(Value::as_str)
             .ok_or(CdpError::MissingField("Page.getFrameTree.frame.id"))?;
+        // (A world for each: two that settle the tab at once would take changes from each other.)
+        self.worlds += 1;
+        let name = format!("trowser-settle-{}", self.worlds);
         let world = self
             .cdp
             .call(
                 "Page.createIsolatedWorld",
-                json!({ "frameId": frame, "worldName": "trowser-settle" }),
+                json!({ "frameId": frame, "worldName": name }),
             )
             .await?
             .get("executionContextId")

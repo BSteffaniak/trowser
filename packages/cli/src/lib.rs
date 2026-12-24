@@ -254,6 +254,7 @@ async fn run_follow(
     let Response::Opened { tab_id } = followed else {
         anyhow::bail!("unexpected follow response: {followed:?}");
     };
+    settle(&client, Some(tab_id.clone())).await?;
 
     let snapshot = client
         .send(&Request::Snapshot {
@@ -275,7 +276,15 @@ async fn run_navigation(
     json: bool,
 ) -> Result<u8> {
     let client = ensure_server(paths).await?;
-    let page = navigation_and_snapshot(&client, request).await?;
+    let loads = matches!(
+        request,
+        Request::Back { .. } | Request::Forward { .. } | Request::Reload { .. }
+    );
+    let tab_id = navigate(&client, request).await?;
+    if loads {
+        settle(&client, Some(tab_id.clone())).await?;
+    }
+    let page = snapshot_tab(&client, tab_id, None).await?;
     print_page(config, &page, json)?;
     Ok(0)
 }
@@ -289,7 +298,8 @@ async fn run_maybe_navigation(
     let client = ensure_server(paths).await?;
     match client.send(&request).await? {
         Response::Opened { tab_id } => {
-            let page = snapshot_tab(&client, tab_id).await?;
+            let viewport = Some(config_viewport_hint(config));
+            let page = snapshot_tab(&client, tab_id, viewport).await?;
             print_page(config, &page, json)?;
         }
         Response::Ok if json => println!("{}", serde_json::json!({ "ok": true })),
@@ -352,32 +362,27 @@ async fn run_bmux_interactive(
 async fn follow_and_snapshot(
     client: &TrowserClient,
     link_id: u32,
+    viewport: Option<ViewportHint>,
 ) -> Result<trowser_render::SemanticPage> {
     let followed = client
-        .send(&Request::FollowLink {
-            link_id,
-            viewport: current_viewport_hint(),
-        })
+        .send(&Request::FollowLink { link_id, viewport })
         .await?;
     let Response::Opened { tab_id } = followed else {
         anyhow::bail!("unexpected follow response: {followed:?}");
     };
-    snapshot_tab(client, tab_id).await
+    snapshot_tab(client, tab_id, None).await
 }
 
 async fn close_active_tab_and_snapshot(
     client: &TrowserClient,
+    viewport: Option<ViewportHint>,
 ) -> Result<trowser_render::SemanticPage> {
-    let active = client
-        .send(&Request::ActiveSnapshot {
-            viewport: current_viewport_hint(),
-        })
-        .await?;
+    let active = client.send(&Request::ActiveSnapshot { viewport }).await?;
     let Response::ActiveSnapshot { tab_id, .. } = active else {
         return Ok(empty_page("Press Ctrl-T or o to open a page."));
     };
     match client.send(&Request::CloseTab { tab_id }).await? {
-        Response::Opened { tab_id } => snapshot_tab(client, tab_id).await,
+        Response::Opened { tab_id } => snapshot_tab(client, tab_id, viewport).await,
         Response::Ok => Ok(empty_page("Press Ctrl-T or o to open a page.")),
         Response::Error { message } => anyhow::bail!(message),
         unexpected => anyhow::bail!("unexpected close response: {unexpected:?}"),
@@ -395,18 +400,19 @@ async fn activate_or_follow_link(
     client: &TrowserClient,
     link_id: u32,
     action_id: Option<ActionId>,
+    viewport: Option<ViewportHint>,
 ) -> Result<trowser_render::SemanticPage> {
     if let Some(action_id) = action_id {
         navigation_and_snapshot(
             client,
             Request::ActivateAction {
                 action_id,
-                viewport: current_viewport_hint(),
+                viewport,
             },
         )
         .await
     } else {
-        follow_and_snapshot(client, link_id).await
+        follow_and_snapshot(client, link_id, viewport).await
     }
 }
 
@@ -414,13 +420,14 @@ async fn activate_or_click_control(
     client: &TrowserClient,
     control_id: u32,
     action_id: Option<ActionId>,
+    viewport: Option<ViewportHint>,
 ) -> Result<trowser_render::SemanticPage> {
     if let Some(action_id) = action_id {
         navigation_and_snapshot(
             client,
             Request::ActivateAction {
                 action_id,
-                viewport: current_viewport_hint(),
+                viewport,
             },
         )
         .await
@@ -442,6 +449,7 @@ async fn input_control_or_action(
     control_id: u32,
     action_id: Option<ActionId>,
     text: String,
+    viewport: Option<ViewportHint>,
 ) -> Result<trowser_render::SemanticPage> {
     if let Some(action_id) = action_id {
         navigation_and_snapshot(
@@ -449,7 +457,7 @@ async fn input_control_or_action(
             Request::InputTextAction {
                 action_id,
                 text,
-                viewport: current_viewport_hint(),
+                viewport,
             },
         )
         .await
@@ -458,28 +466,35 @@ async fn input_control_or_action(
     }
 }
 
+/// The page of a tab after `request`, which said how large its page is shown.
 async fn navigation_and_snapshot(
     client: &TrowserClient,
     request: Request,
 ) -> Result<trowser_render::SemanticPage> {
+    let tab_id = navigate(client, request).await?;
+    snapshot_tab(client, tab_id, None).await
+}
+
+async fn navigate(
+    client: &TrowserClient,
+    request: Request,
+) -> Result<trowser_session_models::TabId> {
     let response = client.send(&request).await?;
     match response {
-        Response::Opened { tab_id } => snapshot_tab(client, tab_id).await,
+        Response::Opened { tab_id } => Ok(tab_id),
         Response::Error { message } => anyhow::bail!(message),
         unexpected => anyhow::bail!("unexpected navigation response: {unexpected:?}"),
     }
 }
 
+/// The page of a tab. In Chromium one that was read for another `viewport` is loaded anew;
+/// `None` takes it as it is.
 async fn snapshot_tab(
     client: &TrowserClient,
     tab_id: trowser_session_models::TabId,
+    viewport: Option<ViewportHint>,
 ) -> Result<trowser_render::SemanticPage> {
-    let snapshot = client
-        .send(&Request::Snapshot {
-            tab_id,
-            viewport: current_viewport_hint(),
-        })
-        .await?;
+    let snapshot = client.send(&Request::Snapshot { tab_id, viewport }).await?;
     let Response::Snapshot { page } = snapshot else {
         anyhow::bail!("unexpected snapshot response: {snapshot:?}");
     };
@@ -517,23 +532,12 @@ fn resolve_url(input: &str) -> String {
     input.to_string()
 }
 
-fn current_viewport_hint() -> Option<ViewportHint> {
-    bmux_tui::terminal_io::terminal_size().ok().map(|size| {
-        ViewportHint::from_terminal_cells(size.width, viewport_body_height(size.height))
-    })
-}
-
 const fn config_viewport_hint(config: &TrowserConfig) -> ViewportHint {
     ViewportHint {
         width_cells: config.render.max_width,
         height_cells: 40,
         scroll_row: None,
     }
-}
-
-const fn viewport_body_height(height_cells: u16) -> u16 {
-    let body_height = height_cells.saturating_sub(2);
-    if body_height == 0 { 1 } else { body_height }
 }
 
 async fn run_session(command: &SessionCommand, paths: &ConfigPaths, json: bool) -> Result<u8> {

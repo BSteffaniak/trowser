@@ -14,13 +14,31 @@ use crate::settle::{ask, output, socket};
 
 const CHROMIUM: &str = "[browser]\nbackend = \"cdp\"\nprofile = \"temporary\"\n";
 
-/// A daemon that is asked to stop when dropped: killed, it would leave its browser running.
+/// A daemon that is asked to stop when dropped, as a user would stop it.
 struct Browser(Daemon);
 
 impl Browser {
     fn start(name: &str) -> Self {
         Self(Daemon::start(name, CHROMIUM))
     }
+}
+
+/// The browsers `daemon` started, by their parent: they have another one once it is gone.
+fn browsers(daemon: &Daemon) -> Vec<String> {
+    std::process::Command::new("ps")
+        .args(["-o", "pid=", "--ppid", &daemon.process.id().to_string()])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether the process `pid` runs. (One that ended may still wait for its new parent.)
+fn runs(pid: &str) -> bool {
+    std::fs::read_to_string(Path::new("/proc").join(pid).join("stat"))
+        .is_ok_and(|stat| !stat.contains(") Z "))
 }
 
 impl std::ops::Deref for Browser {
@@ -33,24 +51,15 @@ impl std::ops::Deref for Browser {
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        let id = self.0.process.id();
-        // (Its browsers, by their parent: they have another one once it is gone.)
-        let children = std::process::Command::new("ps")
-            .args(["-o", "pid=", "--ppid", &id.to_string()])
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-            .unwrap_or_default();
+        let children = browsers(&self.0);
         self.0.signal();
         let deadline = Instant::now() + SOON + SOON;
         while Instant::now() < deadline && matches!(self.0.process.try_wait(), Ok(None)) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let left: Vec<_> = children
-            .split_whitespace()
-            .filter(|pid| Path::new("/proc").join(pid).exists())
-            .collect();
+        let left: Vec<_> = children.iter().filter(|pid| runs(pid)).collect();
         if !std::thread::panicking() {
-            assert!(!children.trim().is_empty(), "a browser ran");
+            assert!(!children.is_empty(), "a browser ran");
             assert!(left.is_empty(), "browsers left: {left:?}");
         }
     }
@@ -287,4 +296,77 @@ fn others_are_served_while_a_page_settles() {
         matches!(&closed, Some(Response::Error { message }) if message.contains("closed")),
         "{closed:?}"
     );
+}
+
+#[test]
+fn commands_that_load_a_page_wait_for_it_as_open_does() {
+    if !enabled() {
+        return;
+    }
+    let root = site(&[
+        (
+            "one",
+            Some(
+                "setTimeout(() => { document.getElementById('out').innerHTML = \
+                 '<a href=/two>late one</a>'; }, 50);",
+            ),
+        ),
+        ("two", Some("setTimeout(() => show('late two'), 50);")),
+    ]);
+    let daemon = Browser::start("crloads");
+    let one = read(&daemon, &format!("{root}/one")).0;
+    assert!(one.contains("late one"), "{one}");
+    for (command, shown) in [
+        (&["follow", "1"][..], "late two"),
+        (&["back"], "late one"),
+        (&["forward"], "late two"),
+        (&["reload"], "late two"),
+    ] {
+        let (text, note) = output(&daemon, command);
+        assert!(text.contains(shown), "{command:?}: {text}");
+        assert_eq!(note, "", "{command:?}");
+    }
+}
+
+#[test]
+fn a_page_that_waits_for_a_request_is_read_meanwhile() {
+    if !enabled() {
+        return;
+    }
+    let root = site(&[(
+        "hangs",
+        Some("fetch('/wait/60000'); setTimeout(() => show('late'), 80);"),
+    )]);
+    let daemon = Browser::start("crmean");
+    let socket = socket(&daemon.root);
+    let url = format!("{root}/hangs");
+    let opened = ask(
+        &socket,
+        &Request::Open {
+            url,
+            viewport: None,
+            backend: None,
+        },
+    );
+    let Some(Response::Opened { tab_id }) = opened else {
+        panic!("{opened:?}");
+    };
+    let request = Request::Settle {
+        tab_id: Some(tab_id.clone()),
+        max_wait_ms: 1000,
+    };
+    std::thread::scope(|scope| {
+        let settling = scope.spawn(|| ask(&socket, &request));
+        std::thread::sleep(Duration::from_secs(3));
+        let snapshot = ask(
+            &socket,
+            &Request::Snapshot {
+                tab_id: tab_id.clone(),
+                viewport: None,
+            },
+        );
+        assert!(!settling.is_finished());
+        assert!(format!("{snapshot:?}").contains("late"), "{snapshot:?}");
+        settling.join().unwrap();
+    });
 }

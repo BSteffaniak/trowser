@@ -1,5 +1,6 @@
 //! Settling: letting a page that has loaded do the work it put off until after its load, for a
-//! client that reads it once (`trowser open --non-interactive`, `trowser print`), and before an
+//! client that reads it once (`trowser open --non-interactive`, `trowser print`) or shows it
+//! meanwhile (interactive mode, for Chromium's tabs), and before an
 //! automatically chosen native tab whose page is still empty moves to Chromium.
 //!
 //! Outside visual mode nothing ticks a native tab, so a page rendered from a timer (React
@@ -137,13 +138,20 @@ impl TrowserServer {
 
     /// Runs `tab`'s work as it becomes due until its page has settled.
     async fn settle(&self, tab: &TabId, max_wait: Duration) -> TabResult<SettleState> {
-        let engine = self.state.lock().await.tabs.get(tab).map(|tab| tab.engine);
-        match engine {
+        let entry = (self.state.lock().await.tabs.get(tab)).map(|tab| {
+            (
+                tab.engine,
+                tab.cached_page.as_ref().is_some_and(|page| page.failed),
+            )
+        });
+        match entry {
             None => {
                 return Err(TabError::Other(format!("unknown tab {}", tab.as_str())));
             }
-            Some(TabEngine::Cdp) => return self.settle_in_chromium(tab, max_wait).await,
-            Some(TabEngine::Native) => {}
+            // (Chromium has a page of its own about the failure, which nobody asked for.)
+            Some((TabEngine::Cdp, true)) => return Ok(SettleState::Unsupported),
+            Some((TabEngine::Cdp, false)) => return self.settle_in_chromium(tab, max_wait).await,
+            Some((TabEngine::Native, _)) => {}
         }
         let native = self.native_awake(tab, None).await?;
         let mut settling = SettlingTab::new(self, native, tab, max_wait).await?;
@@ -172,20 +180,36 @@ impl TrowserServer {
             match step {
                 SettleStep::Settled => break SettleState::Settled,
                 SettleStep::OutOfTime => break SettleState::Running,
-                SettleStep::Wait(wait) => tokio::time::sleep(wait).await,
+                SettleStep::Wait(wait) => {
+                    // (A client may look at the page while it waits for a request.)
+                    let mut browser = self.browser.lock().await;
+                    let page = (browser.as_mut().ok_or_else(gone)?)
+                        .read_waiting(tab, &mut settling)
+                        .await?;
+                    self.update_from_chromium(tab, page).await;
+                    drop(browser);
+                    tokio::time::sleep(wait).await;
+                }
             }
         };
-        let page = (self.browser.lock().await.as_mut())
-            .ok_or_else(gone)?
+        let mut browser = self.browser.lock().await;
+        let page = (browser.as_mut().ok_or_else(gone)?)
             .read_settled(tab, settling)
             .await?;
+        self.update_from_chromium(tab, page).await;
+        drop(browser);
+        Ok(state)
+    }
+
+    /// Stores what `tab` in Chromium shows now, if anything new. (Under the browser's lock: a
+    /// request that navigates the tab meanwhile stores its page after this one.)
+    async fn update_from_chromium(&self, tab: &TabId, page: Option<SemanticPage>) {
         if let Some(page) = page
             && let Some(tab) = self.state.lock().await.tabs.get_mut(tab)
             && tab.engine == TabEngine::Cdp
         {
             tab.update_page(page, tab.last_active_seq);
         }
-        Ok(state)
     }
 
     /// `page` of the native `tab`, which has just loaded it. If it is empty, the page is first

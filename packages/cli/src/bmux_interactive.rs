@@ -32,6 +32,10 @@ use crate::{
     activate_or_click_control, activate_or_follow_link, navigation_and_snapshot, snapshot_tab,
 };
 
+/// How long after its load, and how often, a page that still settles is read again. (The daemon
+/// reads one that waits for a request every 500 ms at most.)
+const LOOK_AGAIN_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+
 pub async fn run(
     client: TrowserClient,
     config: &TrowserConfig,
@@ -267,6 +271,12 @@ fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> 
                 },
             );
         }
+        if let BrowserAction::Settle(tab_id) = action {
+            return settle_command(client, tab_id, generation, true);
+        }
+        if let BrowserAction::LookAgain(tab_id) = action {
+            return settle_command(client, tab_id, generation, false);
+        }
         if let BrowserAction::CloseBackgroundTab(tab_id) = action {
             return bmux_tui_runtime::Command::replace(
                 bmux_tui_runtime::CommandKey::new("browser.navigation"),
@@ -330,6 +340,36 @@ fn scroll_sync_command(
             })
         },
     )
+}
+
+/// Reads a page that is shown already once it has settled (`to_the_end`), or in a moment, while
+/// it still does. Failures are dropped: the page stays as it is shown.
+fn settle_command(
+    client: TrowserClient,
+    tab_id: trowser_session_models::TabId,
+    generation: u64,
+    to_the_end: bool,
+) -> bmux_tui_runtime::Command<BrowserMessage> {
+    let key = if to_the_end {
+        "browser.settle"
+    } else {
+        "browser.look-again"
+    };
+    bmux_tui_runtime::Command::replace(bmux_tui_runtime::CommandKey::new(key), async move {
+        if to_the_end {
+            // (Whatever comes of it, the page is as good as it gets then.)
+            let _ = client.settle(Some(tab_id.clone()), crate::SETTLE_MS).await;
+        } else {
+            tokio::time::sleep(LOOK_AGAIN_DELAY).await;
+        }
+        let page = snapshot_tab(&client, tab_id, None).await.ok()?;
+        Some(BrowserMessage::PageSettled {
+            page: Box::new(page),
+            tabs: list_tabs(&client).await.ok()?,
+            generation,
+            done: to_the_end,
+        })
+    })
 }
 
 /// What a visual frame should carry besides the layout.
@@ -533,7 +573,7 @@ async fn execute_action(
             let Response::Opened { tab_id } = response else {
                 anyhow::bail!("unexpected open response: {response:?}");
             };
-            snapshot_tab(client, tab_id).await
+            snapshot_tab(client, tab_id, None).await
         }
         BrowserAction::NavigateActive(url) => {
             let url = crate::resolve_url(&url);
@@ -547,34 +587,36 @@ async fn execute_action(
             navigation_and_snapshot(client, Request::Reload { viewport }).await
         }
         BrowserAction::FollowLink { link_id, action_id } => {
-            activate_or_follow_link(client, link_id, action_id).await
+            activate_or_follow_link(client, link_id, action_id, viewport).await
         }
         BrowserAction::ClickControl {
             control_id,
             action_id,
-        } => activate_or_click_control(client, control_id, action_id).await,
+        } => activate_or_click_control(client, control_id, action_id, viewport).await,
         BrowserAction::InputControl {
             control_id,
             action_id,
             text,
-        } => crate::input_control_or_action(client, control_id, action_id, text).await,
+        } => crate::input_control_or_action(client, control_id, action_id, text, viewport).await,
         // Normally routed through `scroll_sync_command`; kept for completeness.
         BrowserAction::ScrollTo(y_px) => {
             navigation_and_snapshot(client, Request::ScrollTo { y_px, viewport }).await
         }
         BrowserAction::SwitchTab(tab_id) => {
-            navigation_and_snapshot(client, Request::SwitchTab { tab_id }).await
+            switch_tab(client, Request::SwitchTab { tab_id }, viewport).await
         }
-        BrowserAction::NextTab => navigation_and_snapshot(client, Request::NextTab).await,
-        BrowserAction::PreviousTab => navigation_and_snapshot(client, Request::PreviousTab).await,
-        BrowserAction::CloseTab => crate::close_active_tab_and_snapshot(client).await,
+        BrowserAction::NextTab => switch_tab(client, Request::NextTab, viewport).await,
+        BrowserAction::PreviousTab => switch_tab(client, Request::PreviousTab, viewport).await,
+        BrowserAction::CloseTab => crate::close_active_tab_and_snapshot(client, viewport).await,
         BrowserAction::CloseAllTabs => {
             crate::close_all_tabs(client).await?;
             Ok(crate::empty_page("Press Ctrl-T or o to open a page."))
         }
-        // Routed through `visual_command` and `close_background_tab`.
+        // Routed through commands of their own.
         BrowserAction::Visual { .. }
         | BrowserAction::CloseBackgroundTab(_)
+        | BrowserAction::Settle(_)
+        | BrowserAction::LookAgain(_)
         | BrowserAction::PrintPreview { .. } => {
             anyhow::bail!("not a page navigation")
         }
@@ -589,6 +631,15 @@ async fn execute_action(
             .await
         }
     }
+}
+
+async fn switch_tab(
+    client: &TrowserClient,
+    request: Request,
+    viewport: Option<ViewportHint>,
+) -> Result<trowser_render::SemanticPage> {
+    let tab_id = crate::navigate(client, request).await?;
+    snapshot_tab(client, tab_id, viewport).await
 }
 
 async fn list_tabs(client: &TrowserClient) -> Result<Vec<trowser_session_models::TabSummary>> {

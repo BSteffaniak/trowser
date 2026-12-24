@@ -32,7 +32,9 @@ use bmux_tui_components::virtual_list::{
     ScrollbarMark, ScrollbarMarkPosition, StickyHeaders, VirtualListAction, VirtualListChrome,
     VirtualListComponent, VirtualListState,
 };
-use bmux_tui_runtime::{Command, Program, RuntimeEvent, Subscription, SubscriptionKey, Update};
+use bmux_tui_runtime::{
+    Command, Invalidation, Program, RuntimeEvent, Subscription, SubscriptionKey, Update,
+};
 use trowser_render::{BlockId, BlockKind, ControlKind, SemanticPage};
 use trowser_session_models::ActionId;
 
@@ -127,6 +129,17 @@ pub enum BrowserMessage {
         page: Box<SemanticPage>,
         /// Request generation current when the sync was issued.
         generation: u64,
+    },
+    /// The page that is shown did what it had put off until after its load, or some of it.
+    PageSettled {
+        /// Sanitized browser page as it is now.
+        page: Box<SemanticPage>,
+        /// Current daemon-owned tab summaries.
+        tabs: Vec<trowser_session_models::TabSummary>,
+        /// Request generation that loaded the page.
+        generation: u64,
+        /// Whether it has settled: it is not read again.
+        done: bool,
     },
     /// Advance the loading indicator through normal runtime invalidation.
     LoadingTick {
@@ -234,6 +247,12 @@ pub enum BrowserAction {
     CloseBackgroundTab(trowser_session_models::TabId),
     /// Close every daemon-owned browser tab.
     CloseAllTabs,
+    /// Let the page of a tab, which is shown already, do what it put off until after its load;
+    /// answered with [`BrowserMessage::PageSettled`] once it has.
+    Settle(trowser_session_models::TabId),
+    /// Read the page of a tab again in a moment, as it settles; answered with
+    /// [`BrowserMessage::PageSettled`].
+    LookAgain(trowser_session_models::TabId),
     /// Lay the active native tab out for print on pages `cols` cells wide; answered with
     /// [`BrowserMessage::PrintPreview`].
     PrintPreview {
@@ -415,6 +434,10 @@ pub struct BrowserProgram {
     pub pending_action: Option<BrowserAction>,
     effect: Option<BrowserEffect>,
     request_generation: u64,
+    /// The request that loaded the page, while the page settles in the background.
+    settling: Option<u64>,
+    /// What the page has become, held back while link hints label the one that is shown.
+    settled_page: Option<Box<SemanticPage>>,
     /// Page offset the browser was last synced to.
     synced_y: u32,
     /// The visual page, once the daemon sent one.
@@ -478,6 +501,8 @@ impl BrowserProgram {
             pending_action: None,
             effect: None,
             request_generation: 0,
+            settling: None,
+            settled_page: None,
             synced_y,
             visual: None,
             preview: None,
@@ -716,12 +741,130 @@ impl BrowserProgram {
         self.expanded.clear();
         self.focus = None;
         self.hints = None;
+        self.settling = None;
+        self.settled_page = None;
         self.document = Document::new(&self.page, self.render_mode, &self.expanded);
         self.revision = self.revision.wrapping_add(1);
         *self.list.get_mut() = new_list_state();
         self.synced_y = self.page.scroll_y_px;
         self.restore_page_position();
         self.refresh_search_marks();
+    }
+
+    /// Show what the current page has become. The view, the focus and what is being typed stay
+    /// where they are: block ids are stable across extractions, but the numbers of links and
+    /// controls are not.
+    fn show_page_again(&mut self, page: SemanticPage) {
+        let focused = self.focus.map(|focus| (focus, self.focus_action(focus)));
+        self.page = page;
+        if self.page.notice.is_none() {
+            self.drop_page_notice();
+        }
+        self.rebuild_document();
+        if let Some((focus, Some(action))) = focused {
+            let same = (self.focus_targets().into_iter())
+                .map(|(_, target)| target)
+                .find(|target| self.focus_action(*target).as_ref() == Some(&action));
+            self.focus = same.or_else(|| {
+                // (An element without a stable id of its own.)
+                (self.focus_action(focus).is_none() && self.focus_exists(focus)).then_some(focus)
+            });
+        }
+    }
+
+    /// The stable id of what `focus` numbers.
+    fn focus_action(&self, focus: Focus) -> Option<ActionId> {
+        match focus {
+            Focus::Link(id) => self.document.link(id)?.action_id.clone(),
+            Focus::Control(id) => self.document.control_by_id(id)?.action_id.clone(),
+            Focus::Disclosure(_) | Focus::Media(_) | Focus::Region(_) => None,
+        }
+    }
+
+    /// Lets the page of the active tab settle while it is shown. (A native page runs in visual
+    /// mode, by the frames it is asked for.)
+    fn settle_in_background(&mut self, update: Update<BrowserMessage>) -> Update<BrowserMessage> {
+        let tab = self.tabs.iter().find(|tab| tab.active);
+        let Some(tab) = tab.filter(|tab| {
+            tab.backend == Some(trowser_session_models::TabBackend::Cdp) && !self.page.failed
+        }) else {
+            return update;
+        };
+        let Some(effect) = self.effect.as_ref() else {
+            return update;
+        };
+        let generation = self.request_generation;
+        self.settling = Some(generation);
+        let size = self.terminal_size;
+        update
+            .with_command(effect(
+                BrowserAction::Settle(tab.id.clone()),
+                generation,
+                size,
+            ))
+            .with_command(effect(
+                BrowserAction::LookAgain(tab.id.clone()),
+                generation,
+                size,
+            ))
+    }
+
+    /// The page that is shown has settled (`done`), or is about to.
+    fn page_settled(
+        &mut self,
+        page: Box<SemanticPage>,
+        tabs: Vec<trowser_session_models::TabSummary>,
+        done: bool,
+    ) -> Update<BrowserMessage> {
+        let update = if tabs == self.tabs {
+            Update::none()
+        } else {
+            Update::redraw()
+        };
+        self.set_tabs(tabs);
+        self.settled_page = Some(page);
+        if done {
+            self.settling = None;
+        } else if let (Some(effect), Some(generation), Some(tab)) = (
+            self.effect.as_ref(),
+            self.settling,
+            self.tabs.iter().find(|tab| tab.active),
+        ) {
+            let again = BrowserAction::LookAgain(tab.id.clone());
+            return update.with_command(effect(again, generation, self.terminal_size));
+        }
+        update
+    }
+
+    /// Shows what the page has become, unless something that must stay in place is on screen.
+    fn show_settled_page(&mut self) -> bool {
+        if self.hints.is_some() || self.loading {
+            return false;
+        }
+        let Some(page) = self.settled_page.take() else {
+            return false;
+        };
+        if *page == self.page {
+            return false;
+        }
+        // A script may have gone to another page: nothing of the old one is left to stay at.
+        let other = page.url != self.page.url && {
+            let blocks: BTreeMap<_, _> = (self.page.blocks.iter())
+                .map(|block| (block.id, &block.kind))
+                .collect();
+            !(page.blocks.iter()).any(|block| blocks.get(&block.id) == Some(&&block.kind))
+        };
+        if page.url != self.page.url {
+            self.history.record(&page.url, &page.title);
+        }
+        if other {
+            let settling = self.settling;
+            self.show_new_page(*page);
+            self.settling = settling;
+        } else {
+            self.show_page_again(*page);
+        }
+        true
     }
 
     fn restore_page_position(&mut self) {
@@ -1439,6 +1582,14 @@ impl BrowserProgram {
         let Some(effect) = self.effect.clone() else {
             return Update::redraw();
         };
+        if !matches!(
+            action,
+            BrowserAction::PrintPreview { .. } | BrowserAction::CloseBackgroundTab(_)
+        ) {
+            // (Another page is on its way.)
+            self.settling = None;
+            self.settled_page = None;
+        }
         let generation = self.begin_request(action_status(&action));
         Update::redraw()
             .with_command(effect(action, generation, self.terminal_size))
@@ -2174,7 +2325,9 @@ const fn action_status(action: &BrowserAction) -> &'static str {
         }
         BrowserAction::CloseTab | BrowserAction::CloseBackgroundTab(_) => "closing tab",
         BrowserAction::CloseAllTabs => "closing all tabs",
-        BrowserAction::Visual { .. } => "rendering",
+        BrowserAction::Visual { .. } | BrowserAction::Settle(_) | BrowserAction::LookAgain(_) => {
+            "rendering"
+        }
         BrowserAction::PrintPreview { .. } => "laying out pages",
     }
 }
@@ -2187,7 +2340,10 @@ impl Program for BrowserProgram {
         &mut self,
         event: RuntimeEvent<Self::Message>,
     ) -> Result<Update<Self::Message>, Self::Error> {
-        let update = self.dispatch(event);
+        let mut update = self.dispatch(event);
+        if self.show_settled_page() && update.invalidation == Invalidation::None {
+            update.invalidation = Invalidation::Redraw;
+        }
         Ok(self.finish_update(update))
     }
 }
@@ -2229,8 +2385,15 @@ impl BrowserProgram {
                 } else {
                     Update::redraw()
                 };
+                let update = self.settle_in_background(update);
                 self.stop_loading_animation(update)
             }
+            RuntimeEvent::Message(BrowserMessage::PageSettled {
+                page,
+                tabs,
+                generation,
+                done,
+            }) if Some(generation) == self.settling => self.page_settled(page, tabs, done),
             RuntimeEvent::Message(BrowserMessage::TabsUpdated { tabs, generation })
                 if generation == self.request_generation =>
             {
@@ -2240,15 +2403,7 @@ impl BrowserProgram {
             RuntimeEvent::Message(BrowserMessage::ScrollSynced { page, generation })
                 if generation == self.request_generation && !self.loading =>
             {
-                // Block ids are stable across extractions, so the keyed list
-                // position, focus and expansion all carry over.
-                let synced = page.scroll_y_px;
-                self.page = *page;
-                self.page.scroll_y_px = synced;
-                if self.page.notice.is_none() {
-                    self.drop_page_notice();
-                }
-                self.rebuild_document();
+                self.show_page_again(*page);
                 Update::redraw()
             }
             // The spinner frame derives from elapsed time; ticks only request redraws.
@@ -2562,6 +2717,148 @@ mod tests {
             row_text(&buffer, program.layout().body.y),
             "paragraph 20 link 20"
         );
+    }
+
+    /// `page(paragraphs)` in a Chromium tab, whose links have ids of their own.
+    fn cdp_page(ids: impl IntoIterator<Item = u32>) -> SemanticPage {
+        let mut shown = page(0);
+        for id in ids {
+            let mut block = page(id).blocks.remove(id as usize - 1);
+            if let BlockKind::Paragraph { runs } = &mut block.kind {
+                let link = runs[1].link.as_mut().unwrap();
+                link.action_id = Some(trowser_session_models::ActionId::new(format!("a-{id}")));
+            }
+            shown.blocks.push(block);
+        }
+        shown
+    }
+
+    fn cdp_tab() -> Vec<trowser_session_models::TabSummary> {
+        vec![trowser_session_models::TabSummary {
+            id: trowser_session_models::TabId::new("tab-0"),
+            active: true,
+            backend: Some(trowser_session_models::TabBackend::Cdp),
+            ..trowser_session_models::TabSummary::default()
+        }]
+    }
+
+    /// A program that shows `shown`, just loaded in Chromium; returns its load's generation.
+    fn settling_program(shown: SemanticPage) -> (BrowserProgram, Recorded, u64) {
+        let (mut program, recorded) = program_with(1);
+        let generation = program.begin_request("opening URL");
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::PageLoaded {
+                page: Box::new(shown),
+                tabs: cdp_tab(),
+                generation,
+            }))
+            .unwrap();
+        paint(&mut program);
+        (program, recorded, generation)
+    }
+
+    fn settled(
+        program: &mut BrowserProgram,
+        page: SemanticPage,
+        generation: u64,
+        done: bool,
+    ) -> Invalidation {
+        let update = program
+            .update(RuntimeEvent::Message(BrowserMessage::PageSettled {
+                page: Box::new(page),
+                tabs: cdp_tab(),
+                generation,
+                done,
+            }))
+            .unwrap();
+        paint(program);
+        update.invalidation
+    }
+
+    #[test]
+    fn a_chromium_page_settles_while_it_is_shown() {
+        let (mut program, recorded, generation) = settling_program(cdp_page(1..=3));
+        let tab = trowser_session_models::TabId::new("tab-0");
+        assert_eq!(
+            *recorded.lock().unwrap(),
+            [
+                BrowserAction::Settle(tab.clone()),
+                BrowserAction::LookAgain(tab.clone())
+            ]
+        );
+        assert!(!program.loading, "the page is there");
+        // Nothing new: nothing is drawn, and it is looked at again.
+        recorded.lock().unwrap().clear();
+        let drawn = settled(&mut program, cdp_page(1..=3), generation, false);
+        assert_eq!(drawn, Invalidation::None);
+        assert_eq!(*recorded.lock().unwrap(), [BrowserAction::LookAgain(tab)]);
+        recorded.lock().unwrap().clear();
+        let drawn = settled(&mut program, cdp_page(1..=4), generation, true);
+        assert_eq!(drawn, Invalidation::Redraw);
+        assert_eq!(program.page.blocks.len(), 4);
+        assert!(recorded.lock().unwrap().is_empty());
+        // What comes later is not for this page.
+        settled(&mut program, cdp_page(1..=5), generation, false);
+        assert_eq!(program.page.blocks.len(), 4);
+    }
+
+    #[test]
+    fn a_settled_page_leaves_view_focus_and_typed_text_in_place() {
+        let (mut program, _, generation) = settling_program(cdp_page(10..=40));
+        for _ in 0..12 {
+            key(&mut program, KeyCode::Char('j'));
+            paint(&mut program);
+        }
+        key(&mut program, KeyCode::Tab);
+        let Some(Focus::Link(number)) = program.focus else {
+            panic!("a link has the focus");
+        };
+        let link =
+            |program: &BrowserProgram, number| program.document.link(number).unwrap().url.clone();
+        let focused = link(&program, number);
+        let before = row_text(&paint(&mut program), program.layout().body.y);
+        assert!(before.starts_with("paragraph"), "{before}");
+        program.open_prompt(
+            super::PromptState::ControlInput {
+                control_id: 1,
+                action_id: None,
+            },
+            "typed",
+        );
+        // Five paragraphs before all others: every link has another number.
+        settled(&mut program, cdp_page(5..=45), generation, true);
+        assert_eq!(program.page.blocks.len(), 41);
+        let after = row_text(&paint(&mut program), program.layout().body.y);
+        assert_eq!(before, after);
+        assert_eq!(program.focus, Some(Focus::Link(number + 5)));
+        assert_eq!(link(&program, number + 5), focused);
+        assert_eq!(program.prompt_text(), "typed");
+    }
+
+    #[test]
+    fn a_settled_page_waits_for_link_hints_and_yields_to_another_page() {
+        let (mut program, _, generation) = settling_program(cdp_page(1..=3));
+        key(&mut program, KeyCode::Char('f'));
+        assert!(program.hints.is_some());
+        settled(&mut program, cdp_page(1..=4), generation, true);
+        assert_eq!(program.page.blocks.len(), 3, "its labels are on screen");
+        key(&mut program, KeyCode::Escape);
+        assert_eq!(program.page.blocks.len(), 4);
+        // A page its script went to is shown from its top.
+        let (mut program, _, generation) = settling_program(cdp_page(1..=30));
+        for _ in 0..9 {
+            key(&mut program, KeyCode::Char('j'));
+            paint(&mut program);
+        }
+        let mut other = cdp_page(31..=60);
+        other.url = "https://example.com/other".to_string();
+        settled(&mut program, other, generation, false);
+        let top = row_text(&paint(&mut program), program.layout().body.y);
+        assert!(top.starts_with("paragraph 31"), "{top}");
+        // One that is on its way leaves nothing of this one to settle.
+        program.action(BrowserAction::Reload);
+        settled(&mut program, cdp_page(1..=2), generation, true);
+        assert_eq!(program.page.blocks.len(), 30);
     }
 
     #[test]
