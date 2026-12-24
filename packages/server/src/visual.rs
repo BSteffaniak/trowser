@@ -997,7 +997,7 @@ mod native_tests {
 
     /// Tabs linked by `window.open`: messages both ways through the daemon, a named
     /// target reusing its tab, and closing one tab setting `closed` in the other.
-    #[cfg(feature = "native-scripts")]
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
     #[tokio::test]
     async fn linked_tabs_message_through_the_daemon() {
         let (server, dir) = native_server(
@@ -1411,7 +1411,7 @@ mod native_tests {
     /// The focused visual tab's timers run in the daemon between requests:
     /// a timer navigation is noticed without one and carried out at the
     /// next frame.
-    #[cfg(feature = "native-scripts")]
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
     #[tokio::test]
     async fn the_daemon_ticks_the_focused_visual_tab() {
         let (server, dir) = native_server(
@@ -1553,7 +1553,7 @@ mod native_tests {
     /// A native page whose script fetches data when it loads, through the
     /// daemon in visual mode: the navigation and the script's fetch both go through the
     /// native network stack, and the document's cookie reaches the fetch.
-    #[cfg(feature = "native-scripts")]
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
     #[tokio::test]
     async fn native_page_fetches_data_on_load() {
         use std::io::{BufRead as _, BufReader, Write as _};

@@ -59,7 +59,12 @@ fail-on-warnings = [
 ]
 ipc = ["dep:trowser_ipc", "render", "session-models"]
 # The native (bmux_html) engine in the CLI and daemon (`--backend native`).
-native = ["browser-native", "trowser_browser_native?/native-engine", "trowser_cli?/native", "trowser_server?/native"]
+native = [
+    "browser-native",
+    "trowser_browser_native?/native-engine",
+    "trowser_cli?/native",
+    "trowser_server?/native",
+]
 # SVG images in native tabs.
 native-images = [
     "native",
@@ -67,12 +72,20 @@ native-images = [
     "trowser_cli?/native-images",
     "trowser_server?/native-images",
 ]
-# Page scripts (QuickJS) in native tabs.
+# Page scripts (bmux_js) in native tabs.
 native-scripts = [
     "native",
     "trowser_browser_native?/native-scripts",
     "trowser_cli?/native-scripts",
     "trowser_server?/native-scripts",
+]
+# Page scripts on QuickJS instead (the fallback; build it without
+# `native-scripts`).
+native-scripts-quickjs = [
+    "native",
+    "trowser_browser_native?/native-scripts-quickjs",
+    "trowser_cli?/native-scripts-quickjs",
+    "trowser_server?/native-scripts-quickjs",
 ]
 render = ["dep:trowser_render"]
 server = ["config", "dep:trowser_server", "ipc"]

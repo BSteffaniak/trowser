@@ -91,7 +91,10 @@ profile-trace = ["dep:tracing-subscriber"]
 differential = ["dep:trowser_differential", "trowser_cli_schema/diff"]
 # Tabs on the native (bmux_html) backend (`--backend native`).
 native = ["trowser_server/native"]
-# Page scripts in native tabs.
+# Page scripts in native tabs, on bmux_js.
 native-scripts = ["native", "trowser_server/native-scripts"]
+# Page scripts on QuickJS instead, the fallback and comparison engine:
+# `cargo build -p trowser_cli --no-default-features --features native,native-scripts-quickjs`.
+native-scripts-quickjs = ["native", "trowser_server/native-scripts-quickjs"]
 # Images and inline SVG in native tabs.
 native-images = ["native", "trowser_server/native-images"]

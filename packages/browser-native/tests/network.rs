@@ -181,7 +181,7 @@ fn settled_text(native: &NativeBrowser, tab: &TabId) -> String {
     text
 }
 
-#[cfg(feature = "native-scripts")]
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 #[test]
 fn script_fetch_posts_json_and_reads_the_response() {
     let server = Server::start(|request| match request.path.as_str() {
@@ -222,7 +222,7 @@ fn script_fetch_posts_json_and_reads_the_response() {
     assert_eq!(posts[0].header("content-type"), Some("application/json"));
 }
 
-#[cfg(feature = "native-scripts")]
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 #[test]
 fn send_beacon_reaches_the_server() {
     let server = Server::start(|request| match request.path.as_str() {
@@ -251,7 +251,7 @@ fn send_beacon_reaches_the_server() {
     assert_eq!(beacons[0].body, "ping");
 }
 
-#[cfg(feature = "native-scripts")]
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 #[test]
 fn document_cookies_reach_script_fetches_and_the_next_navigation() {
     let server = Server::start(|request| match request.path.as_str() {
@@ -298,7 +298,7 @@ fn document_cookies_reach_script_fetches_and_the_next_navigation() {
     assert_eq!(names, ["sid", "theme"]);
 }
 
-#[cfg(feature = "native-scripts")]
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 #[test]
 fn csp_response_headers_block_inline_scripts() {
     let page = "<p id=out>static</p><script>\

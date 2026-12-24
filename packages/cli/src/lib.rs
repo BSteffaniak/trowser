@@ -1062,13 +1062,15 @@ fn run_doctor(config: &TrowserConfig, json: bool) -> u8 {
     let image_caps = bmux_image::host_caps::detect_from_env();
     let image_protocols = format!("{image_caps:?}");
     let browser = discover_browser_binary(config.browser.binary.as_ref());
+    let script_engine = native_script_engine();
     if json {
         println!(
             "{}",
             serde_json::json!({
                 "browser_backend": config.browser.backend.as_str(),
                 "native_engine": cfg!(feature = "native"),
-                "native_scripts": cfg!(feature = "native-scripts"),
+                "native_scripts": script_engine.is_some(),
+                "native_script_engine": script_engine,
                 "semantic_first": config.render.semantic_first,
                 "terminal_images": image_protocols,
                 "chromium_binary": browser.binary.as_ref(),
@@ -1076,14 +1078,13 @@ fn run_doctor(config: &TrowserConfig, json: bool) -> u8 {
         );
     } else {
         println!("backend: {}", config.browser.backend);
-        println!(
-            "native engine: {}",
-            match (cfg!(feature = "native"), cfg!(feature = "native-scripts")) {
-                (true, true) => "built in, with page scripts",
-                (true, false) => "built in, without page scripts",
-                (false, _) => "not in this build (auto uses Chromium)",
+        match (cfg!(feature = "native"), script_engine) {
+            (true, Some(engine)) => {
+                println!("native engine: built in, with page scripts on {engine}");
             }
-        );
+            (true, None) => println!("native engine: built in, without page scripts"),
+            (false, _) => println!("native engine: not in this build (auto uses Chromium)"),
+        }
         println!("semantic first: {}", config.render.semantic_first);
         println!("terminal images: {image_protocols}");
         match &browser.binary {
@@ -1092,6 +1093,19 @@ fn run_doctor(config: &TrowserConfig, json: bool) -> u8 {
         }
     }
     0
+}
+
+/// The engine native tabs run page scripts on in this build: `bmux_js` with
+/// `native-scripts` (even when `native-scripts-quickjs` is on too), `quickjs`
+/// with `native-scripts-quickjs` alone, `None` without page scripts.
+const fn native_script_engine() -> Option<&'static str> {
+    if cfg!(feature = "native-scripts") {
+        Some("bmux_js")
+    } else if cfg!(feature = "native-scripts-quickjs") {
+        Some("quickjs")
+    } else {
+        None
+    }
 }
 
 /// `trowser diff`: load pages through Chromium and the native backend and

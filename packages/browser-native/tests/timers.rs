@@ -1,6 +1,7 @@
 //! Timers and animation frames of native documents, run by `tick` on the
-//! document's own timeline (page scripts need the `native-scripts` feature).
-#![cfg(feature = "native-scripts")]
+//! document's own timeline (page scripts need the `native-scripts` or
+//! `native-scripts-quickjs` feature).
+#![cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 
 use std::time::Duration;
 
