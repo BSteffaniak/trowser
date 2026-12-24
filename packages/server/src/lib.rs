@@ -206,6 +206,9 @@ enum TabError {
     Cdp(#[from] CdpError),
     #[error(transparent)]
     Native(#[from] NativeError),
+    /// The tab was closed, or the daemon stops: there is nothing to show any more.
+    #[error("{0}")]
+    Interrupted(String),
     #[error("{0}")]
     Other(String),
 }
@@ -572,11 +575,23 @@ impl TrowserServer {
         let Some(tab_id) = self.active_tab_id().await else {
             return self.open_url(url, None, viewport, None).await;
         };
-        let url = normalize_target(&url);
-        let page = self
-            .navigate_tab(&tab_id, &url, viewport.map(ViewportHint::semantic_viewport))
+        self.navigate_and_store(tab_id, &normalize_target(&url), viewport)
             .await
-            .unwrap_or_else(|error| error_page(&url, &error.to_string()));
+    }
+
+    /// Navigates `tab_id` to `url` and shows what came of it, unless the tab is gone.
+    async fn navigate_and_store(
+        &self,
+        tab_id: TabId,
+        url: &str,
+        viewport: Option<ViewportHint>,
+    ) -> Response {
+        let viewport = viewport.map(ViewportHint::semantic_viewport);
+        let page = match self.navigate_tab(&tab_id, url, viewport).await {
+            Ok(page) => page,
+            Err(TabError::Interrupted(message)) => return Response::Error { message },
+            Err(error) => error_page(url, &error.to_string()),
+        };
         self.store_page(tab_id, page).await
     }
 
@@ -627,7 +642,13 @@ impl TrowserServer {
             };
         }
         let shown = match opened {
-            Some((page, engine)) => self.finish_loading(&tab_id, page, engine, fallback).await,
+            Some(Ok((page, engine))) => self.finish_loading(&tab_id, page, engine, fallback).await,
+            // (The daemon stops: the tab stays among the loading ones, for the session.)
+            Some(Err(error)) => {
+                return Response::Error {
+                    message: error.to_string(),
+                };
+            }
             None => false,
         };
         if !shown {
@@ -651,8 +672,13 @@ impl TrowserServer {
     }
 
     /// Open `url` in a new tab on `engine`; with `fallback`, a native failure
-    /// (an error, a timeout, or a page with no content) reopens it on CDP.
-    /// Returns the page and the engine that shows it.
+    /// (an error, a timeout, or a page that has no content and does not render
+    /// any soon) reopens it on CDP. Returns the page and the engine that shows
+    /// it.
+    ///
+    /// # Errors
+    ///
+    /// * Only [`TabError::Interrupted`].
     async fn open_with_fallback(
         &self,
         engine: TabEngine,
@@ -660,28 +686,35 @@ impl TrowserServer {
         tab_id: TabId,
         url: &str,
         viewport: Option<SemanticViewport>,
-    ) -> (SemanticPage, TabEngine) {
+    ) -> TabResult<(SemanticPage, TabEngine)> {
         let budget = if fallback {
             NATIVE_FALLBACK_TIMEOUT
         } else {
             OPEN_TIMEOUT
         };
-        let first = tokio::time::timeout(
-            budget,
-            self.open_engine_tab(engine, tab_id.clone(), url, viewport),
-        )
+        let first = tokio::time::timeout(budget, async {
+            let page = self
+                .open_engine_tab(engine, tab_id.clone(), url, viewport)
+                .await?;
+            if fallback {
+                self.unless_empty_at_first(&tab_id, page, viewport).await
+            } else {
+                Ok(page)
+            }
+        })
         .await;
         let failure = match first {
-            Ok(Ok(page)) if !(fallback && page_is_empty(&page)) => return (page, engine),
+            Ok(Ok(page)) if !(fallback && page_is_empty(&page)) => return Ok((page, engine)),
             Ok(Ok(_)) => "the native engine found no content".to_string(),
+            Ok(Err(error @ TabError::Interrupted(_))) => return Err(error),
             Ok(Err(error)) => error.to_string(),
             Err(_) => "timed out while loading/extracting page".to_string(),
         };
         if !fallback {
-            return (error_page(url, &failure), engine);
+            return Ok((error_page(url, &failure), engine));
         }
         self.close_native_document(&tab_id).await;
-        match tokio::time::timeout(
+        let opened = match tokio::time::timeout(
             OPEN_TIMEOUT,
             self.open_engine_tab(TabEngine::Cdp, tab_id, url, viewport),
         )
@@ -696,7 +729,8 @@ impl TrowserServer {
                 error_page(url, &format!("native: {failure}; Chromium: timed out")),
                 TabEngine::Cdp,
             ),
-        }
+        };
+        Ok(opened)
     }
 
     async fn close_native_document(&self, tab_id: &TabId) {
@@ -706,6 +740,8 @@ impl TrowserServer {
         }
         let mut state = self.state.lock().await;
         state.visual.remove(tab_id);
+        // (What its page asked for goes with it.)
+        state.visual_pending.remove(tab_id);
         state.auto_tabs.remove(tab_id);
     }
 
@@ -777,11 +813,7 @@ impl TrowserServer {
             return self.handle_activate_action(action_id, viewport).await;
         }
 
-        let page = self
-            .navigate_tab(&tab_id, &url, viewport.map(ViewportHint::semantic_viewport))
-            .await
-            .unwrap_or_else(|error| error_page(&url, &error.to_string()));
-        self.store_page(tab_id, page).await
+        self.navigate_and_store(tab_id, &url, viewport).await
     }
 
     async fn follow_link_target(&self, link_id: u32) -> Option<(TabId, Option<ActionId>, String)> {
@@ -1494,11 +1526,15 @@ impl TrowserServer {
             TabEngine::Cdp => Ok(self.navigate_browser_tab(tab_id, url, viewport).await?),
             TabEngine::Native => {
                 let fallback = self.state.lock().await.auto_tabs.contains(tab_id);
-                let result = self
+                let mut result = self
                     .native_load(tab_id, url, HistoryMode::Push, viewport)
                     .await;
+                if fallback && let Ok(page) = result {
+                    result = self.unless_empty_at_first(tab_id, page, viewport).await;
+                }
                 match result {
                     Ok(page) if !(fallback && page_is_empty(&page)) => Ok(page),
+                    Err(error @ TabError::Interrupted(_)) => Err(error),
                     Err(error) if !fallback => Err(error),
                     Ok(_) | Err(_) => {
                         // An automatically chosen native tab moves to CDP when

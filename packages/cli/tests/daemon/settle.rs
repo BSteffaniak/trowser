@@ -28,7 +28,7 @@ fn page(script: &str) -> String {
 const ENDLESS: &str = "let n = 0; setInterval(() => show('tick ' + ++n), 20);";
 
 /// Standard output and error of a command that ends well.
-fn output(daemon: &Daemon, args: &[&str]) -> (String, String) {
+pub fn output(daemon: &Daemon, args: &[&str]) -> (String, String) {
     let output = daemon.run(args).unwrap();
     assert!(output.status.success(), "{args:?}: {output:?}");
     (
@@ -37,7 +37,7 @@ fn output(daemon: &Daemon, args: &[&str]) -> (String, String) {
     )
 }
 
-fn socket(root: &Path) -> PathBuf {
+pub fn socket(root: &Path) -> PathBuf {
     files_below(&root.join("run"))
         .into_iter()
         .find(|name| name.ends_with(".sock"))
@@ -59,15 +59,20 @@ fn write_message(stream: &mut UnixStream, bytes: &[u8]) {
     stream.write_all(bytes).unwrap();
 }
 
+/// What the daemon at `socket` answers to `request`.
+pub fn ask(socket: &Path, request: &Request) -> Option<Response> {
+    let mut stream = UnixStream::connect(socket).unwrap();
+    write_message(&mut stream, &trowser_ipc::encode_request(request).unwrap());
+    read_message(&mut stream).map(|bytes| decode_response(&bytes).unwrap())
+}
+
 /// Asks the daemon at `socket` to settle its first tab, for longer than a command would.
 fn settle(socket: &Path) -> Option<Response> {
-    let mut stream = UnixStream::connect(socket).unwrap();
     let request = Request::Settle {
         tab_id: Some(TabId::new("tab-0")),
         max_wait_ms: 9000,
     };
-    write_message(&mut stream, &trowser_ipc::encode_request(&request).unwrap());
-    read_message(&mut stream).map(|bytes| decode_response(&bytes).unwrap())
+    ask(socket, &request)
 }
 
 #[test]

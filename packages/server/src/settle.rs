@@ -1,5 +1,6 @@
 //! Settling: letting a page that has loaded do the work it put off until after its load, for a
-//! client that reads it once (`trowser open --non-interactive`, `trowser print`).
+//! client that reads it once (`trowser open --non-interactive`, `trowser print`), and before an
+//! automatically chosen native tab whose page is still empty moves to Chromium.
 //!
 //! Outside visual mode nothing ticks a native tab, so a page rendered from a timer (React
 //! renders from one) would be read before it renders. [`Settling`] says how long to go on.
@@ -7,17 +8,24 @@
 //! Navigations its timers ask for are not followed: they wait for the tab's next visual
 //! request, as a background tab's do.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, oneshot};
 use trowser_browser::settle::{SettleStep, Settling};
+use trowser_browser_native::{NativeBrowser, page_is_empty};
 use trowser_ipc::{Response, SettleState};
+use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::TabId;
 
 use crate::{TabEngine, TabError, TabResult, TrowserServer, run_blocking};
 
 /// The longest a page is given in all, slow script turns and fetches included.
 const SETTLE_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long a page that is empty at its load may take to render something before its tab moves
+/// to Chromium: time by the clock, slow script turns and fetches included.
+const EMPTY_PAGE_WAIT: Duration = Duration::from_secs(1);
 
 /// Tells whoever waits for a tab that it closes.
 #[derive(Debug, Clone)]
@@ -37,6 +45,61 @@ impl Closing {
     }
 }
 
+fn stopping() -> TabError {
+    TabError::Interrupted("the daemon is stopping".to_string())
+}
+
+/// A native tab whose page settles.
+struct SettlingTab<'a> {
+    server: &'a TrowserServer,
+    tab: &'a TabId,
+    settling: Settling,
+    next_wake: Option<Duration>,
+}
+
+/// What a step of a settling page came to.
+enum Step {
+    /// Its due work ran, and changed it or not.
+    Ran { changed: bool },
+    /// There is no more to wait for.
+    Done(SettleState),
+}
+
+impl<'a> SettlingTab<'a> {
+    /// Asks before the first tick: a page with nothing due (no scripts, or scripts that were
+    /// stopped at a bound) is never ticked.
+    async fn new(
+        server: &'a TrowserServer,
+        native: Arc<NativeBrowser>,
+        tab: &'a TabId,
+        max_wait: Duration,
+    ) -> TabResult<Self> {
+        let asked = tab.clone();
+        Ok(Self {
+            server,
+            tab,
+            settling: Settling::new(max_wait),
+            next_wake: run_blocking(move || native.next_wake(&asked)).await?,
+        })
+    }
+
+    /// Waits for the page's next work and runs it, unless the page has settled.
+    async fn step(&mut self) -> TabResult<Step> {
+        match self.settling.next(self.next_wake) {
+            SettleStep::Settled => return Ok(Step::Done(SettleState::Settled)),
+            SettleStep::OutOfTime => return Ok(Step::Done(SettleState::Running)),
+            SettleStep::Wait(wait) => tokio::time::sleep(wait).await,
+        }
+        let ran = Instant::now();
+        let tick = self.server.tick_to_its_end(self.tab).await?;
+        self.settling.ran(ran.elapsed(), tick.changed);
+        self.next_wake = tick.next_wake;
+        Ok(Step::Ran {
+            changed: tick.changed,
+        })
+    }
+}
+
 impl TrowserServer {
     pub(crate) async fn handle_settle(&self, tab: Option<TabId>, max_wait_ms: u32) -> Response {
         let started = Instant::now();
@@ -49,18 +112,9 @@ impl TrowserServer {
         let result = match active {
             Some(tab) => {
                 let max_wait = Duration::from_millis(u64::from(max_wait_ms)).min(SETTLE_LIMIT);
-                tokio::select! {
-                    settled = tokio::time::timeout(SETTLE_LIMIT, self.settle(&tab, max_wait)) => {
-                        settled.unwrap_or(Ok(SettleState::Running))
-                    }
-                    () = self.closed(closing, &tab) => Err(TabError::Other(format!(
-                        "tab {} was closed while its page settled",
-                        tab.as_str()
-                    ))),
-                    () = self.lifecycle.stopped() => {
-                        Err(TabError::Other("the daemon is stopping".to_string()))
-                    }
-                }
+                self.while_open(closing, &tab, SETTLE_LIMIT, self.settle(&tab, max_wait))
+                    .await
+                    .map(|settled| settled.unwrap_or(SettleState::Running))
             }
             // Whoever reads the page says what is missing.
             None => Ok(SettleState::Unsupported),
@@ -87,23 +141,78 @@ impl TrowserServer {
             Some(TabEngine::Native) => {}
         }
         let native = self.native_awake(tab, None).await?;
-        // Asked before the first tick: a page with nothing due (no scripts, or scripts that
-        // were stopped at a bound) is never ticked.
-        let mut next_wake = {
-            let tab = tab.clone();
-            run_blocking(move || native.next_wake(&tab)).await?
-        };
-        let mut settling = Settling::new(max_wait);
+        let mut settling = SettlingTab::new(self, native, tab, max_wait).await?;
         loop {
-            match settling.next(next_wake) {
-                SettleStep::Settled => return Ok(SettleState::Settled),
-                SettleStep::OutOfTime => return Ok(SettleState::Running),
-                SettleStep::Wait(wait) => tokio::time::sleep(wait).await,
+            if let Step::Done(state) = settling.step().await? {
+                return Ok(state);
             }
-            let ran = Instant::now();
-            let tick = self.tick_to_its_end(tab).await?;
-            settling.ran(ran.elapsed(), tick.changed);
-            next_wake = tick.next_wake;
+        }
+    }
+
+    /// `page` of the native `tab`, which has just loaded it. If it is empty, the page is first
+    /// given [`EMPTY_PAGE_WAIT`] to render something (many sites render all they have from a
+    /// timer), and is returned as soon as it has.
+    ///
+    /// # Errors
+    ///
+    /// * [`TabError::Interrupted`]: the tab was closed meanwhile, or the daemon stops.
+    /// * The engine failed.
+    pub(crate) async fn unless_empty_at_first(
+        &self,
+        tab: &TabId,
+        page: SemanticPage,
+        viewport: Option<SemanticViewport>,
+    ) -> TabResult<SemanticPage> {
+        if !page_is_empty(&page) {
+            return Ok(page);
+        }
+        let closing = self.closing.0.subscribe();
+        let native = self.native_browser().await?;
+        if !native.has_tab(tab) {
+            return Err(TabError::Interrupted(format!(
+                "tab {} was closed while its page settled",
+                tab.as_str()
+            )));
+        }
+        let rendered = async {
+            let mut settling =
+                SettlingTab::new(self, Arc::clone(&native), tab, EMPTY_PAGE_WAIT).await?;
+            loop {
+                let step = settling.step().await?;
+                if matches!(step, Step::Ran { changed: false }) {
+                    continue;
+                }
+                // (Read at the end as well: a tab in visual mode is ticked for that too, so
+                // what changed its page may have run there.)
+                let (native, tab) = (Arc::clone(&native), tab.clone());
+                let page = run_blocking(move || native.extract(&tab, viewport)).await?;
+                if matches!(step, Step::Done(_)) || !page_is_empty(&page) {
+                    return Ok(page);
+                }
+            }
+        };
+        let rendered = self
+            .while_open(closing, tab, EMPTY_PAGE_WAIT, rendered)
+            .await?;
+        Ok(rendered.unwrap_or(page))
+    }
+
+    /// Does `work` on `tab`'s page until it is done, at most for `limit` (`None`: that was not
+    /// enough), and only while the tab is open and the daemon runs.
+    async fn while_open<T>(
+        &self,
+        closing: broadcast::Receiver<TabId>,
+        tab: &TabId,
+        limit: Duration,
+        work: impl Future<Output = TabResult<T>>,
+    ) -> TabResult<Option<T>> {
+        tokio::select! {
+            done = tokio::time::timeout(limit, work) => done.ok().transpose(),
+            () = self.closed(closing, tab) => Err(TabError::Interrupted(format!(
+                "tab {} was closed while its page settled",
+                tab.as_str()
+            ))),
+            () = self.lifecycle.stopped() => Err(stopping()),
         }
     }
 
@@ -115,9 +224,7 @@ impl TrowserServer {
         self.lifecycle.spawn(async move {
             let _ = done.send(server.tick(&tab).await);
         });
-        ticked
-            .await
-            .unwrap_or_else(|_| Err(TabError::Other("the daemon is stopping".to_string())))
+        ticked.await.unwrap_or_else(|_| Err(stopping()))
     }
 
     /// Waits until `tab` closes.
@@ -128,7 +235,8 @@ impl TrowserServer {
                 Ok(_) => {}
                 // Too many closings to keep: the tab may be among those that were lost.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if !self.state.lock().await.tabs.contains_key(tab) {
+                    let state = self.state.lock().await;
+                    if !state.tabs.contains_key(tab) && !state.loading.contains_key(tab) {
                         return;
                     }
                 }

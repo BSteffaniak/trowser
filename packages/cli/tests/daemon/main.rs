@@ -1,6 +1,8 @@
 //! The daemon as a process: commands, signals and what is left when it ends.
 #![cfg(unix)]
 
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+mod fallback;
 mod harness;
 #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 mod settle;

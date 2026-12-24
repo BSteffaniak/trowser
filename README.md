@@ -67,7 +67,9 @@ command with `--backend auto|native|cdp` or in the config file:
 - `auto` (default): local files always use the native engine; `http(s)` pages
   use it unless `[browser.sites]` sends the site to Chromium. When the native
   engine fails to load a page, times out, or finds no content in it (a page that
-  needs features it lacks), the tab reopens on Chromium (`native_fallback`).
+  needs features it lacks), the tab reopens on Chromium (`native_fallback`). A
+  page that is empty when it loads first gets up to a second to render something
+  from its scripts, as many client-rendered sites do; other pages never wait.
   Builds without the native engine use Chromium for everything but local files.
 - `native` and `cdp` force a backend and never fall back.
 
