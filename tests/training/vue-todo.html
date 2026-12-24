@@ -1,0 +1,33 @@
+<!doctype html><html><head><title>Vue todos</title></head><body>
+<div id="app">
+  <h1>todos</h1>
+  <ul><li v-for="t in visible" :key="t.id" :class="{ completed: t.done }">
+    <input type="checkbox" :checked="t.done"> {{ t.title }}</li></ul>
+  <footer>{{ left }} items left, showing {{ filter }}</footer>
+</div>
+<script src="vue.js"></script>
+<script>
+  Vue.createApp({
+    data: () => ({
+      todos: Array.from({ length: 60 }, (_, i) => ({ id: i, title: 'Todo number ' + i, done: i % 3 === 0 })),
+      filter: 'all',
+    }),
+    computed: {
+      visible() { return this.todos.filter((t) => this.filter === 'all' || (this.filter === 'active') === !t.done); },
+      left() { return this.todos.filter((t) => !t.done).length; },
+    },
+    mounted() {
+      // In microtasks, while the page loads: a headless tab runs no timers after that.
+      let step = 0;
+      const tick = () => {
+        step += 1;
+        this.todos.forEach((t) => { if (t.id % 7 === step % 7) t.done = !t.done; });
+        this.todos.push({ id: this.todos.length, title: 'Added ' + step, done: false });
+        this.filter = ['all', 'active', 'completed'][step % 3];
+        if (step < 12) this.$nextTick(tick);
+      };
+      this.$nextTick(tick);
+    },
+  }).mount('#app');
+</script>
+</body></html>

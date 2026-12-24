@@ -1,0 +1,31 @@
+<!doctype html><html><head><title>React todos</title></head><body>
+<div id="root"></div>
+<script src="react.js"></script>
+<script src="react-dom.js"></script>
+<script>
+  const e = React.createElement;
+  let update;
+  function App() {
+    const [todos, setTodos] = React.useState(() =>
+      Array.from({ length: 60 }, (_, i) => ({ id: i, title: 'Todo number ' + i, done: i % 3 === 0 })));
+    const [filter, setFilter] = React.useState('all');
+    update = (step) => {
+      setTodos((all) => all.map((t) => (t.id % 7 === step % 7 ? { ...t, done: !t.done } : t))
+        .concat({ id: all.length, title: 'Added ' + step, done: false }));
+      setFilter(['all', 'active', 'completed'][step % 3]);
+    };
+    const visible = todos.filter((t) => filter === 'all' || (filter === 'active') === !t.done);
+    return e('section', { className: 'todoapp' },
+      e('h1', null, 'todos'),
+      e('ul', { className: 'todo-list' }, visible.map((t) =>
+        e('li', { key: t.id, className: t.done ? 'completed' : '' },
+          e('input', { type: 'checkbox', checked: t.done, readOnly: true }),
+          e('label', null, t.title)))),
+      e('footer', null, todos.filter((t) => !t.done).length + ' items left, showing ' + filter));
+  }
+  // Everything happens while the page loads: a headless tab runs no timers after that.
+  const root = ReactDOM.createRoot(document.getElementById('root'));
+  ReactDOM.flushSync(() => root.render(e(App)));
+  for (let step = 1; step <= 12; step++) ReactDOM.flushSync(() => update(step));
+</script>
+</body></html>

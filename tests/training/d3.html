@@ -1,0 +1,19 @@
+<!doctype html><html><head><title>D3</title></head><body>
+<h1>D3</h1>
+<svg id="plot" width="480" height="240"></svg>
+<table id="table"></table>
+<script src="d3.js"></script>
+<script>
+  const data = d3.range(200).map((i) => ({ x: i, y: Math.sin(i / 10) * 50 + ((i * 37) % 100) / 10 }));
+  const x = d3.scaleLinear().domain(d3.extent(data, (d) => d.x)).range([20, 460]);
+  const y = d3.scaleLinear().domain(d3.extent(data, (d) => d.y)).range([220, 20]);
+  const svg = d3.select('#plot');
+  svg.append('path').attr('d', d3.line().x((d) => x(d.x)).y((d) => y(d.y))(data)).attr('fill', 'none').attr('stroke', 'black');
+  svg.selectAll('circle').data(data.filter((d) => d.x % 10 === 0)).join('circle')
+    .attr('cx', (d) => x(d.x)).attr('cy', (d) => y(d.y)).attr('r', 3);
+  svg.append('g').attr('transform', 'translate(0,220)').call(d3.axisBottom(x));
+  const rows = d3.select('#table').selectAll('tr').data(d3.groups(data, (d) => Math.floor(d.x / 20))).join('tr');
+  rows.append('td').text(([k]) => 'Group ' + k);
+  rows.append('td').text(([, v]) => d3.mean(v, (d) => d.y).toFixed(2));
+</script>
+</body></html>

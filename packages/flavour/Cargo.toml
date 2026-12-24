@@ -1,0 +1,24 @@
+[package]
+authors     = { workspace = true }
+categories  = ["development-tools"]
+description = "Builds trowser as a release flavour (speed, lean or plain), trained on trowser's own pages"
+edition     = { workspace = true }
+keywords    = ["build", "pgo", "trowser"]
+license     = { workspace = true }
+name        = "trowser_flavour"
+publish     = false
+readme      = "README.md"
+repository  = { workspace = true }
+version     = { workspace = true }
+
+[[bin]]
+name = "trowser-flavour"
+path = "src/main.rs"
+
+[dependencies]
+bmux_build_flavour = { workspace = true }
+serde_json         = { workspace = true, features = ["std"] }
+
+[features]
+default          = []
+fail-on-warnings = ["bmux_build_flavour/fail-on-warnings"]

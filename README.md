@@ -165,6 +165,22 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+Release builds come in three flavours, chosen at build time with `trowser_flavour` (or the
+`trowser`, `trowser-speed`, `trowser-lean` and `trowser-plain` Nix packages):
+
+```bash
+nix develop -c cargo run -p trowser_flavour -- --flavour speed --install target/release/trowser
+```
+
+- `speed` (the default): profile-guided optimization, trained by running the binary being
+  built over trowser's own pages (`tests/fixtures/pages`, `tests/corpus`, `tests/drive/pages`,
+  and the framework pages in `tests/training`).
+- `lean`: hot-code ordering, for a smaller resident executable (Linux, needs valgrind).
+- `plain`: an ordinary release build, and the fallback when the others cannot be made.
+
+`trowser --version` (`trowser 0.0.1 (speed, bmux_js)`) and `trowser doctor` name the flavour
+a build became and its script engine. See `packages/flavour/README.md`.
+
 Rendering is checked two ways:
 
 - `packages/terminal/tests/fixtures.rs` renders the page models in `tests/fixtures/pages/*.json` (captured from the HTML fixtures beside them) and compares them with the `*.reader.txt`/`*.page.txt` snapshots. `TROWSER_UPDATE_SNAPSHOTS=1 cargo test -p trowser_terminal --test fixtures` accepts new output.

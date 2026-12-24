@@ -8,6 +8,7 @@ members = [
     "packages/client",
     "packages/config",
     "packages/differential",
+    "packages/flavour",
     "packages/ipc",
     "packages/render",
     "packages/server",
@@ -68,6 +69,7 @@ trowser_session_models = { version = "0.0.1-alpha.0", default-features = false, 
 trowser_terminal       = { version = "0.0.1-alpha.0", default-features = false, path = "packages/terminal" }
 
 # Shared dependencies from bmux
+bmux_build_flavour  = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_build_flavour", default-features = false }
 bmux_codec          = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_codec", default-features = false }
 bmux_html           = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_html", default-features = false }
 bmux_html_models    = { git = "https://github.com/BSteffaniak/bmux", branch = "master", package = "bmux_html_models", default-features = false }

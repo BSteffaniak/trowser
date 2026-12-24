@@ -47,8 +47,73 @@
           };
           doCheck = false;
         };
+        # LLVM's tools of the same Rust release (rustc's own LLVM). Kept out of the dev
+        # shell's toolchain; only llvm-profdata and llvm-strip are put on its PATH, for
+        # release build flavours (packages/flavour): `speed` merges its training profiles
+        # with llvm-profdata, `lean` strips with llvm-strip.
+        llvmTools = pkgs.rust-bin.stable.latest.default.override {
+          extensions = [ "llvm-tools-preview" ];
+        };
+        llvmProfileTools = pkgs.runCommand "llvm-profile-tools" { } ''
+          mkdir -p $out/bin
+          for tool in llvm-profdata llvm-strip; do
+            ln -s ${llvmTools}/lib/rustlib/*/bin/$tool $out/bin/$tool
+          done
+        '';
+        # The tools release build flavours need: llvm-profdata and llvm-strip, and callgrind
+        # for `lean` builds' training.
+        flavourTools = [
+          llvmProfileTools
+        ]
+        ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.valgrind ];
+        rustPlatform = pkgs.makeRustPlatform {
+          cargo = rustToolchain;
+          rustc = rustToolchain;
+        };
+        # trowser as a release build flavour (packages/flavour): `speed` (profile-guided,
+        # trained on trowser's own pages), `lean` (hot-code ordering; Linux) or `plain`. A
+        # flavour that cannot be made falls back to plain with a warning in the build log;
+        # `trowser --version` names what the build became.
+        mkTrowser =
+          flavour:
+          rustPlatform.buildRustPackage {
+            pname = "trowser";
+            version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
+            src = ./.;
+            cargoLock = {
+              lockFile = ./Cargo.lock;
+              allowBuiltinFetchGit = true;
+            };
+            nativeBuildInputs = flavourTools ++ [ pkgs.pkg-config ];
+            buildInputs = [
+              pkgs.openssl
+            ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.libiconv ];
+            buildPhase = ''
+              runHook preBuild
+              export HOME="$TMPDIR"
+              export CARGO_BUILD_JOBS="$NIX_BUILD_CORES"
+              cargo run --locked -p trowser_flavour -- --flavour ${flavour} \
+                --install "$TMPDIR/trowser"
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              install -Dm755 "$TMPDIR/trowser" "$out/bin/trowser"
+              runHook postInstall
+            '';
+            doCheck = false;
+            meta.mainProgram = "trowser";
+          };
       in
       {
+        packages = {
+          default = mkTrowser "speed";
+          trowser = mkTrowser "speed";
+          trowser-speed = mkTrowser "speed";
+          trowser-lean = mkTrowser "lean";
+          trowser-plain = mkTrowser "plain";
+        };
         devShells.default = pkgs.mkShell {
           buildInputs =
             with pkgs;
@@ -61,6 +126,7 @@
               fish
               git
             ]
+            ++ flavourTools
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
               libiconv
             ];

@@ -10,7 +10,7 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use trowser_browser_cdp::discover_browser_binary;
 use trowser_cli_schema::{
     BackendArg, Cli, Command, ServerCommand, SessionCommand, TabCloseArgs, TabsCommand,
@@ -50,7 +50,7 @@ pub fn run_to_exit() -> Result<u8> {
 /// Returns an error when config loading or command execution fails.
 async fn run() -> Result<u8> {
     trace::init_trace();
-    let cli = Cli::parse();
+    let cli = parse_cli();
     apply_runtime_override(cli.runtime.as_deref());
     apply_config_override(cli.config.as_ref());
 
@@ -126,6 +126,17 @@ async fn run() -> Result<u8> {
         #[cfg(feature = "differential")]
         Command::Diff(args) => run_diff(&config, &args, cli.json).await,
     }
+}
+
+/// Parses the command line as [`Cli::parse`] does, with `--version` naming the build flavour
+/// and the script engine.
+fn parse_cli() -> Cli {
+    // One string for the whole process; clap keeps a `&'static str`.
+    let version: &'static str =
+        Box::leak(trowser_cli_schema::version(native_script_engine()).into_boxed_str());
+    let mut command = Cli::command().version(version);
+    let matches = command.get_matches_mut();
+    Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.format(&mut command).exit())
 }
 
 const fn backend_preference(backend: BackendArg) -> BackendPreference {
@@ -1104,6 +1115,8 @@ fn run_doctor(config: &TrowserConfig, json: bool) -> u8 {
         println!(
             "{}",
             serde_json::json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "build_flavour": trowser_cli_schema::build_flavour().unwrap_or("plain"),
                 "browser_backend": config.browser.backend.as_str(),
                 "native_engine": cfg!(feature = "native"),
                 "native_scripts": script_engine.is_some(),
@@ -1114,6 +1127,11 @@ fn run_doctor(config: &TrowserConfig, json: bool) -> u8 {
             })
         );
     } else {
+        println!(
+            "build: trowser {}, {} build",
+            env!("CARGO_PKG_VERSION"),
+            trowser_cli_schema::build_flavour().unwrap_or("plain")
+        );
         println!("backend: {}", config.browser.backend);
         match (cfg!(feature = "native"), script_engine) {
             (true, Some(engine)) => {

@@ -7,6 +7,31 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
+/// The release build flavour this binary was built as (`speed`, `lean`, `plain`, or `plain
+/// (fallback from …)`), as `trowser-flavour` (packages/flavour) labels its builds; `None` for
+/// an ordinary cargo build.
+#[must_use]
+pub fn build_flavour() -> Option<&'static str> {
+    option_env!("TROWSER_BUILD_FLAVOUR").filter(|flavour| !flavour.is_empty())
+}
+
+/// What `trowser --version` prints after `trowser `: the package version, then in parentheses
+/// the build flavour of a flavour build and the engine page scripts run on, as in
+/// `0.1.0 (speed, bmux_js)`.
+#[must_use]
+pub fn version(script_engine: Option<&str>) -> String {
+    describe_version(build_flavour(), script_engine)
+}
+
+fn describe_version(flavour: Option<&str>, script_engine: Option<&str>) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match (flavour, script_engine) {
+        (Some(flavour), Some(engine)) => format!("{version} ({flavour}, {engine})"),
+        (Some(only), None) | (None, Some(only)) => format!("{version} ({only})"),
+        (None, None) => version.to_string(),
+    }
+}
+
 /// Top-level trowser CLI.
 #[derive(Debug, Clone, Parser)]
 #[command(name = "trowser", version)]
@@ -258,7 +283,25 @@ pub enum BackendArg {
 mod tests {
     use clap::Parser;
 
-    use super::{BackendArg, Cli, Command, TabsCommand};
+    use super::{BackendArg, Cli, Command, TabsCommand, describe_version};
+
+    #[test]
+    fn version_names_the_build_flavour_and_the_script_engine() {
+        let package = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            describe_version(Some("speed"), Some("bmux_js")),
+            format!("{package} (speed, bmux_js)")
+        );
+        assert_eq!(
+            describe_version(Some("lean"), None),
+            format!("{package} (lean)")
+        );
+        assert_eq!(
+            describe_version(None, Some("bmux_js")),
+            format!("{package} (bmux_js)")
+        );
+        assert_eq!(describe_version(None, None), package);
+    }
 
     #[test]
     fn parses_backend_flag_anywhere() {

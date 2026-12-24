@@ -1,0 +1,20 @@
+<!doctype html><html><head><title>Charts</title></head><body>
+<h1>Charts</h1>
+<canvas id="bars" width="480" height="240"></canvas>
+<canvas id="lines" width="480" height="240"></canvas>
+<script src="chart.js"></script>
+<script>
+  const labels = Array.from({ length: 24 }, (_, i) => 'Hour ' + i);
+  const series = (k) => labels.map((_, i) => Math.round(50 + 40 * Math.sin(i / 3 + k)));
+  const options = { animation: false, responsive: false };
+  new Chart(document.getElementById('bars'), {
+    type: 'bar', options,
+    data: { labels, datasets: [{ label: 'Requests', data: series(0) }, { label: 'Errors', data: series(2) }] },
+  });
+  const lines = new Chart(document.getElementById('lines'), {
+    type: 'line', options,
+    data: { labels, datasets: [{ label: 'Latency', data: series(1) }] },
+  });
+  for (let k = 0; k < 5; k++) { lines.data.datasets[0].data = series(k); lines.update(); }
+</script>
+</body></html>
