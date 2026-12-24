@@ -461,7 +461,8 @@ fn a_page_notice_stays_until_the_next_page() {
     empty.notice = Some(trowser_render::PageNotice {
         title: "This page looks empty here".to_string(),
         detail: "Chromium could not open it: Chromium is not sending requests; the desktop's \
-                 keyring may be locked"
+                 keyring may be locked. Unlock it, or use a new or a temporary profile (`profile` \
+                 under `[browser]`)"
             .to_string(),
         retry: true,
     });
@@ -477,6 +478,7 @@ fn a_page_notice_stays_until_the_next_page() {
         "This page looks empty here",
         "Press r to try again.",
         "keyring may be locked",
+        "`[browser]`)",
     ] {
         assert!(
             rows.iter().any(|row| row.contains(text)),

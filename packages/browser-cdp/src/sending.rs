@@ -23,8 +23,11 @@ use super::{CDP_CALL_TIMEOUT, CdpConnection, CdpError, CdpResult};
 const STUCK_AFTER: Duration = Duration::from_secs(3);
 
 /// What is known about a browser's requests, shared by its pages.
-#[derive(Debug, Clone, Default)]
-pub struct Sending(Arc<Mutex<State>>);
+#[derive(Debug, Clone)]
+pub struct Sending {
+    state: Arc<Mutex<State>>,
+    uses_keyring: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum State {
@@ -36,13 +39,37 @@ enum State {
     Stuck,
 }
 
+/// What helps a browser that sends no requests.
+pub const fn keyring_advice(uses_keyring: bool) -> &'static str {
+    if uses_keyring {
+        "; the desktop's keyring may be locked. Unlock it, or use a new or a temporary profile \
+         (`profile` under `[browser]`)"
+    } else {
+        ""
+    }
+}
+
 impl Sending {
+    /// Of a browser just started; `uses_keyring`: its profile needs the desktop's keyring.
+    pub fn new(uses_keyring: bool) -> Self {
+        Self {
+            state: Arc::default(),
+            uses_keyring,
+        }
+    }
+
+    pub const fn error(&self) -> CdpError {
+        CdpError::NotSending {
+            uses_keyring: self.uses_keyring,
+        }
+    }
+
     fn get(&self) -> State {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn set(&self, state: State) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = state;
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
     }
 
     pub fn is_stuck(&self) -> bool {
@@ -81,7 +108,7 @@ impl CdpConnection {
                 Ok(message) => message?,
                 Err(_) if limit == STUCK_AFTER => {
                     sending.set(State::Stuck);
-                    return Err(CdpError::NotSending);
+                    return Err(sending.error());
                 }
                 Err(_) => return Err(CdpError::OperationTimeout("Page.navigate".to_string())),
             };
@@ -158,7 +185,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_browser_that_holds_requests_back_is_told_from_a_slow_site() {
-        let sending = Sending::default();
+        let sending = Sending::new(true);
         let started = Instant::now();
         let mut stuck = connect(Browser {
             cookies: None,
@@ -166,7 +193,10 @@ mod tests {
         })
         .await;
         let error = stuck.navigate("http://a.test/", &sending).await;
-        assert!(matches!(error, Err(CdpError::NotSending)), "{error:?}");
+        assert!(
+            matches!(error, Err(CdpError::NotSending { .. })),
+            "{error:?}"
+        );
         assert!(sending.is_stuck());
         let took = started.elapsed();
         assert!(
@@ -201,7 +231,7 @@ mod tests {
             cookies: None,
             navigation: Some(10),
         };
-        let sending = Sending::default();
+        let sending = Sending::new(true);
         connect(browser)
             .await
             .navigate("http://cached.test/", &sending)

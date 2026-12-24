@@ -122,6 +122,10 @@ fn start(name: &str, chromium: &Chromium) -> Daemon {
         root.display()
     );
     let daemon = Daemon::start(name, &config);
+    // A profile from before: it needs the keyring.
+    let profile = daemon.root.join("data/profiles/default");
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(profile.join("Local State"), "{}").unwrap();
     chromium.install(&daemon.root);
     daemon
 }
@@ -134,7 +138,10 @@ fn a_stuck_chromium_is_remembered_until_the_user_tries_again() {
 
     let took = shown(&daemon, &open(site.url("empty")));
     assert!(took < Duration::from_secs(12), "{took:?}");
-    assert!(notice(&daemon).contains("keyring may be locked"));
+    let first = notice(&daemon);
+    for advice in ["keyring may be locked", "Unlock it", "a temporary profile"] {
+        assert!(first.contains(advice), "{first}");
+    }
     assert!(!last_tab(&daemon).1);
     assert_eq!(
         (

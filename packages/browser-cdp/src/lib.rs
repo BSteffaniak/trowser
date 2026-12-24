@@ -29,6 +29,7 @@ use trowser_render::{SemanticPage, SemanticViewport};
 
 mod extract;
 mod inspect;
+mod keyring;
 mod sending;
 
 use extract::PreviewCache;
@@ -142,6 +143,9 @@ pub enum CdpError {
     /// Browser temporary profile directory could not be created.
     #[error("failed to create temporary browser profile: {0}")]
     TempDir(std::io::Error),
+    /// A kept browser profile could not be created.
+    #[error("failed to create the browser profile: {0}")]
+    Profile(std::io::Error),
     /// Persistent Chromium profile is already owned by another process.
     #[error("Chromium profile is already in use: {0}")]
     ProfileInUse(PathBuf),
@@ -184,8 +188,11 @@ pub enum CdpError {
     #[error("CDP operation timed out: {0}")]
     OperationTimeout(String),
     /// The browser holds its requests back.
-    #[error("Chromium is not sending requests; the desktop's keyring may be locked")]
-    NotSending,
+    #[error("Chromium is not sending requests{}", sending::keyring_advice(*uses_keyring))]
+    NotSending {
+        /// Its profile needs the desktop's keyring.
+        uses_keyring: bool,
+    },
     /// Expected `CDP` response field was missing.
     #[error("CDP response missing field: {0}")]
     MissingField(&'static str),
@@ -270,9 +277,9 @@ impl CdpBrowser {
     }
 
     async fn launch_once(config: &CdpBackendConfig, browser_binary: &Path) -> CdpResult<Self> {
-        let (profile_path, profile) = if let Some(profile_dir) = &config.profile_dir {
-            trowser_private_files::create_dir_all(profile_dir).map_err(CdpError::TempDir)?;
-            (profile_dir.clone(), None)
+        let (profile_path, profile, basic) = if let Some(profile_dir) = &config.profile_dir {
+            let basic = keyring::prepare_profile(profile_dir).map_err(CdpError::Profile)?;
+            (profile_dir.clone(), None, basic)
         } else {
             let mut builder = tempfile::Builder::new();
             // (`tempfile` leaves a directory's mode to the umask.)
@@ -282,14 +289,13 @@ impl CdpBrowser {
                 .prefix("trowser-cdp-")
                 .tempdir()
                 .map_err(CdpError::TempDir)?;
-            (profile.path().to_path_buf(), Some(profile))
+            (profile.path().to_path_buf(), Some(profile), true)
         };
         if profile.is_none() {
             recover_stale_profile_ownership(&profile_path)?;
         }
         let previous_devtools_port = read_devtools_port_file(&profile_path)?;
-        let throwaway = profile.is_some();
-        let mut child = launch_browser(browser_binary, &profile_path, throwaway, config.headless)?;
+        let mut child = launch_browser(browser_binary, &profile_path, basic, config.headless)?;
         let stderr = capture_browser_stderr(&mut child);
         let endpoint =
             match wait_for_devtools(&mut child, &profile_path, previous_devtools_port.as_deref())
@@ -321,7 +327,7 @@ impl CdpBrowser {
             port: endpoint.port,
             resource_policy: config.resource_policy.clone(),
             pages: BTreeMap::new(),
-            sending: Sending::default(),
+            sending: Sending::new(!basic),
         })
     }
 
@@ -497,11 +503,11 @@ impl CdpBrowser {
             .map_err(CdpError::Launch)
     }
 
-    /// Whether the last page asked for failed because the browser holds its requests back
+    /// The error of the last page asked for if the browser held its request back
     /// ([`CdpError::NotSending`]). Only a new browser is sure to ask the keyring again.
     #[must_use]
-    pub fn is_stuck(&self) -> bool {
-        self.sending.is_stuck()
+    pub fn stuck(&self) -> Option<CdpError> {
+        self.sending.is_stuck().then(|| self.sending.error())
     }
 
     /// Requests graceful Chromium shutdown, then force-terminates it after a bounded deadline.
@@ -845,11 +851,12 @@ struct BrowserStderrCapture {
     task: JoinHandle<std::io::Result<()>>,
 }
 
-/// Starts `binary` on `profile_dir`; `throwaway`: the profile is deleted with the browser.
+/// Starts `binary` on `profile_dir`; `basic`: without the desktop's keyring, which only a
+/// profile that never used it survives (see [`keyring`]).
 fn launch_browser(
     binary: &Path,
     profile_dir: &Path,
-    throwaway: bool,
+    basic: bool,
     headless: bool,
 ) -> CdpResult<Child> {
     let mut command = Command::new(binary);
@@ -870,11 +877,7 @@ fn launch_browser(
     if headless {
         command.arg("--headless=new").arg("--disable-gpu");
     }
-    // Chromium asks the desktop's keyring for the key of its cookies, and sends no request
-    // until it answers: with a locked keyring, none at all. Cookies that go with the profile
-    // need no such key. (Not for a kept profile: Chromium deletes the cookies it had encrypted
-    // with the keyring's key when it is started without the keyring.)
-    if throwaway {
+    if basic {
         command.arg("--password-store=basic");
     }
 
@@ -1522,7 +1525,7 @@ mod tests {
             port: 1,
             resource_policy: super::CdpResourcePolicy::default(),
             pages: std::collections::BTreeMap::new(),
-            sending: super::Sending::default(),
+            sending: super::Sending::new(false),
         };
         assert!(browser.is_running().unwrap());
         browser.shutdown().await.unwrap();
@@ -1583,22 +1586,35 @@ mod tests {
         .expect_err("browser should exit before DevTools is ready")
     }
 
-    /// A temporary profile does not wait for the desktop's keyring; a kept one still uses it,
-    /// or its cookies would be lost.
+    /// Temporary and new profiles do not wait for the desktop's keyring; one that was there
+    /// still uses it, or its cookies would be lost.
     #[cfg(unix)]
     #[tokio::test]
-    async fn only_a_temporary_profile_does_without_the_keyring() {
-        let arguments = "echo \"$@\" >&2\nexit 12";
-        let temporary = launch_fake_browser(arguments).await.to_string();
-        assert!(temporary.contains("--password-store=basic"), "{temporary}");
+    async fn only_new_profiles_do_without_the_keyring() {
         let directory = tempfile::tempdir().unwrap();
-        let kept = launch_fake_browser_on(arguments, Some(directory.path().join("kept")))
-            .await
-            .to_string();
-        assert!(
-            kept.contains("--user-data-dir=") && !kept.contains("--password-store"),
-            "{kept}"
-        );
+        let log = directory.path().join("launches");
+        let script = format!("echo \"$@\" >> '{}'\nexit 12", log.display());
+        // Whether each launch did without. (Each profile is started twice: the browser exits,
+        // so the profile is set aside for a new one.)
+        let launches = async |profile| {
+            let _ = std::fs::remove_file(&log);
+            launch_fake_browser_on(&script, profile).await;
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(|line| line.contains("--password-store=basic"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(launches(None).await, [true]);
+        let new = directory.path().join("profiles/new");
+        assert_eq!(launches(Some(new.clone())).await, [true, true]);
+        // Used since then.
+        std::fs::write(new.join("Local State"), "{}").unwrap();
+        assert_eq!(launches(Some(new)).await, [true, true]);
+        let old = directory.path().join("profiles/old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("Local State"), "{}").unwrap();
+        assert_eq!(launches(Some(old)).await, [false, true]);
     }
 
     /// Others can read neither kind of profile.

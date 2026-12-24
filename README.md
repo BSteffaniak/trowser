@@ -103,6 +103,26 @@ script_turn_ms = 10000 # CPU per script turn; an unresponsive script is interrup
 script_code_cache_mb = 192 # compiled scripts shared by all tabs (bmux_js); 0 turns it off
 ```
 
+`profile` under `[browser]` names the profile (`default` unless set); `temporary`
+and `private` keep nothing.
+
+What a kept profile stores, all of it readable by your user account only (on
+Unix), in the directories that `trowser paths` prints:
+
+- The native engine's cookies (`profiles/<name>/cookies.json` in the state
+  directory) and the open tabs of the session, as plain text.
+- Chromium's profile (`profiles/<name>` in the data directory), whose cookies
+  Chromium encrypts. In a profile that trowser creates it does so with a fixed
+  key that is no secret (`--password-store=basic`, recorded in the profile's
+  file `trowser-password-store`), so what protects them is that others cannot
+  read the directory. Any program you run can, as with the native engine's.
+- A Chromium profile that is older than that, or that you put there yourself,
+  goes on with the key from the desktop's keyring: started without it, Chromium
+  would delete those cookies. While the keyring is locked, such a profile loads
+  no page. Unlock it, or use a new or a temporary profile.
+
+Directories that existed before keep the access they have.
+
 Per-site overrides for `auto` (a host also matches its subdomains; the most
 specific entry wins):
 

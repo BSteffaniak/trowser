@@ -1332,10 +1332,10 @@ impl TrowserServer {
         let mut browser = self.browser.lock().await;
         if attempt == Attempt::Automatic
             && let Some(browser) = browser.as_mut()
-            && browser.is_stuck()
+            && let Some(stuck) = browser.stuck()
             && browser.is_running()?
         {
-            return Err(CdpError::NotSending);
+            return Err(stuck);
         }
         self.ensure_browser_running(&mut browser).await?;
         let Some(browser) = browser.as_mut() else {
@@ -1368,7 +1368,7 @@ impl TrowserServer {
         &self,
         browser: &mut Option<CdpBrowser>,
     ) -> Result<(), trowser_browser_cdp::CdpError> {
-        if let Some(stuck) = browser.as_mut().filter(|browser| browser.is_stuck()) {
+        if let Some(stuck) = browser.as_mut().filter(|browser| browser.stuck().is_some()) {
             let _ = stuck.shutdown().await;
         }
         let needs_launch = match browser.as_mut() {
