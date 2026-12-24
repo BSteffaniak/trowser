@@ -222,14 +222,21 @@ fn a_page_stopped_at_a_bound_is_not_run_again() {
         let page = daemon.page("bounded.html", &page(script));
         let (text, note) = output(&daemon, &["open", "--non-interactive", &page]);
         assert!(text.contains("early"), "{name}: {text}");
-        assert_eq!(note, "", "{name}");
-        // Stopped, it has nothing due: not one of its turns is tried again.
+        // (QuickJS ends only the script that fills its heap, and runs on.)
+        let stopped = cfg!(feature = "native-scripts") || name != "memory";
+        assert_eq!(
+            note.contains("scripts were stopped"),
+            stopped,
+            "{name}: {note}"
+        );
+        // Stopped, it has nothing due: not one of its turns is tried again. (Else it settles
+        // for changing nothing.)
         let answer = settle(&socket(&daemon.root));
         let Some(Response::Settled { state, waited_ms }) = answer else {
             panic!("{name}: {answer:?}");
         };
         assert_eq!(state, SettleState::Settled, "{name}");
-        assert!(waited_ms < 200, "{name}: {waited_ms}");
+        assert!(!stopped || waited_ms < 200, "{name}: {waited_ms}");
     }
 }
 

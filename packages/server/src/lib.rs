@@ -251,6 +251,8 @@ struct TabEntry {
     /// Visual-mode input changed the document since `cached_page` was
     /// extracted.
     semantic_stale: bool,
+    /// A notice of the page that no client has seen yet.
+    notice: Option<PageNotice>,
 }
 
 impl TabEntry {
@@ -263,6 +265,7 @@ impl TabEntry {
             last_active_seq,
             engine,
             semantic_stale: false,
+            notice: None,
         }
     }
 
@@ -275,6 +278,7 @@ impl TabEntry {
             last_active_seq,
             engine,
             semantic_stale: false,
+            notice: None,
         }
     }
 
@@ -309,7 +313,24 @@ impl TabEntry {
         self.cached_page = Some(page);
         self.lifecycle = TabLifecycle::Awake;
         self.semantic_stale = false;
+        self.notice = None;
         self.last_active_seq = last_active_seq;
+    }
+
+    /// Notes what a tick did to the page.
+    fn ticked(&mut self, changed: bool, notice: Option<PageNotice>) {
+        self.semantic_stale |= changed;
+        if notice.is_some() {
+            self.notice = notice;
+        }
+    }
+
+    /// What a client that shows the page's layout, not its [`SemanticPage`], should be told of
+    /// it now. `new`: the client has not seen the page before.
+    fn untold_notice(&mut self, new: bool) -> Option<String> {
+        let of_page = || self.cached_page.as_ref()?.notice.clone().filter(|_| new);
+        let notice = self.notice.take().or_else(of_page)?;
+        Some(format!("{}. {}", notice.title, notice.detail))
     }
 }
 
@@ -1914,6 +1935,7 @@ impl TrowserServer {
                 IsolationConfig::Thread => IsolationMode::Thread,
                 IsolationConfig::Process => IsolationMode::Process,
             },
+            page_memory_bytes: resources.page_memory_mb.saturating_mul(MIB),
             scripts: self.config.browser.native_scripts,
             script_limits: ScriptLimits {
                 memory_bytes: resources.script_memory_mb.saturating_mul(MIB),

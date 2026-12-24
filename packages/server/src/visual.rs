@@ -504,10 +504,11 @@ impl TrowserServer {
                 .or_default()
                 .extend(tick.activations);
         }
-        if tick.changed
-            && let Some(tab) = state.tabs.get_mut(tab_id)
-        {
-            tab.semantic_stale = true;
+        if let Some(tab) = state.tabs.get_mut(tab_id) {
+            tab.ticked(tick.changed, tick.notice);
+            if result.notice.is_none() {
+                result.notice = tab.untold_notice(result.navigated);
+            }
         }
         let generation = state.next_visual_generation;
         let previous = state.visual.get(tab_id);
@@ -708,10 +709,8 @@ impl TrowserServer {
         let tab = tab_id.clone();
         let outcome = run_blocking(move || native.tick(&tab)).await?;
         let mut state = self.state.lock().await;
-        if outcome.changed
-            && let Some(tab) = state.tabs.get_mut(tab_id)
-        {
-            tab.semantic_stale = true;
+        if let Some(tab) = state.tabs.get_mut(tab_id) {
+            tab.ticked(outcome.changed, outcome.notice);
         }
         drop(state);
         // Messages to linked tabs go now; the rest waits for the tab's next visual request.

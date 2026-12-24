@@ -6,6 +6,8 @@ mod chromium;
 #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 mod fallback;
 mod harness;
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+mod memory;
 mod own;
 #[cfg(feature = "native")]
 mod private;

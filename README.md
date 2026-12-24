@@ -99,8 +99,9 @@ timeout_secs = 30
 connect_timeout_secs = 10
 max_response_bytes = 16777216
 
-[resources]            # page-script bounds of native tabs
+[resources]            # bounds on the pages of native tabs
 script_memory_mb = 256 # heap per document; a page over it stops scripting, keeps its render; 0: no limit
+page_memory_mb = 256   # memory of a page outside its script heap (below); 0: no limit
 script_turn_ms = 10000 # CPU per script turn; an unresponsive script is interrupted
 script_code_cache_mb = 192 # compiled scripts shared by all tabs (bmux_js); 0 turns it off
 ```
@@ -135,6 +136,16 @@ says so, `trowser server stop` stops it, and no second one starts beside it.
 
 `trowser server stop` only ever stops the daemon of its own runtime directory;
 for another one, name that with `TROWSER_RUNTIME_DIR` or `--runtime`.
+
+`page_memory_mb` counts what a page and its frames hold besides the script heap: elements,
+attributes and text, canvases, decoded images and blobs. Layout and computed styles, which
+follow from those, are not counted, so the daemon can take more than the bound for such a page.
+A page that passes it has its scripts stopped, and markup past it is left out. What it showed
+stays on screen and its links, scrolling and tab still work, but nothing its scripts would do
+happens until it is loaded again. A notice says that its scripts were stopped, as it does for
+the two script bounds (QuickJS builds end only the script that fills its heap, without one);
+with page scripts off, a page that is cut off has none. Other tabs are not affected.
+The documents of large articles take 9 to 29 MiB, without their images.
 
 Per-site overrides for `auto` (a host also matches its subdomains; the most
 specific entry wins):

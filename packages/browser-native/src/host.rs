@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use bmux_html::models::{
@@ -23,7 +23,7 @@ use bmux_html::{
 };
 use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_browser::{InspectRequest, InspectedElement};
-use trowser_render::{SemanticPage, SemanticViewport};
+use trowser_render::{PageNotice, SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
 
 use crate::NativeError;
@@ -72,8 +72,10 @@ pub enum DomEdit {
 /// What running a document's due timers did.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TickOutcome {
-    /// Whether the document's layout or paint changed.
+    /// Whether the document's layout or paint changed, or its page has a new notice.
     pub changed: bool,
+    /// The notice of a page whose scripts were stopped since it was last extracted or ticked.
+    pub notice: Option<PageNotice>,
     /// Navigations and other activations scripts requested from timers or
     /// animation frames, in order.
     pub activations: Vec<DocumentActivation>,
@@ -347,6 +349,8 @@ struct HostedTab {
     revision: AtomicU64,
     /// Island pixels drawn for this document.
     rasters: Mutex<BTreeMap<(IslandId, PixelSize), CachedRaster>>,
+    /// Whether scripts ran when last looked at (when they do not any more, that was told).
+    scripts: AtomicBool,
 }
 
 impl HostedTab {
@@ -357,6 +361,19 @@ impl HostedTab {
             .next_wake()
             .map_err(|error| engine_error(&error))?;
         Ok(wake.map(|wake| wake.saturating_sub(self.loaded.elapsed())))
+    }
+
+    /// Whether the document's scripts were stopped since the last call.
+    fn scripts_ended(&self) -> Result<bool, NativeError> {
+        if !self.scripts.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        let running = self
+            .document
+            .scripts_running()
+            .map_err(|error| engine_error(&error))?;
+        self.scripts.store(running, Ordering::Relaxed);
+        Ok(!running)
     }
 }
 
@@ -408,6 +425,20 @@ impl ThreadTabHost {
             .cloned()
             .ok_or_else(|| NativeError::UnknownTab(tab.as_str().to_string()))
     }
+}
+
+/// The notice of a page whose scripts the engine stopped, at a bound or because it failed (builds
+/// without a script engine never started any).
+fn scripts_stopped() -> Option<PageNotice> {
+    cfg!(any(
+        feature = "native-scripts",
+        feature = "native-scripts-quickjs"
+    ))
+    .then(|| PageNotice {
+        title: "This page's scripts were stopped".to_string(),
+        detail: "It took too much memory or time. What it showed stays.".to_string(),
+        retry: true,
+    })
 }
 
 /// The cell grid a semantic viewport (CSS pixels at trowser's 9x18 cell
@@ -468,12 +499,16 @@ impl TabHost for ThreadTabHost {
                 &DocumentResponse::new(request.status, request.headers),
             )
             .map_err(|error| engine_error(&error))?;
+        let scripts = document
+            .scripts_running()
+            .map_err(|error| engine_error(&error))?;
         let hosted = Arc::new(HostedTab {
             document,
             ids: Mutex::new(TabIds::default()),
             loaded: Instant::now(),
             revision: AtomicU64::new(0),
             rasters: Mutex::new(BTreeMap::new()),
+            scripts: AtomicBool::new(scripts),
         });
         // The previous document (and its worker) is dropped here.
         self.tabs
@@ -499,11 +534,17 @@ impl TabHost for ThreadTabHost {
                 let assets = hosted.assets.clone();
                 let resolve = move |href: &str| assets.resolve_href(href);
                 let mut page = hosted.page.borrow_mut();
-                let page = extract_page(&mut *page, &resolve, &mut ids, &geometry);
+                let mut page = extract_page(&mut *page, &resolve, &mut ids, &geometry);
+                if hosted.script.is_none() && hosted.assets.runs_scripts() {
+                    page.notice = scripts_stopped();
+                }
                 (page, ids)
             })
             .map_err(|error| engine_error(&error))?;
         *hosted.ids.lock().unwrap_or_else(PoisonError::into_inner) = ids;
+        if page.notice.is_some() {
+            hosted.scripts.store(false, Ordering::Relaxed);
+        }
         page.viewport = viewport;
         Ok(page)
     }
@@ -692,8 +733,15 @@ impl TabHost for ThreadTabHost {
         if !dirty.is_clean() {
             hosted.revision.fetch_add(1, Ordering::Relaxed);
         }
+        // (A document whose scripts were stopped has nothing due.)
+        let notice = if next_wake.is_none() && hosted.scripts_ended()? {
+            scripts_stopped()
+        } else {
+            None
+        };
         Ok(TickOutcome {
-            changed: !dirty.is_clean(),
+            changed: !dirty.is_clean() || notice.is_some(),
+            notice,
             activations,
             next_wake,
         })

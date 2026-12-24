@@ -241,6 +241,12 @@ pub struct ResourcePolicyConfig {
     /// that exceeds it stops running scripts and keeps its last render. `0` sets
     /// no limit (`browser.native_scripts = false` turns scripts off).
     pub script_memory_mb: u64,
+    /// Most memory, in MiB, one native tab's page may take outside its script
+    /// heap: its document and those of its frames (elements, attributes, text),
+    /// canvases, decoded images and blobs. Layout and computed styles are not
+    /// counted. A page that exceeds it stops running scripts and keeps its last
+    /// render; markup past it is left out. `0` sets no limit.
+    pub page_memory_mb: u64,
     /// Longest CPU time, in milliseconds, one script turn of a native tab may
     /// run (one script, timer, animation frame or event's listeners) before it
     /// is interrupted. Later turns still run, so an unresponsive page cannot
@@ -256,6 +262,9 @@ pub struct ResourcePolicyConfig {
 impl ResourcePolicyConfig {
     /// The default script heap bound of one native tab (256 MiB).
     pub const DEFAULT_SCRIPT_MEMORY_MB: u64 = 256;
+    /// The default bound on a native page's memory outside its script heap
+    /// (256 MiB; the documents of large articles take 9 to 29 MiB).
+    pub const DEFAULT_PAGE_MEMORY_MB: u64 = 256;
     /// The default CPU time of one script turn (10 s; large libraries take
     /// seconds to evaluate the first time).
     pub const DEFAULT_SCRIPT_TURN_MS: u64 = 10_000;
@@ -274,6 +283,7 @@ impl Default for ResourcePolicyConfig {
             block_ads: true,
             block_trackers: true,
             script_memory_mb: Self::DEFAULT_SCRIPT_MEMORY_MB,
+            page_memory_mb: Self::DEFAULT_PAGE_MEMORY_MB,
             script_turn_ms: Self::DEFAULT_SCRIPT_TURN_MS,
             script_code_cache_mb: Self::DEFAULT_SCRIPT_CODE_CACHE_MB,
         }
@@ -538,9 +548,10 @@ mod tests {
     }
 
     #[test]
-    fn script_bounds_default_and_parse() {
+    fn page_bounds_default_and_parse() {
         let defaults = ResourcePolicyConfig::default();
         assert_eq!(defaults.script_memory_mb, 256);
+        assert_eq!(defaults.page_memory_mb, 256);
         assert_eq!(defaults.script_turn_ms, 10_000);
         assert_eq!(defaults.script_code_cache_mb, 192);
 
@@ -548,15 +559,22 @@ mod tests {
         let old = toml::from_str::<TrowserConfig>("[resources]\nmax_tabs = 2\n")
             .expect("config should parse");
         assert_eq!(old.resources.script_memory_mb, 256);
+        assert_eq!(old.resources.page_memory_mb, 256);
         assert_eq!(old.resources.script_code_cache_mb, 192);
 
         let config = toml::from_str::<TrowserConfig>(
-            "[resources]\nscript_memory_mb = 64\nscript_turn_ms = 500\nscript_code_cache_mb = 0\n",
+            "[resources]\nscript_memory_mb = 64\npage_memory_mb = 0\nscript_turn_ms = 500\n\
+             script_code_cache_mb = 0\n",
         )
         .expect("config should parse");
         assert_eq!(config.resources.script_memory_mb, 64);
+        assert_eq!(config.resources.page_memory_mb, 0);
         assert_eq!(config.resources.script_turn_ms, 500);
         assert_eq!(config.resources.script_code_cache_mb, 0);
+
+        let written = toml::to_string(&config).expect("config should serialize");
+        let read = toml::from_str::<TrowserConfig>(&written).expect("config should parse");
+        assert_eq!(read, config);
     }
 
     #[test]

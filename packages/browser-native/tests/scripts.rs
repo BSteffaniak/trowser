@@ -16,16 +16,22 @@ use trowser_render::{BlockKind, SemanticViewport, runs_text};
 use trowser_session_models::TabId;
 
 fn browser(script_limits: ScriptLimits) -> NativeBrowser {
+    browser_with(NativeBackendConfig {
+        script_limits,
+        ..NativeBackendConfig::default()
+    })
+}
+
+fn browser_with(config: NativeBackendConfig) -> NativeBrowser {
     let config = NativeBackendConfig {
         scripts: true,
-        script_limits,
         subresources: SubresourcePolicy {
             local: false,
             network: false,
             block_images: true,
             block_fonts: true,
         },
-        ..NativeBackendConfig::default()
+        ..config
     };
     NativeBrowser::with_engine(HtmlEngine::native(), &config).expect("native")
 }
@@ -114,6 +120,39 @@ fn a_zero_heap_bound_is_no_limit() {
     );
     let shown = text(&native, &tab);
     assert!(shown.contains("kept 3000"), "{shown}");
+}
+
+/// Text of 40 MiB, outside the script heap.
+const LONG_TEXT: &str = "<p id=a>static text</p><p id=b>waiting</p><p id=c hidden></p>\
+     <script>const show = (text) => { document.getElementById('b').textContent = text; };\
+     show('started'); const mib = 'x'.repeat(1 << 20);\
+     for (let i = 0; i < 40; i++) document.getElementById('c').append(mib);\
+     show('all of it');</script>";
+
+#[test]
+fn a_page_over_its_memory_bound_stops_scripting_and_keeps_its_render() {
+    let native = browser_with(NativeBackendConfig {
+        page_memory_bytes: 16 * 1024 * 1024,
+        ..NativeBackendConfig::default()
+    });
+    let tab = open(&native, "long", LONG_TEXT);
+    let shown = text(&native, &tab);
+    assert!(shown.contains("static text started"), "{shown}");
+    let page = native.extract(&tab, None).expect("extract");
+    assert!(page.notice.is_some_and(|notice| notice.retry));
+}
+
+#[test]
+fn a_zero_page_memory_bound_is_no_limit() {
+    let native = browser_with(NativeBackendConfig {
+        page_memory_bytes: 0,
+        ..NativeBackendConfig::default()
+    });
+    let tab = open(&native, "long", LONG_TEXT);
+    let shown = text(&native, &tab);
+    assert!(shown.contains("static text all of it"), "{shown}");
+    let page = native.extract(&tab, None).expect("extract");
+    assert_eq!(page.notice, None);
 }
 
 /// A library whose function is big enough to be offered and compiles on its

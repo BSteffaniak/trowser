@@ -133,6 +133,11 @@ pub struct NativeBackendConfig {
     pub limits: FetchLimits,
     /// How tabs are isolated.
     pub isolation: IsolationMode,
+    /// Most bytes one page and its frames may hold outside their script heap
+    /// (documents, canvases, decoded images, blobs; not layout or styles): a
+    /// page that exceeds it stops running scripts and keeps its last render,
+    /// and markup past it is left out. `0` sets no limit.
+    pub page_memory_bytes: u64,
     /// Whether page scripts run (when built with `native-scripts` or
     /// `native-scripts-quickjs`).
     pub scripts: bool,
@@ -151,6 +156,7 @@ impl Default for NativeBackendConfig {
         Self {
             limits: FetchLimits::default(),
             isolation: IsolationMode::Thread,
+            page_memory_bytes: ResourceLimits::DEFAULT_PAGE_MEMORY_BYTES,
             scripts: true,
             script_limits: ScriptLimits::default(),
             subresources: SubresourcePolicy::default(),
@@ -187,6 +193,11 @@ impl Default for ScriptLimits {
             code_cache_bytes: Self::DEFAULT_CODE_CACHE_BYTES,
         }
     }
+}
+
+/// The engine's form of a configured memory bound (`0` sets no limit).
+const fn memory_bound(bytes: u64) -> u64 {
+    if bytes == 0 { u64::MAX } else { bytes }
 }
 
 /// How a committed document changes the tab's history.
@@ -289,10 +300,8 @@ impl NativeBrowser {
             },
             limits: ResourceLimits {
                 max_asset_bytes: config.limits.max_bytes,
-                script_memory_bytes: match config.script_limits.memory_bytes {
-                    0 => u64::MAX,
-                    bytes => bytes,
-                },
+                script_memory_bytes: memory_bound(config.script_limits.memory_bytes),
+                page_memory_bytes: memory_bound(config.page_memory_bytes),
                 script_turn_ms: u64::try_from(config.script_limits.turn.as_millis())
                     .unwrap_or(u64::MAX),
                 ..ResourceLimits::default()
