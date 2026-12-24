@@ -2378,6 +2378,7 @@ dependencies = [
  "tokio",
  "trowser_config",
  "trowser_ipc",
+ "trowser_session_models",
 ]
 
 [[package]]
@@ -2443,6 +2444,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "trowser_browser",
  "trowser_browser_cdp",
  "trowser_browser_native",
  "trowser_config",

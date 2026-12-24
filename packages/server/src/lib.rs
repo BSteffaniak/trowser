@@ -6,6 +6,7 @@
 
 mod lifecycle;
 mod loading;
+mod settle;
 mod visual;
 mod windows;
 
@@ -348,6 +349,8 @@ pub struct TrowserServer {
     session_file: SessionFile,
     /// Wakes the visual-mode timer ticker; it is started on first use.
     ticker: Arc<visual::VisualTicker>,
+    /// Ends the wait for a page that settles when its tab closes.
+    closing: settle::Closing,
 }
 
 impl TrowserServer {
@@ -368,6 +371,7 @@ impl TrowserServer {
             lifecycle: Lifecycle::default(),
             session_file: SessionFile::default(),
             ticker: Arc::default(),
+            closing: settle::Closing::default(),
         }
     }
 
@@ -487,6 +491,10 @@ impl TrowserServer {
             }
             request @ Request::VisualRevealMatch { .. } => self.reveal_request(request).await,
             Request::Print { tab_id, settings } => self.handle_print(tab_id, settings).await,
+            Request::Settle {
+                tab_id,
+                max_wait_ms,
+            } => self.handle_settle(tab_id, max_wait_ms).await,
         }
     }
 
@@ -854,6 +862,7 @@ impl TrowserServer {
                 .await
                 .map_or(Response::Ok, |tab_id| Response::Opened { tab_id });
         }
+        self.closing.announce(&tab_id);
         self.forget_windows(&tab_id).await;
         self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
 

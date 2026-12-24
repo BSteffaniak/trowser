@@ -35,6 +35,7 @@ pub async fn run_print(
         }
         None => None,
     };
+    crate::settle(&client, tab_id.clone()).await?;
     let mut settings = match args.paper {
         PaperArg::A4 => PrintSettings::a4(CELL.0, CELL.1),
         PaperArg::Letter => PrintSettings::letter(CELL.0, CELL.1),

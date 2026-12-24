@@ -10,6 +10,7 @@ use trowser_render::SemanticPage;
 use trowser_session_models::TabId;
 
 pub mod inspect;
+pub mod settle;
 
 pub use inspect::{
     DEFAULT_STYLE_PROPERTIES, InspectRequest, InspectedElement, InspectedNode, PageInspection,

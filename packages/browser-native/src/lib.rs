@@ -752,6 +752,16 @@ impl NativeBrowser {
         self.host.tick(tab)
     }
 
+    /// How long until `tab` next needs a [`Self::tick`] (see
+    /// [`TabHost::next_wake`]). Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn next_wake(&self, tab: &TabId) -> Result<Option<Duration>, NativeError> {
+        self.host.next_wake(tab)
+    }
+
     /// Tell `tab`'s scripts the tab is hidden (in the background) or shown (see
     /// [`TabHost::set_hidden`]). Blocks on the document worker.
     ///

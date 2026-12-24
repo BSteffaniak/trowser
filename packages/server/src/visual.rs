@@ -32,6 +32,15 @@ pub struct VisualBase {
     pub focus: Option<NodeId>,
 }
 
+/// What running a tab's due timers did.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Tick {
+    /// Whether the page changed.
+    pub changed: bool,
+    /// How long until the document is due again, if it is.
+    pub next_wake: Option<Duration>,
+}
+
 /// How long a visual request keeps the daemon ticking its tab's timers.
 /// Clients poll at most [`MAX_POLL`] apart while the document has timers,
 /// so the lease outlives the gap between polls.
@@ -687,9 +696,14 @@ impl TrowserServer {
     /// Run `tab_id`'s due timers, remember what they asked for, and return
     /// how long until the document is due again.
     async fn tick_tab(&self, tab_id: &TabId) -> TabResult<Option<Duration>> {
+        Ok(self.tick(tab_id).await?.next_wake)
+    }
+
+    /// Run `tab_id`'s due timers and remember what they asked for.
+    pub(crate) async fn tick(&self, tab_id: &TabId) -> TabResult<Tick> {
         let native = self.native_browser().await?;
         if !native.has_tab(tab_id) {
-            return Ok(None);
+            return Ok(Tick::default());
         }
         let tab = tab_id.clone();
         let outcome = run_blocking(move || native.tick(&tab)).await?;
@@ -703,7 +717,10 @@ impl TrowserServer {
         // Messages to linked tabs go now; the rest waits for the tab's next visual request.
         self.route_window_activations(tab_id, outcome.activations, 0)
             .await;
-        Ok(outcome.next_wake)
+        Ok(Tick {
+            changed: outcome.changed,
+            next_wake: outcome.next_wake,
+        })
     }
 
     /// Navigations timers requested since the last request, carried out

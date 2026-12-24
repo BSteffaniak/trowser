@@ -75,7 +75,7 @@ impl Lifecycle {
     }
 
     /// Waits until the daemon stops.
-    async fn stopped(&self) {
+    pub async fn stopped(&self) {
         // (The sender lives as long as `self`.)
         let _ = self.stopping.subscribe().wait_for(|stop| *stop).await;
     }

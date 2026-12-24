@@ -30,8 +30,9 @@ pub use visual::{
 /// [`Request::Print`] and [`Response::Printed`]. Version 12 added patched bands
 /// ([`BandUpdate::Patch`]) and header lists patched from the base frame
 /// ([`HeaderPatch`]). Version 13 added windowed visual frames
-/// ([`ViewportHint::scroll_row`]).
-pub const PROTOCOL_VERSION: u16 = 13;
+/// ([`ViewportHint::scroll_row`]). Version 14 added [`Request::Settle`] and
+/// [`Response::Settled`]; an older daemon drops the connection that asks.
+pub const PROTOCOL_VERSION: u16 = 14;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +259,27 @@ pub enum Request {
         url: String,
         viewport: Option<ViewportHint>,
     },
+    /// Lets a tab (the active one without `tab_id`) do the work its page put
+    /// off until after its load (timers, animation frames), so the next
+    /// [`Request::Snapshot`] or [`Request::Print`] reads what that rendered.
+    /// Waits about `max_wait_ms` at most (the daemon has a bound of its own),
+    /// and not at all for a page with nothing due. Answered with
+    /// [`Response::Settled`].
+    Settle {
+        tab_id: Option<TabId>,
+        max_wait_ms: u32,
+    },
+}
+
+/// How [`Request::Settle`] left the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettleState {
+    /// It has nothing more to do now, or what it does changes nothing.
+    Settled,
+    /// Its time was up while it still had work.
+    Running,
+    /// The tab's backend cannot tell; nothing was waited for.
+    Unsupported,
 }
 
 /// Server response sent to a client request.
@@ -283,6 +305,8 @@ pub enum Response {
     Visual(Box<VisualUpdate>),
     /// A tab laid out for print: its pages.
     Printed { pages: Vec<PrintedPage> },
+    /// How a tab settled, and how long that took.
+    Settled { state: SettleState, waited_ms: u32 },
 }
 
 /// How to print a tab ([`Request::Print`]): the page box `@page` rules fall back to,
@@ -574,6 +598,33 @@ mod tests {
                 } else {
                     base.clone()
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn settling_round_trips_with_bmux_codec() {
+        for tab_id in [None, Some(trowser_session_models::TabId::new("tab-3"))] {
+            let request = Request::Settle {
+                tab_id,
+                max_wait_ms: 1000,
+            };
+            let encoded = encode_request(&request).expect("encode request");
+            assert_eq!(decode_request(&encoded).expect("decode request"), request);
+        }
+        for state in [
+            crate::SettleState::Settled,
+            crate::SettleState::Running,
+            crate::SettleState::Unsupported,
+        ] {
+            let response = Response::Settled {
+                state,
+                waited_ms: 250,
+            };
+            let encoded = encode_response(&response).expect("encode response");
+            assert_eq!(
+                decode_response(&encoded).expect("decode response"),
+                response
             );
         }
     }

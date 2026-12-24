@@ -46,6 +46,12 @@ cargo run -p trowser_cli -- print ./page.html --paper letter > page.txt
 cargo run -p trowser_cli -- print ./page.html --format png --out page --scale 150
 ```
 
+On the native backend both commands let the page settle first: work due within 100 ms of the
+load or of the work before it (timers, animation frames, so a React app's first render) runs,
+for about a second at most and not at all when nothing is due. A page that never stops changing
+is read as it is then, with a note on standard error. A redirect a page's timer asks for is not
+followed: the page that asks for it is printed.
+
 ### Native backend
 
 Tabs run on trowser's own engine by default: `bmux_html`'s owned native engine

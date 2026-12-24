@@ -7,7 +7,8 @@
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use trowser_config::ConfigPaths;
-use trowser_ipc::{Request, Response};
+use trowser_ipc::{Request, Response, SettleState};
+use trowser_session_models::TabId;
 
 /// Client-side errors.
 #[derive(Debug, Error)]
@@ -75,7 +76,46 @@ impl TrowserClient {
             .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))?
     }
 
+    /// Lets a tab (the active one without `tab_id`) settle for about `max_wait_ms` at most
+    /// ([`Request::Settle`]). `None`: the daemon dropped the connection without a word of an
+    /// answer, as one older than the request does; the page can be read as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when connecting, encoding, writing, reading, or decoding fails.
+    pub async fn settle(
+        &self,
+        tab_id: Option<TabId>,
+        max_wait_ms: u32,
+    ) -> ClientResult<Option<SettleState>> {
+        let request = Request::Settle {
+            tab_id,
+            max_wait_ms,
+        };
+        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.exchange(&request))
+            .await
+            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))??;
+        match answer {
+            None => Ok(None),
+            Some(Response::Settled { state, .. }) => Ok(Some(state)),
+            Some(Response::Error { message }) => Err(ClientError::Server(message)),
+            Some(unexpected) => Err(ClientError::Server(format!(
+                "unexpected settle response: {unexpected:?}"
+            ))),
+        }
+    }
+
     async fn send_inner(&self, request: &Request) -> ClientResult<Response> {
+        match self.exchange(request).await? {
+            Some(Response::Error { message }) => Err(ClientError::Server(message)),
+            Some(response) => Ok(response),
+            None => Err(ClientError::Io(std::io::ErrorKind::UnexpectedEof.into())),
+        }
+    }
+
+    /// Sends `request` and returns the answer; `None` when the daemon closed the connection
+    /// before the first byte of one.
+    async fn exchange(&self, request: &Request) -> ClientResult<Option<Response>> {
         let endpoint = self
             .paths
             .server_socket_path()
@@ -90,11 +130,7 @@ impl TrowserClient {
                     source,
                 })?;
             write_message(&mut stream, request).await?;
-            let response: Response = read_message(&mut stream).await?;
-            if let Response::Error { message } = response {
-                return Err(ClientError::Server(message));
-            }
-            Ok(response)
+            read_message(&mut stream).await
         }
         #[cfg(not(unix))]
         {
@@ -122,15 +158,22 @@ where
     Ok(())
 }
 
+/// Reads a message; `None` when the stream ends before its first byte.
 #[cfg(unix)]
-async fn read_message<T>(stream: &mut tokio::net::UnixStream) -> ClientResult<T>
+async fn read_message<T>(stream: &mut tokio::net::UnixStream) -> ClientResult<Option<T>>
 where
     T: serde::de::DeserializeOwned,
 {
     let mut len = [0_u8; 4];
-    stream.read_exact(&mut len).await?;
+    let read = stream.read(&mut len).await?;
+    if read == 0 {
+        return Ok(None);
+    }
+    stream.read_exact(&mut len[read..]).await?;
     let len = u32::from_be_bytes(len) as usize;
     let mut bytes = vec![0_u8; len];
     stream.read_exact(&mut bytes).await?;
-    bmux_codec::from_bytes(&bytes).map_err(ClientError::from)
+    bmux_codec::from_bytes(&bytes)
+        .map(Some)
+        .map_err(ClientError::from)
 }

@@ -17,7 +17,7 @@ use trowser_cli_schema::{
 };
 use trowser_client::{ClientError, TrowserClient};
 use trowser_config::{BackendSelection, ConfigPaths, TROWSER_DAEMON_READY_FILE_ENV, TrowserConfig};
-use trowser_ipc::{BackendPreference, Request, Response, ServerStatus, ViewportHint};
+use trowser_ipc::{BackendPreference, Request, Response, ServerStatus, SettleState, ViewportHint};
 use trowser_server::{STOP_TIMEOUT, TrowserServer};
 use trowser_session_models::ActionId;
 use trowser_terminal::{RenderMode, TerminalRenderOptions, render_plain_text};
@@ -29,6 +29,9 @@ mod trace;
 /// How long the end of the process waits for blocking work, such as a page that keeps its
 /// thread busy.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
+
+/// How long a page that is read once may go on rendering after its load.
+const SETTLE_MS: u32 = 1000;
 
 /// Runs the trowser CLI to its end and returns the exit code.
 ///
@@ -191,6 +194,7 @@ async fn run_open(
     let Response::Opened { tab_id } = opened else {
         anyhow::bail!("unexpected open response: {opened:?}");
     };
+    settle(&client, Some(tab_id.clone())).await?;
 
     let snapshot = client
         .send(&Request::Snapshot {
@@ -203,6 +207,18 @@ async fn run_open(
     };
     print_page(config, &page, json)?;
     Ok(0)
+}
+
+/// Lets a page finish rendering before it is read once. A page that never does is read as it
+/// is; one on a backend or a daemon that cannot tell, too.
+async fn settle(
+    client: &TrowserClient,
+    tab_id: Option<trowser_session_models::TabId>,
+) -> Result<()> {
+    if client.settle(tab_id, SETTLE_MS).await? == Some(SettleState::Running) {
+        eprintln!("note: the page keeps changing; this is how it looks now");
+    }
+    Ok(())
 }
 
 async fn run_follow(

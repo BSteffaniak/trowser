@@ -233,6 +233,15 @@ pub trait TabHost: Send + Sync {
     /// * The tab has no document, or the engine has crashed.
     fn tick(&self, tab: &TabId) -> Result<TickOutcome, NativeError>;
 
+    /// How long until `tab`'s document next needs a [`Self::tick`]; `None`
+    /// when nothing is scheduled, as in a page without scripts and in one
+    /// whose scripts were stopped at a bound.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn next_wake(&self, tab: &TabId) -> Result<Option<Duration>, NativeError>;
+
     /// The pixels of `island` (of `tab`'s latest layout) drawn at `size`
     /// (scaled down to the page's island pixel bound), with a content hash.
     /// Pixels are cached per document: images are drawn once per size;
@@ -338,6 +347,17 @@ struct HostedTab {
     revision: AtomicU64,
     /// Island pixels drawn for this document.
     rasters: Mutex<BTreeMap<(IslandId, PixelSize), CachedRaster>>,
+}
+
+impl HostedTab {
+    /// How long until the document next needs a tick.
+    fn next_wake(&self) -> Result<Option<Duration>, NativeError> {
+        let wake = self
+            .document
+            .next_wake()
+            .map_err(|error| engine_error(&error))?;
+        Ok(wake.map(|wake| wake.saturating_sub(self.loaded.elapsed())))
+    }
 }
 
 /// Pixels drawn for one island at one size.
@@ -668,11 +688,7 @@ impl TabHost for ThreadTabHost {
             .document
             .take_activations()
             .map_err(|error| engine_error(&error))?;
-        let next_wake = hosted
-            .document
-            .next_wake()
-            .map_err(|error| engine_error(&error))?
-            .map(|wake| wake.saturating_sub(hosted.loaded.elapsed()));
+        let next_wake = hosted.next_wake()?;
         if !dirty.is_clean() {
             hosted.revision.fetch_add(1, Ordering::Relaxed);
         }
@@ -681,6 +697,10 @@ impl TabHost for ThreadTabHost {
             activations,
             next_wake,
         })
+    }
+
+    fn next_wake(&self, tab: &TabId) -> Result<Option<Duration>, NativeError> {
+        self.tab(tab)?.next_wake()
     }
 
     fn set_hidden(&self, tab: &TabId, hidden: bool) -> Result<(), NativeError> {
