@@ -1,0 +1,59 @@
+name: Release Build
+
+# Builds the default `speed` release flavour (profile-guided; packages/flavour) on Linux with
+# the flake's toolchain, fails if the profile cannot be trained or the build did not apply
+# it, and keeps the binary as a workflow artifact. Nothing is published.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  speed:
+    name: Build the speed flavour (x86_64 Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Free disk space
+        shell: bash
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build trowser as the speed flavour (strict)
+        shell: bash
+        run: |
+          nix develop --command cargo run --locked -p trowser_flavour -- \
+            --flavour speed --strict --install dist/trowser
+
+      - name: Check the profile was applied
+        shell: bash
+        run: |
+          nix develop --command cargo run --locked -q -p trowser_flavour -- check speed dist/trowser
+          version="$(dist/trowser --version)"
+          echo "$version"
+          case "$version" in
+            *"(speed, bmux_js)") ;;
+            *) echo "expected a speed build on bmux_js, got: $version" >&2; exit 1 ;;
+          esac
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trowser-x86_64-linux-speed
+          path: dist/trowser
+          if-no-files-found: error
