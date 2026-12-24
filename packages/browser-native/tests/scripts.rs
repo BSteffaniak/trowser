@@ -12,6 +12,7 @@ use trowser_browser_native::{
     ContentKind, FetchedDocument, HistoryMode, NativeBackendConfig, NativeBrowser, ScriptLimits,
     SubresourcePolicy,
 };
+use trowser_render::{BlockKind, SemanticViewport, runs_text};
 use trowser_session_models::TabId;
 
 fn browser(script_limits: ScriptLimits) -> NativeBrowser {
@@ -141,4 +142,47 @@ fn a_tab_sent_to_the_background_offers_what_it_compiled() {
     assert!(!native.offer_code(&back).expect("offer"));
     assert!(native.offer_code(&front).expect("offer"));
     assert!(!native.offer_code(&front).expect("offer again"));
+}
+
+/// Trees far deeper than the page thread's stack are walked for the semantic page too.
+#[test]
+fn deep_trees_are_extracted() {
+    let native = browser(ScriptLimits::default());
+    for (name, levels, make) in [
+        ("blocks", 5_000, "document.createElement('div')"),
+        (
+            "labels",
+            40_000,
+            "Object.assign(document.createElement('label'), { htmlFor: 'i' })",
+        ),
+        (
+            "contents",
+            40_000,
+            "Object.assign(document.createElement('span'), { style: 'display: contents' })",
+        ),
+    ] {
+        let html = format!(
+            "<p>before</p><div hidden><input id=i></div><div id=host></div><p>after</p>\
+             <script>let at = document.getElementById('host'); \
+             for (let i = 0; i < {levels}; i++) {{ const e = {make}; at.append(e, ' '); at = e }} \
+             at.textContent = 'deep'</script>"
+        );
+        let tab = open(&native, name, &html);
+        let page = native
+            .extract(&tab, Some(SemanticViewport::from_terminal_cells(60, 20)))
+            .expect("extract");
+        let shown: String = page
+            .blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                BlockKind::Paragraph { runs } => Some(runs_text(runs)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            shown.contains("before") && shown.contains("after"),
+            "{name}: {shown}"
+        );
+        assert!(native.close_tab(&tab));
+    }
 }

@@ -820,23 +820,30 @@ impl Walker<'_> {
     }
 
     fn is_block_level(&mut self, node: NodeId) -> bool {
+        self.own_block_level(node)
+            .unwrap_or_else(|| self.contains_block_level(node))
+    }
+
+    /// Whether `node` is block level itself; `None` for `display: contents`, where what is
+    /// inside tells.
+    fn own_block_level(&mut self, node: NodeId) -> Option<bool> {
         let tag = self.tag(node);
         if BLOCK_TAGS.contains(&tag.as_str()) || matches!(tag.as_str(), "li" | "dt" | "dd") {
-            return true;
+            return Some(true);
         }
         if self.is_control(node) {
-            return !self.is_inline_level(node);
+            return Some(!self.is_inline_level(node));
         }
         if matches!(tag.as_str(), "img" | "picture") {
-            return self.is_big_image(node);
+            return Some(self.is_big_image(node));
         }
         if MEDIA.contains(&tag.as_str()) {
-            return true;
+            return Some(true);
         }
         if self.style(node).display == "contents" {
-            return self.contains_block_level(node);
+            return None;
         }
-        !self.is_inline_level(node)
+        Some(!self.is_inline_level(node))
     }
 
     /// Whether `node` has content of its own (not an empty decorative box).
@@ -850,10 +857,20 @@ impl Walker<'_> {
                 .is_empty()
     }
 
+    /// Whether `node` has a block-level child with content, looking through
+    /// `display: contents` (with a list, as those nest to any depth).
     fn contains_block_level(&mut self, node: NodeId) -> bool {
-        for child in self.element_children(node) {
-            if !self.hidden(child) && self.is_block_level(child) && self.has_content(child) {
-                return true;
+        let mut waiting = vec![node];
+        while let Some(at) = waiting.pop() {
+            for child in self.element_children(at) {
+                if self.hidden(child) {
+                    continue;
+                }
+                match self.own_block_level(child) {
+                    Some(true) if self.has_content(child) => return true,
+                    Some(_) => {}
+                    None => waiting.push(child),
+                }
             }
         }
         false
@@ -927,8 +944,12 @@ impl Walker<'_> {
             && let Some(control) = self.label_control(node)
             && !self.hidden(control)
         {
+            let child_ctx = Ctx {
+                depth: ctx.depth + 1,
+                ..ctx.clone()
+            };
             for child in self.element_children(node) {
-                self.collect_inline(child, flags, link, acc, ctx);
+                self.collect_inline(child, flags, link, acc, &child_ctx);
             }
             return;
         }
