@@ -65,7 +65,13 @@ async fn run() -> Result<u8> {
         config.browser.backend = selection;
     }
 
-    match cli.command.unwrap_or(Command::Interactive) {
+    let command = cli.command.unwrap_or(Command::Interactive);
+    // Whoever owns the runtime directory could listen there in the daemon's place. (These two
+    // only tell what is where.)
+    if !matches!(command, Command::Paths | Command::Doctor) {
+        paths.claim_runtime_dir()?;
+    }
+    match command {
         Command::Open {
             url,
             non_interactive,
@@ -678,6 +684,7 @@ async fn run_server(command: &ServerCommand, paths: &ConfigPaths, json: bool) ->
             if !foreground {
                 return run_server_start_background(paths, json).await;
             }
+            refuse_beside_older_daemon(paths).await?;
             if json {
                 println!(
                     "{}",
@@ -758,6 +765,7 @@ fn remove_stale_runtime_files(paths: &ConfigPaths) -> Result<()> {
 }
 
 async fn run_server_start_background(paths: &ConfigPaths, json: bool) -> Result<u8> {
+    refuse_beside_older_daemon(paths).await?;
     remove_stale_socket(paths)?;
     trowser_private_files::create_dir_all(&paths.runtime_dir())?;
     trowser_private_files::create_dir_all(&paths.log_dir())?;
@@ -846,8 +854,47 @@ enum StopOutcome {
     NotRunning,
 }
 
+/// The paths of a daemon that an older version started in the runtime directory it had, if one
+/// answers there.
+async fn older_daemon(paths: &ConfigPaths) -> Option<ConfigPaths> {
+    #[cfg(unix)]
+    {
+        let older = paths.older_runtime()?;
+        let answer = TrowserClient::new(older.clone())
+            .send(&Request::Status)
+            .await;
+        (!matches!(answer, Err(ClientError::Connect { .. }))).then_some(older)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = paths;
+        None
+    }
+}
+
+/// Fails while a daemon of an older version runs: a second one would write the same session and
+/// want the same Chromium profile.
+async fn refuse_beside_older_daemon(paths: &ConfigPaths) -> Result<()> {
+    if let Some(older) = older_daemon(paths).await {
+        anyhow::bail!(
+            "a daemon of an older trowser still runs in {}; stop it with `trowser server stop`",
+            older.runtime_dir().display()
+        );
+    }
+    Ok(())
+}
+
 async fn run_server_stop(paths: &ConfigPaths, json: bool) -> Result<()> {
-    let outcome = request_shutdown_or_terminate(paths).await?;
+    let outcome = match older_daemon(paths).await {
+        Some(older) => {
+            let outcome = request_shutdown_or_terminate(&older).await?;
+            if paths.server_socket_path().exists() {
+                request_shutdown_or_terminate(paths).await?;
+            }
+            outcome
+        }
+        None => request_shutdown_or_terminate(paths).await?,
+    };
     if json {
         println!(
             "{}",
@@ -1064,7 +1111,19 @@ fn daemon_process_matches(command: &str) -> bool {
 
 async fn run_status(paths: &ConfigPaths, json: bool) -> Result<u8> {
     let client = TrowserClient::new(paths.clone());
-    let response = client.send(&Request::Status).await?;
+    let older = older_daemon(paths).await;
+    if let Some(older) = &older {
+        eprintln!(
+            "note: a daemon of an older trowser runs in {}; `trowser server stop` stops it",
+            older.runtime_dir().display()
+        );
+    }
+    let response = match (client.send(&Request::Status).await, older) {
+        (Err(ClientError::Connect { .. }), Some(older)) => {
+            TrowserClient::new(older).send(&Request::Status).await?
+        }
+        (response, _) => response?,
+    };
     let Response::Status(status) = response else {
         anyhow::bail!("unexpected status response: {response:?}");
     };

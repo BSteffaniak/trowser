@@ -45,6 +45,11 @@ pub enum ConfigError {
         /// TOML parse error.
         source: toml::de::Error,
     },
+    /// The runtime directory may be somebody else's.
+    #[error(
+        "the runtime directory {0}; remove it, or set XDG_RUNTIME_DIR or TROWSER_RUNTIME_DIR to a directory of your own"
+    )]
+    RuntimeDir(std::io::Error),
 }
 
 /// Result alias for config operations.
@@ -591,6 +596,7 @@ mod tests {
             state_dir: root.join("state"),
             log_dir: root.join("log"),
             runtime_name: "default".to_string(),
+            shared_root: None,
         };
         assert_eq!(
             paths.profile_state_dir("work"),
@@ -612,6 +618,9 @@ pub struct ConfigPaths {
     state_dir: PathBuf,
     log_dir: PathBuf,
     runtime_name: String,
+    /// The directory of ours among everybody's temporary files that holds `runtime_dir`, when
+    /// the environment names no place for it.
+    shared_root: Option<PathBuf>,
 }
 
 impl ConfigPaths {
@@ -624,8 +633,12 @@ impl ConfigPaths {
             .unwrap_or_else(|| "default".to_string());
 
         let config_dir = env_path(TROWSER_CONFIG_DIR_ENV).unwrap_or_else(default_config_dir);
-        let runtime_dir = env_path(TROWSER_RUNTIME_DIR_ENV)
-            .unwrap_or_else(default_runtime_dir)
+        let chosen = env_path(TROWSER_RUNTIME_DIR_ENV)
+            .or_else(|| env_path("XDG_RUNTIME_DIR").map(|directory| directory.join("trowser")));
+        let shared_root = chosen.is_none().then(shared_runtime_root);
+        let runtime_dir = chosen
+            .or_else(|| shared_root.clone())
+            .unwrap_or_default()
             .join(&runtime_name);
         let data_dir = env_path(TROWSER_DATA_DIR_ENV).unwrap_or_else(default_data_dir);
         let state_dir = env_path(TROWSER_STATE_DIR_ENV).unwrap_or_else(default_state_dir);
@@ -638,6 +651,7 @@ impl ConfigPaths {
             state_dir,
             log_dir,
             runtime_name,
+            shared_root,
         }
     }
 
@@ -655,7 +669,40 @@ impl ConfigPaths {
             log_dir: state_dir.join("logs"),
             state_dir,
             runtime_name,
+            shared_root: None,
         }
+    }
+
+    /// Makes sure that the runtime directory is not somebody else's: call it before using
+    /// anything in there. Only one among everybody's temporary files is looked at (and
+    /// created), not one that the environment names.
+    ///
+    /// # Errors
+    ///
+    /// * It is not a directory that this user owns and nobody else can enter.
+    pub fn claim_runtime_dir(&self) -> Result<(), ConfigError> {
+        self.shared_root.as_ref().map_or(Ok(()), |root| {
+            trowser_private_files::claim_dir(root).map_err(ConfigError::RuntimeDir)
+        })
+    }
+
+    /// The paths with the runtime directory that earlier versions used in place of
+    /// this one, if this user has one: a daemon may still run there.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn older_runtime(&self) -> Option<Self> {
+        self.shared_root.as_ref()?;
+        let root = std::env::temp_dir().join("trowser");
+        let runtime_dir = root.join(&self.runtime_name);
+        // Anybody could have made it.
+        [&root, &runtime_dir]
+            .iter()
+            .all(|directory| trowser_private_files::is_own_dir(directory))
+            .then(|| Self {
+                runtime_dir,
+                shared_root: None,
+                ..self.clone()
+            })
     }
 
     /// Returns the selected runtime name.
@@ -766,8 +813,12 @@ fn default_state_dir() -> PathBuf {
         .join("trowser")
 }
 
-fn default_runtime_dir() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map_or_else(std::env::temp_dir, PathBuf::from)
-        .join("trowser")
+/// Where the runtime directory goes without a word from the environment. (With a short name:
+/// a socket's path has little room.)
+fn shared_runtime_root() -> PathBuf {
+    #[cfg(unix)]
+    let name = format!("trowser-{}", trowser_private_files::user_id());
+    #[cfg(not(unix))]
+    let name = "trowser";
+    std::env::temp_dir().join(name)
 }

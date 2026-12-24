@@ -2393,6 +2393,7 @@ dependencies = [
  "serde",
  "thiserror",
  "toml",
+ "trowser_private_files",
 ]
 
 [[package]]
@@ -2433,6 +2434,9 @@ dependencies = [
 [[package]]
 name = "trowser_private_files"
 version = "0.0.1-alpha.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "trowser_render"

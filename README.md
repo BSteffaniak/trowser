@@ -123,6 +123,14 @@ Unix), in the directories that `trowser paths` prints:
 
 Directories that existed before keep the access they have.
 
+The daemon's socket is in the runtime directory: `TROWSER_RUNTIME_DIR`, else
+`trowser` in `XDG_RUNTIME_DIR`, both used as they are. Without either it is
+`trowser-<uid>` among the temporary files (`/tmp`), where others could have put
+something of that name: trowser creates it for you only, and refuses one that is
+a symbolic link, belongs to someone else or lets others in. Earlier versions
+used `/tmp/trowser` there. If a daemon of theirs still runs, `trowser status`
+says so, `trowser server stop` stops it, and no second one starts beside it.
+
 Per-site overrides for `auto` (a host also matches its subdomains; the most
 specific entry wins):
 

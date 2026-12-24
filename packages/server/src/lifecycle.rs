@@ -261,6 +261,9 @@ impl TrowserServer {
     /// Returns an error if the local IPC listener cannot be created or accepts fail.
     pub async fn run_foreground(&self) -> ServerResult<()> {
         let socket_path = self.paths.server_socket_path();
+        self.paths
+            .claim_runtime_dir()
+            .map_err(std::io::Error::other)?;
         let listener = bind_private(&socket_path)?;
         let pid_path = self.paths.daemon_pid_path();
         write_pid_file(&pid_path)?;
