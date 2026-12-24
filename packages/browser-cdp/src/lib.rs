@@ -31,9 +31,12 @@ mod extract;
 mod inspect;
 mod keyring;
 mod sending;
+mod settle;
 
 use extract::PreviewCache;
 use sending::Sending;
+pub use settle::TabSettling;
+use settle::{Mark, Requests};
 use trowser_session_models::{ActionId, TabId};
 
 /// Configuration for the Chromium/CDP backend.
@@ -543,6 +546,8 @@ struct CdpPage {
     viewport: Option<SemanticViewport>,
     previews: PreviewCache,
     sending: Sending,
+    /// What the page had done when it was last read.
+    mark: Option<Mark>,
 }
 
 impl CdpPage {
@@ -556,6 +561,8 @@ impl CdpPage {
         cdp.call("Page.enable", json!({})).await?;
         cdp.call("Runtime.enable", json!({})).await?;
         cdp.call("Accessibility.enable", json!({})).await?;
+        cdp.call("Performance.enable", json!({})).await?;
+        cdp.call("Network.enable", json!({})).await?;
         configure_resource_policy(&mut cdp, resource_policy).await?;
         Ok(Self {
             target_id: target.id,
@@ -563,6 +570,7 @@ impl CdpPage {
             viewport: None,
             previews: PreviewCache::default(),
             sending,
+            mark: None,
         })
     }
 
@@ -591,19 +599,16 @@ impl CdpPage {
     }
 
     async fn navigate(&mut self, url: &str) -> CdpResult<SemanticPage> {
+        self.cdp.requests.clear();
         self.cdp.navigate(url, &self.sending).await?;
         self.wait_for_page_load(Duration::from_secs(15)).await;
-        self.cdp
-            .extract_semantic_page(self.viewport, &mut self.previews)
-            .await
+        self.extract().await
     }
 
     async fn reload(&mut self) -> CdpResult<SemanticPage> {
         self.cdp.call("Page.reload", json!({})).await?;
         self.wait_for_page_load(Duration::from_secs(15)).await;
-        self.cdp
-            .extract_semantic_page(self.viewport, &mut self.previews)
-            .await
+        self.extract().await
     }
 
     async fn back(&mut self) -> CdpResult<SemanticPage> {
@@ -626,9 +631,7 @@ impl CdpPage {
                 }),
             )
             .await?;
-        self.cdp
-            .extract_semantic_page(self.viewport, &mut self.previews)
-            .await
+        self.extract().await
     }
 
     async fn activate_action(&mut self, action_id: &ActionId) -> CdpResult<SemanticPage> {
@@ -636,9 +639,7 @@ impl CdpPage {
             CdpActionOutcome::Navigate(url) => self.navigate(&url).await,
             CdpActionOutcome::Clicked => {
                 self.wait_for_page_load(Duration::from_secs(2)).await;
-                self.cdp
-                    .extract_semantic_page(self.viewport, &mut self.previews)
-                    .await
+                self.extract().await
             }
         }
     }
@@ -651,9 +652,7 @@ impl CdpPage {
         let _ = self
             .run_action(&input_text_action_js(action_id, text)?)
             .await?;
-        self.cdp
-            .extract_semantic_page(self.viewport, &mut self.previews)
-            .await
+        self.extract().await
     }
 
     async fn run_action(&mut self, expression: &str) -> CdpResult<CdpActionOutcome> {
@@ -699,9 +698,7 @@ impl CdpPage {
             )
             .await?;
         self.wait_for_page_load(Duration::from_secs(2)).await;
-        self.cdp
-            .extract_semantic_page(self.viewport, &mut self.previews)
-            .await
+        self.extract().await
     }
 
     async fn history_entry(&mut self, offset: i64) -> CdpResult<i64> {
@@ -1069,7 +1066,6 @@ async fn configure_resource_policy(
     if blocked_urls.is_empty() {
         return Ok(());
     }
-    cdp.call("Network.enable", json!({})).await?;
     cdp.call("Network.setBlockedURLs", json!({ "urls": blocked_urls }))
         .await?;
     Ok(())
@@ -1120,12 +1116,17 @@ const CDP_CALL_TIMEOUT: Duration = Duration::from_secs(15);
 struct CdpConnection {
     socket: WsStream,
     next_id: u64,
+    requests: Requests,
 }
 
 impl CdpConnection {
     async fn connect(ws_url: &str) -> CdpResult<Self> {
         let (socket, _) = tokio_tungstenite::connect_async(ws_url).await?;
-        Ok(Self { socket, next_id: 1 })
+        Ok(Self {
+            socket,
+            next_id: 1,
+            requests: Requests::default(),
+        })
     }
 
     async fn call(&mut self, method: &str, params: Value) -> CdpResult<Value> {
@@ -1164,7 +1165,14 @@ impl CdpConnection {
     async fn receive(&mut self) -> CdpResult<CdpMessage> {
         while let Some(message) = self.socket.next().await {
             if let Message::Text(text) = message? {
-                return Ok(serde_json::from_str(&text)?);
+                let message: CdpMessage = serde_json::from_str(&text)?;
+                if let Some(method) = message.method.as_deref()
+                    && method.starts_with("Network.")
+                {
+                    let event: Value = serde_json::from_str(&text)?;
+                    self.requests.note(method, &event["params"]);
+                }
+                return Ok(message);
             }
         }
         Err(CdpError::MissingField("response"))

@@ -46,11 +46,13 @@ cargo run -p trowser_cli -- print ./page.html --paper letter > page.txt
 cargo run -p trowser_cli -- print ./page.html --format png --out page --scale 150
 ```
 
-On the native backend both commands let the page settle first: work due within 100 ms of the
+Both commands let the page settle first: work due within 100 ms of the
 load or of the work before it (timers, animation frames, so a React app's first render) runs,
 for about a second at most and not at all when nothing is due. A page that never stops changing
-is read as it is then, with a note on standard error. A redirect a page's timer asks for is not
-followed: the page that asks for it is printed.
+is read as it is then, with a note on standard error. Requests a page makes meanwhile are
+waited for, for ten seconds at most, and do not count towards the second. On Chromium, which
+does not say what is due, a page with scripts is watched for those 100 ms instead. A redirect a page's timer asks for is not
+followed on the native backend: the page that asks for it is printed.
 
 ### Native backend
 
@@ -225,10 +227,11 @@ nix develop -c cargo run -p trowser_flavour -- --flavour speed --install target/
 `trowser --version` (`trowser 0.0.1 (speed, bmux_js)`) and `trowser doctor` name the flavour
 a build became and its script engine. See `packages/flavour/README.md`.
 
-Rendering is checked two ways:
+Rendering is checked in these ways:
 
 - `packages/terminal/tests/fixtures.rs` renders the page models in `tests/fixtures/pages/*.json` (captured from the HTML fixtures beside them) and compares them with the `*.reader.txt`/`*.page.txt` snapshots. `TROWSER_UPDATE_SNAPSHOTS=1 cargo test -p trowser_terminal --test fixtures` accepts new output.
 - `packages/cli/tests/native_fixtures.rs` loads the HTML fixtures into the native backend and checks the same snapshots; where the engines legitimately differ (cell-rounded spacing, no shadow DOM) it checks `*.native.reader.txt`/`*.native.page.txt` instead. `packages/browser-native/tests/extraction.rs` compares block outlines with the CDP captures the same way (`*.native.outline.txt`).
+- `packages/cli/tests/daemon/chromium.rs` checks tabs on an installed Chromium, on a temporary profile: `TROWSER_CHROMIUM=1 cargo test -p trowser_cli --test daemon chromium`. Without the variable these tests are skipped.
 - `tests/drive/*.drive` drive the real interactive browser with [`bmux drive`](https://github.com/BSteffaniak/bmux/blob/master/docs/agent-driving.md) and fail on wrong screens or a terminal left in a bad state. After `cargo build --release`, from the repository root: `bmux drive run tests/drive/article.drive --size 100x30,60x20` (each run starts trowser through `tests/drive/fresh-profile.sh`, which gives it a new profile and runtime directory under `/tmp` and stops its daemon afterwards, so no run restores tabs another left behind). Local files open on the native engine under the default `auto` backend, so these scripts exercise it; `native.drive`, `visual.drive`, `timers.drive` and `scroll.drive` cover visual mode (typing, find, link hints, a POST form, timers running while idle, a page that scrolls inside its own containers), and `chrome.drive` (at 100x30) drives the tab strip, the omnibox, the toolbar buttons and the find bar by mouse and keyboard; `print.drive` opens the print preview (`p`: the page on paper, with `@media print` styles, page breaks and `@page` margin boxes).
 
 The native engine is also measured against Chromium with the differential harness in `packages/differential`. It loads each page through both backends and compares the DOM after scripts, computed styles, border-box geometry at 1024x768 (±1 px) and the extracted semantic blocks, matching elements by tag, `nth-of-type` and id path:

@@ -1,0 +1,290 @@
+//! Tabs on a real Chromium, with a temporary profile. These tests run with `TROWSER_CHROMIUM=1`
+//! and an installed Chromium, and pass without a look otherwise.
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::net::TcpListener;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use trowser_ipc::{Request, Response, SettleState};
+use trowser_session_models::TabId;
+
+use crate::harness::{Daemon, SOON};
+use crate::settle::{ask, output, socket};
+
+const CHROMIUM: &str = "[browser]\nbackend = \"cdp\"\nprofile = \"temporary\"\n";
+
+/// A daemon that is asked to stop when dropped: killed, it would leave its browser running.
+struct Browser(Daemon);
+
+impl Browser {
+    fn start(name: &str) -> Self {
+        Self(Daemon::start(name, CHROMIUM))
+    }
+}
+
+impl std::ops::Deref for Browser {
+    type Target = Daemon;
+
+    fn deref(&self) -> &Daemon {
+        &self.0
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let id = self.0.process.id();
+        // (Its browsers, by their parent: they have another one once it is gone.)
+        let children = std::process::Command::new("ps")
+            .args(["-o", "pid=", "--ppid", &id.to_string()])
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        self.0.signal();
+        let deadline = Instant::now() + SOON + SOON;
+        while Instant::now() < deadline && matches!(self.0.process.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left: Vec<_> = children
+            .split_whitespace()
+            .filter(|pid| Path::new("/proc").join(pid).exists())
+            .collect();
+        if !std::thread::panicking() {
+            assert!(!children.trim().is_empty(), "a browser ran");
+            assert!(left.is_empty(), "browsers left: {left:?}");
+        }
+    }
+}
+
+fn enabled() -> bool {
+    let enabled = std::env::var_os("TROWSER_CHROMIUM").is_some_and(|value| value == "1");
+    if !enabled {
+        eprintln!("skipped: set TROWSER_CHROMIUM=1 to run it");
+    }
+    enabled
+}
+
+/// Serves `pages` (name and script; `None`: a page without one), each showing "early" until its
+/// script calls `show(text)`, and "late" at `/wait/<ms>` after that time. Returns its address.
+fn site(pages: &'static [(&'static str, Option<&'static str>)]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            std::thread::spawn(move || {
+                let mut lines = BufReader::new(client.try_clone().unwrap()).lines();
+                let Some(Ok(first)) = lines.next() else {
+                    return;
+                };
+                while lines
+                    .next()
+                    .is_some_and(|line| line.is_ok_and(|line| !line.is_empty()))
+                {}
+                let path = first.split(' ').nth(1).unwrap_or_default();
+                let body = if let Some(ms) = path.strip_prefix("/wait/") {
+                    std::thread::sleep(Duration::from_millis(ms.parse().unwrap()));
+                    "late".to_string()
+                } else {
+                    let page = pages.iter().find(|(name, _)| path[1..] == **name);
+                    let script = page.and_then(|(_, script)| *script).map(|script| {
+                        format!(
+                            "<script>const show = (text) => {{ \
+                             document.getElementById('out').textContent = text; }};{script}</script>"
+                        )
+                    });
+                    format!(
+                        "<!doctype html><title>x</title><p id=out>early</p>{}",
+                        script.unwrap_or_default()
+                    )
+                };
+                let _ = write!(
+                    client,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    root
+}
+
+/// What `open --non-interactive` prints and notes, and how long it takes.
+fn read(daemon: &Daemon, url: &str) -> (String, String, Duration) {
+    let started = Instant::now();
+    let (text, note) = output(daemon, &["open", "--non-interactive", url]);
+    (text, note, started.elapsed())
+}
+
+fn settle(daemon: &Daemon, tab: usize, max_wait_ms: u32) -> (SettleState, u32) {
+    let request = Request::Settle {
+        tab_id: Some(TabId::new(format!("tab-{tab}"))),
+        max_wait_ms,
+    };
+    match ask(&socket(&daemon.root), &request) {
+        Some(Response::Settled { state, waited_ms }) => (state, waited_ms),
+        answer => panic!("{answer:?}"),
+    }
+}
+
+#[test]
+fn what_a_page_renders_after_its_load_is_read() {
+    if !enabled() {
+        return;
+    }
+    let root = site(&[
+        ("t50", Some("setTimeout(() => show('late'), 50);")),
+        (
+            "chain",
+            Some("setTimeout(() => setTimeout(() => show('late'), 60), 60);"),
+        ),
+        (
+            "frames",
+            Some("requestAnimationFrame(() => requestAnimationFrame(() => show('late')));"),
+        ),
+        // 200 and 800 ms after the load, by work due sooner.
+        (
+            "t200",
+            Some("setTimeout(() => { show('1'); setTimeout(() => show('late'), 100); }, 80);"),
+        ),
+        (
+            "t800",
+            Some(
+                "let n = 0; const step = () => { show('step'); if (++n < 10) \
+                 setTimeout(step, 80); else show('late'); }; setTimeout(step, 80);",
+            ),
+        ),
+        (
+            "fetch",
+            Some("fetch('/wait/300').then((answer) => answer.text()).then(show);"),
+        ),
+        // Longer than the bound for the page's own work.
+        (
+            "slow",
+            Some(
+                "setTimeout(() => fetch('/wait/1500').then((answer) => answer.text())\
+                 .then(show), 20);",
+            ),
+        ),
+        (
+            "shadow",
+            Some(
+                "const root = document.body.appendChild(document.createElement('div'))\
+                 .attachShadow({ mode: 'open' }); let n = 0; const step = () => {\
+                 root.innerHTML = '<p>step</p>'; if (++n < 6) setTimeout(step, 70);\
+                 else root.innerHTML = '<p>late</p>'; }; setTimeout(step, 70);",
+            ),
+        ),
+        (
+            "moves",
+            Some("setTimeout(() => { location.href = '/t50'; }, 30);"),
+        ),
+    ]);
+    let daemon = Browser::start("crlate");
+    for page in [
+        "t50", "chain", "frames", "t200", "t800", "fetch", "slow", "shadow", "moves",
+    ] {
+        let (text, note, _) = read(&daemon, &format!("{root}/{page}"));
+        assert!(text.contains("late"), "{page}: {text}");
+        assert_eq!(note, "", "{page}");
+    }
+}
+
+#[test]
+fn a_page_is_waited_for_within_the_bounds() {
+    if !enabled() {
+        return;
+    }
+    let root = site(&[
+        ("static", None),
+        ("quiet", Some("show('done');")),
+        ("far", Some("setTimeout(() => show('late'), 60000);")),
+        (
+            "endless",
+            Some("let n = 0; setInterval(() => show('tick ' + ++n), 20);"),
+        ),
+        ("poll", Some("setInterval(() => {}, 20);")),
+        (
+            "hangs",
+            Some("setTimeout(() => fetch('/wait/60000').then(() => show('late')), 20);"),
+        ),
+        (
+            "busy",
+            // (After the page was read at its load.)
+            Some("setTimeout(() => { show('busy'); for (;;); }, 90);"),
+        ),
+    ]);
+    let daemon = Browser::start("crbound");
+    // (The first page waits for the browser to start.)
+    read(&daemon, &format!("{root}/static"));
+    let cases = [
+        // Asked again, a page that did nothing since is settled at once, whatever it is.
+        ("static", SettleState::Settled, "early", 1),
+        ("quiet", SettleState::Settled, "done", 1),
+        ("far", SettleState::Settled, "early", 1),
+        ("poll", SettleState::Settled, "early", 1),
+        ("endless", SettleState::Running, "tick", 3),
+        ("hangs", SettleState::Running, "early", 12),
+        ("busy", SettleState::Running, "early", 12),
+    ];
+    for (index, (page, state, shown, at_most)) in cases.into_iter().enumerate() {
+        let (text, note, took) = read(&daemon, &format!("{root}/{page}"));
+        eprintln!("{page}: {took:?}");
+        assert!(text.contains(shown), "{page}: {text}");
+        let runs = state == SettleState::Running;
+        assert_eq!(note.contains("keeps changing"), runs, "{page}: {note}");
+        // (With time for a loaded machine.)
+        assert!(took < Duration::from_secs(at_most + 1), "{page}: {took:?}");
+        if page == "static" || page == "far" {
+            let (state, waited_ms) = settle(&daemon, index + 1, 9000);
+            assert_eq!(state, SettleState::Settled, "{page}");
+            assert!(waited_ms < 60, "{page}: {waited_ms} ms");
+        }
+    }
+}
+
+#[test]
+fn others_are_served_while_a_page_settles() {
+    if !enabled() {
+        return;
+    }
+    let root = site(&[
+        (
+            "endless",
+            Some("let n = 0; setInterval(() => show('tick ' + ++n), 20);"),
+        ),
+        ("static", None),
+    ]);
+    let daemon = Browser::start("crothers");
+    read(&daemon, &format!("{root}/endless"));
+    std::thread::scope(|scope| {
+        let settling = scope.spawn(|| (settle(&daemon, 0, 3000), Instant::now()));
+        std::thread::sleep(Duration::from_millis(300));
+        let (text, _, _) = read(&daemon, &format!("{root}/static"));
+        assert!(text.contains("early"), "{text}");
+        let served = Instant::now();
+        let ((state, waited_ms), settled) = settling.join().unwrap();
+        assert!(served < settled, "the other page waited");
+        // In the background since then, it runs on all the same.
+        assert_eq!(state, SettleState::Running);
+        assert!(waited_ms > 2500, "{waited_ms}");
+    });
+    // Closing a tab ends the wait for it.
+    let closed = std::thread::scope(|scope| {
+        let request = Request::Settle {
+            tab_id: Some(TabId::new("tab-0")),
+            max_wait_ms: 9000,
+        };
+        let socket = socket(&daemon.root);
+        let settling = scope.spawn(move || ask(&socket, &request));
+        output(&daemon, &["tabs", "switch", "tab-0"]);
+        std::thread::sleep(Duration::from_millis(200));
+        output(&daemon, &["tabs", "close", "tab-0"]);
+        settling.join().unwrap()
+    });
+    assert!(
+        matches!(&closed, Some(Response::Error { message }) if message.contains("closed")),
+        "{closed:?}"
+    );
+}

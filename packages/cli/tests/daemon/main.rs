@@ -2,6 +2,8 @@
 #![cfg(unix)]
 
 #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+mod chromium;
+#[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
 mod fallback;
 mod harness;
 mod own;

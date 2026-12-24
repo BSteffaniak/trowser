@@ -4,6 +4,8 @@
 //!
 //! Outside visual mode nothing ticks a native tab, so a page rendered from a timer (React
 //! renders from one) would be read before it renders. [`Settling`] says how long to go on.
+//! Chromium runs its pages by itself, but they are read at their load too, so its tabs settle
+//! by the same rule before they are read again.
 //!
 //! Navigations its timers ask for are not followed: they wait for the tab's next visual
 //! request, as a background tab's do.
@@ -22,6 +24,9 @@ use crate::{TabEngine, TabError, TabResult, TrowserServer, run_blocking};
 
 /// The longest a page is given in all, slow script turns and fetches included.
 const SETTLE_LIMIT: Duration = Duration::from_secs(10);
+
+/// When a page in Chromium is read again at the latest: [`SETTLE_LIMIT`] includes that.
+const READ_AT: Duration = Duration::from_secs(9);
 
 /// How long a page that is empty at its load may take to render something before its tab moves
 /// to Chromium: time by the clock, slow script turns and fetches included.
@@ -137,7 +142,7 @@ impl TrowserServer {
             None => {
                 return Err(TabError::Other(format!("unknown tab {}", tab.as_str())));
             }
-            Some(TabEngine::Cdp) => return Ok(SettleState::Unsupported),
+            Some(TabEngine::Cdp) => return self.settle_in_chromium(tab, max_wait).await,
             Some(TabEngine::Native) => {}
         }
         let native = self.native_awake(tab, None).await?;
@@ -147,6 +152,40 @@ impl TrowserServer {
                 return Ok(state);
             }
         }
+    }
+
+    /// Waits until `tab`'s page in Chromium has settled and reads it again if it did anything.
+    /// (Chromium runs the page; its other tabs are served between two looks at this one.)
+    async fn settle_in_chromium(&self, tab: &TabId, max_wait: Duration) -> TabResult<SettleState> {
+        let settling = (self.browser.lock().await.as_ref())
+            .and_then(|browser| browser.settling(tab, max_wait, READ_AT));
+        // (Not loaded, or it failed to.)
+        let Some(mut settling) = settling else {
+            return Ok(SettleState::Unsupported);
+        };
+        let gone = || TabError::Interrupted("Chromium was stopped".to_string());
+        let state = loop {
+            let step = (self.browser.lock().await.as_mut())
+                .ok_or_else(gone)?
+                .settle_step(tab, &mut settling)
+                .await?;
+            match step {
+                SettleStep::Settled => break SettleState::Settled,
+                SettleStep::OutOfTime => break SettleState::Running,
+                SettleStep::Wait(wait) => tokio::time::sleep(wait).await,
+            }
+        };
+        let page = (self.browser.lock().await.as_mut())
+            .ok_or_else(gone)?
+            .read_settled(tab, settling)
+            .await?;
+        if let Some(page) = page
+            && let Some(tab) = self.state.lock().await.tabs.get_mut(tab)
+            && tab.engine == TabEngine::Cdp
+        {
+            tab.update_page(page, tab.last_active_seq);
+        }
+        Ok(state)
     }
 
     /// `page` of the native `tab`, which has just loaded it. If it is empty, the page is first
