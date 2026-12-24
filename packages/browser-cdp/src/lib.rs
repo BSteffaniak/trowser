@@ -279,29 +279,30 @@ impl CdpBrowser {
         }
         let previous_devtools_port = read_devtools_port_file(&profile_path)?;
         let mut child = launch_browser(browser_binary, &profile_path, config.headless)?;
-        let stderr_task = capture_browser_stderr(&mut child);
-        let stderr = stderr_task
-            .as_ref()
-            .map_or_else(BrowserStderr::default, |capture| {
-                Arc::clone(&capture.buffer)
-            });
-        let endpoint = match wait_for_devtools(
-            &mut child,
-            &profile_path,
-            previous_devtools_port.as_deref(),
-            &stderr,
-        )
-        .await
-        {
-            Ok(endpoint) => endpoint,
-            Err(error) => {
-                terminate_child(&mut child).await;
-                if let Some(capture) = stderr_task {
-                    let _ = capture.task.await;
+        let stderr = capture_browser_stderr(&mut child);
+        let endpoint =
+            match wait_for_devtools(&mut child, &profile_path, previous_devtools_port.as_deref())
+                .await
+            {
+                Ok(endpoint) => endpoint,
+                Err(error) => {
+                    terminate_child(&mut child).await;
+                    // The exit can be seen before the text the browser wrote is read.
+                    let details = match stderr {
+                        Some(capture) => {
+                            browser_stderr_details(&drain_browser_stderr(capture).await)
+                        }
+                        None => String::new(),
+                    };
+                    return Err(match error {
+                        CdpError::DevToolsExited { status, .. } => {
+                            CdpError::DevToolsExited { status, details }
+                        }
+                        CdpError::DevToolsTimeout { .. } => CdpError::DevToolsTimeout { details },
+                        error => error,
+                    });
                 }
-                return Err(error);
-            }
-        };
+            };
         Ok(Self {
             child,
             browser_web_socket_url: endpoint.browser_web_socket_url,
@@ -797,6 +798,9 @@ fn recover_stale_profile_ownership(_profile_dir: &Path) -> CdpResult<()> {
 
 const DEVTOOLS_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 const DEVTOOLS_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Longest wait for the rest of a stopped browser's stderr: a process it started may keep
+/// it open.
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_BROWSER_STDERR_BYTES: usize = 32 * 1024;
 
 type BrowserStderr = Arc<Mutex<Vec<u8>>>;
@@ -848,6 +852,18 @@ fn capture_browser_stderr(child: &mut Child) -> Option<BrowserStderrCapture> {
         }
     });
     Some(BrowserStderrCapture { buffer, task })
+}
+
+/// What the browser wrote to stderr, read to its end within [`STDERR_DRAIN_TIMEOUT`].
+async fn drain_browser_stderr(capture: BrowserStderrCapture) -> BrowserStderr {
+    let BrowserStderrCapture { buffer, mut task } = capture;
+    if tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut task)
+        .await
+        .is_err()
+    {
+        task.abort();
+    }
+    buffer
 }
 
 const BROWSER_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -916,11 +932,12 @@ struct DevToolsEndpoint {
     browser_web_socket_url: String,
 }
 
+/// Waits for the browser's `DevTools` endpoint. The caller adds the browser's stderr to the
+/// errors, once it has been read to its end.
 async fn wait_for_devtools(
     child: &mut Child,
     profile_dir: &Path,
     previous_devtools_port: Option<&str>,
-    stderr: &BrowserStderr,
 ) -> CdpResult<DevToolsEndpoint> {
     let client = cdp_http_client()?;
     let deadline = Instant::now() + DEVTOOLS_STARTUP_TIMEOUT;
@@ -928,7 +945,7 @@ async fn wait_for_devtools(
         if let Some(status) = child.try_wait().map_err(CdpError::Launch)? {
             return Err(CdpError::DevToolsExited {
                 status,
-                details: browser_stderr_details(stderr),
+                details: String::new(),
             });
         }
         if let Some(contents) = read_devtools_port_file(profile_dir)?
@@ -948,7 +965,7 @@ async fn wait_for_devtools(
         }
         if Instant::now() >= deadline {
             return Err(CdpError::DevToolsTimeout {
-                details: browser_stderr_details(stderr),
+                details: String::new(),
             });
         }
         tokio::time::sleep(DEVTOOLS_POLL_INTERVAL).await;
@@ -1457,25 +1474,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn reports_early_browser_exit_with_bounded_stderr() {
-        use std::os::unix::fs::PermissionsExt;
         use std::time::{Duration, Instant};
 
-        let directory = tempfile::tempdir().unwrap();
-        let browser = directory.path().join("fake-chromium");
-        std::fs::write(
-            &browser,
-            "#!/bin/sh\necho 'profile is already in use' >&2\nexit 12\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
         let started = Instant::now();
-        let error = super::CdpBrowser::launch(&super::CdpBackendConfig {
-            browser_binary: Some(browser),
-            profile_dir: None,
-            ..super::CdpBackendConfig::default()
-        })
-        .await
-        .expect_err("browser should exit before DevTools is ready");
+        let error = launch_fake_browser("echo 'profile is already in use' >&2\nexit 12").await;
 
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(matches!(
@@ -1483,6 +1485,57 @@ mod tests {
             CdpError::DevToolsExited { details, .. }
                 if details.contains("profile is already in use")
         ));
+    }
+
+    /// Launches a fake browser running `script` in a temporary profile.
+    #[cfg(unix)]
+    async fn launch_fake_browser(script: &str) -> CdpError {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let browser = directory.path().join("fake-chromium");
+        std::fs::write(&browser, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::CdpBrowser::launch(&super::CdpBackendConfig {
+            browser_binary: Some(browser),
+            profile_dir: None,
+            ..super::CdpBackendConfig::default()
+        })
+        .await
+        .expect_err("browser should exit before DevTools is ready")
+    }
+
+    /// The exit is seen before the error text arrives: a descendant writes it later.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_early_exit_reports_stderr_written_after_it() {
+        let error =
+            launch_fake_browser("(sleep 0.3; echo 'profile is already in use' >&2) &\nexit 12")
+                .await;
+        assert!(
+            matches!(
+                &error,
+                CdpError::DevToolsExited { details, .. }
+                    if details.contains("profile is already in use")
+            ),
+            "{error}"
+        );
+    }
+
+    /// A descendant that keeps the browser's stderr open does not hang the launch.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_early_exit_does_not_wait_for_descendants_holding_stderr() {
+        let started = std::time::Instant::now();
+        let error = launch_fake_browser("echo 'crashed' >&2\nsleep 20 &\nexit 12").await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(
+            matches!(
+                &error,
+                CdpError::DevToolsExited { details, .. } if details.contains("crashed")
+            ),
+            "{error}"
+        );
     }
 
     #[tokio::test]
