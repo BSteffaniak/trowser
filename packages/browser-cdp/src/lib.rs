@@ -1480,11 +1480,14 @@ mod tests {
         let error = launch_fake_browser("echo 'profile is already in use' >&2\nexit 12").await;
 
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(matches!(
-            error,
-            CdpError::DevToolsExited { details, .. }
-                if details.contains("profile is already in use")
-        ));
+        assert!(
+            matches!(
+                &error,
+                CdpError::DevToolsExited { details, .. }
+                    if details.contains("profile is already in use")
+            ),
+            "{error}"
+        );
     }
 
     /// Launches a fake browser running `script` in a temporary profile.
@@ -1494,7 +1497,15 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let browser = directory.path().join("fake-chromium");
-        std::fs::write(&browser, format!("#!/bin/sh\n{script}\n")).unwrap();
+        // Another process writes it: a child some other test starts while this one has the
+        // file open for writing would keep it open, and running it would fail (`ETXTBSY`).
+        let written = std::process::Command::new("sh")
+            .args(["-c", "printf '%s' \"$1\" > \"$0\""])
+            .arg(&browser)
+            .arg(format!("#!/bin/sh\n{script}\n"))
+            .status()
+            .unwrap();
+        assert!(written.success());
         std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
         super::CdpBrowser::launch(&super::CdpBackendConfig {
             browser_binary: Some(browser),
