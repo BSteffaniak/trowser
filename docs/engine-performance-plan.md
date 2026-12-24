@@ -14,7 +14,18 @@ faster or simpler: `bmux_js`'s embedding API, `bmux_web_api`'s engine traits, an
 `bmux_paint`'s display list. Each change lands as a sequence of verified steps on master, never
 as one long-lived branch.
 
-## Where we are (2026-12-21)
+## Status (2026-12-24)
+
+- **G1 switch: done in trowser.** `bmux_js` is the default script engine. QuickJS stays an
+  opt-in build feature (`native-scripts-quickjs`) for one release cycle and is then removed.
+  bcode still uses QuickJS; its switch is a separate decision.
+- **Track B: done in trowser.** `speed`, `lean` and `plain` builds, the Nix packages and a
+  release workflow exist. The workflow has not run on GitHub yet.
+- **Still open:** what is left of the engine tracks below, new J0 baselines and cycle numbers
+  from a quiet machine, then Track T, QuickJS removal, and the full test262 corpus at the very
+  end.
+
+## Where we started (2026-12-21)
 
 | measure | QuickJS | bmux_js | ratio |
 | --- | ---: | ---: | ---: |
@@ -61,7 +72,7 @@ with the same harness. The comparison set:
 
 | engine | why it is in the set |
 | --- | --- |
-| QuickJS (rquickjs 0.15) and QuickJS-ng | the current default; the reference for small, embeddable engines |
+| QuickJS (rquickjs 0.15) and QuickJS-ng | the default until G1; the reference for small, embeddable engines |
 | Hermes (interpreter) | built for low memory and fast startup on mobile |
 | V8 `--jitless` (Ignition, through `node --jitless`) | the fastest mainstream interpreter: hand-tuned, generated machine-code handlers |
 | JavaScriptCore with JIT disabled (LLInt) | the other assembly-level interpreter |
@@ -636,7 +647,8 @@ Each lane runs as one agent, with isolated worktrees and the shared brief:
 | then | J5 | J2's code format and J1's final heap layout |
 | near the end | Track T: `bmux js` REPL and `bmux js run` | J3's embedding API |
 | after T | `bmux_ts` (TypeScript stripping) | Track T |
-| last | G1 switch, QuickJS removal, J8 | G1 numbers |
+| done | G1 switch (trowser), Track B | G1 numbers |
+| last | QuickJS removal after one release cycle, J8, full test262 | G1 switch |
 
 Every lane follows the cross-repo workflow:
 
