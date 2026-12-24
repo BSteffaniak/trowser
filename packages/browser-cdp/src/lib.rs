@@ -278,7 +278,8 @@ impl CdpBrowser {
             recover_stale_profile_ownership(&profile_path)?;
         }
         let previous_devtools_port = read_devtools_port_file(&profile_path)?;
-        let mut child = launch_browser(browser_binary, &profile_path, config.headless)?;
+        let throwaway = profile.is_some();
+        let mut child = launch_browser(browser_binary, &profile_path, throwaway, config.headless)?;
         let stderr = capture_browser_stderr(&mut child);
         let endpoint =
             match wait_for_devtools(&mut child, &profile_path, previous_devtools_port.as_deref())
@@ -822,7 +823,13 @@ struct BrowserStderrCapture {
     task: JoinHandle<std::io::Result<()>>,
 }
 
-fn launch_browser(binary: &Path, profile_dir: &Path, headless: bool) -> CdpResult<Child> {
+/// Starts `binary` on `profile_dir`; `throwaway`: the profile is deleted with the browser.
+fn launch_browser(
+    binary: &Path,
+    profile_dir: &Path,
+    throwaway: bool,
+    headless: bool,
+) -> CdpResult<Child> {
     let mut command = Command::new(binary);
     command
         .arg("--remote-debugging-port=0")
@@ -840,6 +847,13 @@ fn launch_browser(binary: &Path, profile_dir: &Path, headless: bool) -> CdpResul
 
     if headless {
         command.arg("--headless=new").arg("--disable-gpu");
+    }
+    // Chromium asks the desktop's keyring for the key of its cookies, and sends no request
+    // until it answers: with a locked keyring, none at all. Cookies that go with the profile
+    // need no such key. (Not for a kept profile: Chromium deletes the cookies it had encrypted
+    // with the keyring's key when it is started without the keyring.)
+    if throwaway {
+        command.arg("--password-store=basic");
     }
 
     command.spawn().map_err(CdpError::Launch)
@@ -1505,6 +1519,15 @@ mod tests {
     /// Launches a fake browser running `script` in a temporary profile.
     #[cfg(unix)]
     async fn launch_fake_browser(script: &str) -> CdpError {
+        launch_fake_browser_on(script, None).await
+    }
+
+    /// Launches a fake browser running `script` on `profile_dir` (`None`: a temporary one).
+    #[cfg(unix)]
+    async fn launch_fake_browser_on(
+        script: &str,
+        profile_dir: Option<std::path::PathBuf>,
+    ) -> CdpError {
         use std::os::unix::fs::PermissionsExt;
 
         let directory = tempfile::tempdir().unwrap();
@@ -1521,11 +1544,29 @@ mod tests {
         std::fs::set_permissions(&browser, std::fs::Permissions::from_mode(0o755)).unwrap();
         super::CdpBrowser::launch(&super::CdpBackendConfig {
             browser_binary: Some(browser),
-            profile_dir: None,
+            profile_dir,
             ..super::CdpBackendConfig::default()
         })
         .await
         .expect_err("browser should exit before DevTools is ready")
+    }
+
+    /// A temporary profile does not wait for the desktop's keyring; a kept one still uses it,
+    /// or its cookies would be lost.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_a_temporary_profile_does_without_the_keyring() {
+        let arguments = "echo \"$@\" >&2\nexit 12";
+        let temporary = launch_fake_browser(arguments).await.to_string();
+        assert!(temporary.contains("--password-store=basic"), "{temporary}");
+        let directory = tempfile::tempdir().unwrap();
+        let kept = launch_fake_browser_on(arguments, Some(directory.path().join("kept")))
+            .await
+            .to_string();
+        assert!(
+            kept.contains("--user-data-dir=") && !kept.contains("--password-store"),
+            "{kept}"
+        );
     }
 
     /// The exit is seen before the error text arrives: a descendant writes it later.
