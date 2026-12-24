@@ -2,15 +2,17 @@
 # every grapheme stands upright in a row of its own, `vertical-rl` lines from right
 # to left, and the horizontal text around the box stays on its rows.
 #
-#   bmux drive run tests/drive/vertical.drive --size 100x30
+#   bmux drive run tests/drive/vertical.drive --size 100x30,60x20
 start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser --backend native open tests/drive/pages/vertical.html
 wait --text 'Vertical drive' --timeout 60
 wait --text 'Visual|◧' --timeout 30
 expect --text 'Horizontal text above the vertical box.'
-expect --text 'Horizontal text below.'
 expect --text '縦'
 expect --text '段'
 expect --no-text '縦書き'
+# Below the fold on a short terminal.
+press G
+wait --text 'Horizontal text below.' --timeout 30
 press q
 wait --exit
 expect --exit-code 0
