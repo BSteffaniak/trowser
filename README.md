@@ -75,7 +75,7 @@ command with `--backend auto|native|cdp` or in the config file:
   When Chromium cannot show such an empty page either, it stays on the native
   engine with a notice that says why; reloading it (`r`, `trowser reload`) tries
   Chromium again. A Chromium that sends no requests, as with a locked keyring, is
-  recognized in three seconds and pages stop moving there by themselves; a
+  recognized in six seconds and pages stop moving there by themselves; a
   reload starts a new one, so unlocking the keyring needs no new daemon.
   Builds without the native engine use Chromium for everything but local files.
 - `native` and `cdp` force a backend and never fall back.

@@ -19,8 +19,9 @@ use tokio::time::Instant;
 
 use super::{CDP_CALL_TIMEOUT, CdpConnection, CdpError, CdpResult};
 
-/// How long a Chromium may take to say that it has its cookies.
-const STUCK_AFTER: Duration = Duration::from_secs(3);
+/// How long a Chromium that needs the keyring may take to say that it has its cookies. (One that
+/// has just started on a busy machine can take more than 3 s.)
+const LOCKED_AFTER: Duration = Duration::from_secs(6);
 
 /// What is known about a browser's requests, shared by its pages.
 #[derive(Debug, Clone)]
@@ -72,6 +73,16 @@ impl Sending {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
     }
 
+    /// How long the browser may take to say that it has its cookies. Without the keyring there is
+    /// nothing it is known to wait for: it gets as long as for anything else.
+    const fn stuck_after(&self) -> Duration {
+        if self.uses_keyring {
+            LOCKED_AFTER
+        } else {
+            CDP_CALL_TIMEOUT
+        }
+    }
+
     pub fn is_stuck(&self) -> bool {
         self.get() == State::Stuck
     }
@@ -102,11 +113,16 @@ impl CdpConnection {
         let asked = json!({ "urls": ["http://trowser.invalid/"] });
         let cookies = self.send("Network.getCookies", asked).await?;
         let navigation = self.send("Page.navigate", params).await?;
-        let mut limit = STUCK_AFTER;
+        let mut sends = false;
         loop {
+            let limit = if sends {
+                CDP_CALL_TIMEOUT
+            } else {
+                sending.stuck_after()
+            };
             let message = match tokio::time::timeout_at(started + limit, self.receive()).await {
                 Ok(message) => message?,
-                Err(_) if limit == STUCK_AFTER => {
+                Err(_) if !sends => {
                     sending.set(State::Stuck);
                     return Err(sending.error());
                 }
@@ -115,7 +131,7 @@ impl CdpConnection {
             if message.id == Some(cookies) {
                 // (An error is an answer as well.)
                 sending.set(State::Sends);
-                limit = CDP_CALL_TIMEOUT;
+                sends = true;
             } else if message.id == Some(navigation) {
                 // (From the cache, perhaps: that says nothing about requests.)
                 return message.into_result("Page.navigate").map(|_: Value| ());
@@ -133,8 +149,8 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::Message;
 
-    use super::super::{CdpConnection, CdpError};
-    use super::{Sending, needs_a_request};
+    use super::super::{CDP_CALL_TIMEOUT, CdpConnection, CdpError};
+    use super::{LOCKED_AFTER, Sending, needs_a_request};
 
     /// How a stand-in for Chromium answers, in milliseconds after the question (`None`: never).
     #[derive(Clone, Copy)]
@@ -199,16 +215,13 @@ mod tests {
         );
         assert!(sending.is_stuck());
         let took = started.elapsed();
-        assert!(
-            took >= Duration::from_secs(3) && took < Duration::from_secs(10),
-            "{took:?}"
-        );
+        assert!(took >= LOCKED_AFTER && took < CDP_CALL_TIMEOUT, "{took:?}");
 
         // Slower than the bound, but the browser says that it is not to blame. That it was
         // stuck before does not matter.
         let mut slow = connect(Browser {
             cookies: Some(10),
-            navigation: Some(4000),
+            navigation: Some(7000),
         })
         .await;
         slow.navigate("https://slow.test/", &sending).await.unwrap();
@@ -221,6 +234,19 @@ mod tests {
         })
         .await;
         silent.navigate("http://a.test/", &sending).await.unwrap();
+        assert!(!sending.is_stuck());
+    }
+
+    #[tokio::test]
+    async fn a_busy_browser_is_not_taken_for_stuck() {
+        // (Longer than one that needs the keyring may take.)
+        let sending = Sending::new(false);
+        let mut busy = connect(Browser {
+            cookies: Some(7000),
+            navigation: Some(7100),
+        })
+        .await;
+        busy.navigate("http://a.test/", &sending).await.unwrap();
         assert!(!sending.is_stuck());
     }
 
@@ -239,7 +265,7 @@ mod tests {
             .unwrap();
         assert!(!sending.is_stuck());
         let slow = Browser {
-            navigation: Some(3500),
+            navigation: Some(6500),
             ..browser
         };
         for url in ["about:blank", "data:text/html,x", "file:///x.html"] {
