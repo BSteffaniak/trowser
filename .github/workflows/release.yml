@@ -41,6 +41,14 @@ jobs:
           nix develop --command cargo run --locked -p trowser_flavour -- \
             --flavour speed --strict --install dist/trowser
 
+      # A build in the flake's shell asks for the loader and the libraries in the Nix store,
+      # which other systems do not have.
+      - name: Make the binary run without Nix
+        shell: bash
+        run: |
+          nix shell --inputs-from . nixpkgs#patchelf --command patchelf \
+            --set-interpreter /lib64/ld-linux-x86-64.so.2 --remove-rpath dist/trowser
+
       - name: Check the profile was applied
         shell: bash
         run: |
@@ -51,6 +59,21 @@ jobs:
             *"(speed, bmux_js)") ;;
             *) echo "expected a speed build on bmux_js, got: $version" >&2; exit 1 ;;
           esac
+
+      - name: Open a page on systems without Nix
+        shell: bash
+        run: |
+          cat > page.html <<'EOF'
+          <h1>Shown</h1><script>document.body.append(String(6 * 7))</script>
+          EOF
+          for image in ubuntu:24.04 debian:12-slim; do
+            echo "== $image"
+            docker run --rm --network none -v "$PWD/dist/trowser:/t/trowser:ro" \
+              -v "$PWD/page.html:/t/page.html:ro" -e HOME=/tmp "$image" \
+              /t/trowser --backend native open --non-interactive /t/page.html | tee shown.txt
+            grep -qx 'Shown' shown.txt
+            grep -qx '42' shown.txt
+          done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
