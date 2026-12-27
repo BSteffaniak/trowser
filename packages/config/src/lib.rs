@@ -297,8 +297,13 @@ impl Default for ResourcePolicyConfig {
 pub struct NetworkConfig {
     /// Redirects followed per navigation.
     pub max_redirects: usize,
-    /// Seconds one navigation may take, redirects and body included.
+    /// Seconds one navigation may take, redirects and body included. It is the limit of the
+    /// images, styles and scripts of a page, too.
     pub timeout_secs: u64,
+    /// Seconds the response to a page's `fetch()` or `XMLHttpRequest` may take to begin; its
+    /// body may last. Pages whose server answers once it has news (long polling) need more
+    /// than others.
+    pub script_request_timeout_secs: u64,
     /// Seconds connecting (TCP and TLS) may take.
     pub connect_timeout_secs: u64,
     /// Largest response body accepted, in bytes.
@@ -312,6 +317,7 @@ impl Default for NetworkConfig {
         Self {
             max_redirects: 10,
             timeout_secs: 30,
+            script_request_timeout_secs: 300,
             connect_timeout_secs: 10,
             max_response_bytes: 16 * 1024 * 1024,
             user_agent: None,
@@ -518,6 +524,7 @@ mod tests {
         assert_eq!(config.browser.isolation, IsolationConfig::Process);
         assert_eq!(config.network.max_redirects, 3);
         assert_eq!(config.network.timeout_secs, 5);
+        assert_eq!(config.network.script_request_timeout_secs, 300);
         assert_eq!(
             config.network.max_response_bytes,
             NetworkConfig::default().max_response_bytes

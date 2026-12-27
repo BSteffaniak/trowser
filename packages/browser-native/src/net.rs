@@ -201,16 +201,15 @@ impl HttpTransport {
         NetworkError,
     > {
         let client = self.inner.client.clone().map_err(transport_error)?;
-        let timeout = self.timeout(&request);
+        let timeout = at_most(self.inner.limits.timeout, &request);
         let max_bytes = self.inner.limits.max_bytes;
         Ok(within(timeout, send(client, request, max_bytes)))
     }
+}
 
-    /// The time `request` has.
-    fn timeout(&self, request: &HttpRequest) -> Duration {
-        let limit = self.inner.limits.timeout;
-        request.timeout.map_or(limit, |timeout| timeout.min(limit))
-    }
+/// `limit`, or the time `request` has if that is shorter.
+fn at_most(limit: Duration, request: &HttpRequest) -> Duration {
+    request.timeout.map_or(limit, |timeout| timeout.min(limit))
 }
 
 fn transport_error(message: String) -> NetworkError {
@@ -355,7 +354,7 @@ impl StreamingTransport for HttpTransport {
     fn open(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpResponse, NetworkError>> {
         let opened = self.runtime().and_then(|runtime| {
             let client = self.inner.client.clone().map_err(transport_error)?;
-            let timeout = self.timeout(&request);
+            let timeout = at_most(self.inner.limits.script_request_timeout, &request);
             let (head_tx, head) = oneshot::channel();
             let (pieces_tx, pieces) = bounded::channel(PIECES_AHEAD);
             let task = (runtime.handle).spawn(stream(client, request, timeout, head_tx, pieces_tx));
@@ -662,7 +661,8 @@ impl CookieStore for ProfileCookies {
 fn fetch_limits(limits: &FetchLimits) -> bmux_html::fetch::FetchLimits {
     bmux_html::fetch::FetchLimits {
         max_body_bytes: Some(limits.max_bytes),
-        timeout: Some(limits.timeout),
+        // (The transport knows which of the two is for a request.)
+        timeout: Some(limits.timeout.max(limits.script_request_timeout)),
         max_concurrent: MAX_CONCURRENT_EXCHANGES,
         max_redirects: u32::try_from(limits.max_redirects).unwrap_or(u32::MAX),
     }

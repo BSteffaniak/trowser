@@ -182,7 +182,7 @@ fn a_response_wakes_the_host_without_a_tick() {
 #[test]
 fn only_the_head_has_to_come_in_time() {
     let limits = FetchLimits {
-        timeout: Duration::from_millis(400),
+        script_request_timeout: Duration::from_millis(400),
         ..FetchLimits::default()
     };
     let page = Page::with(
@@ -205,6 +205,42 @@ fn only_the_head_has_to_come_in_time() {
     std::thread::sleep(Duration::from_millis(500));
     chunk(&mut slow, "still here");
     page.wait_for("still here");
+}
+
+/// Servers that answer once they have news take longer than a page load may, but not longer
+/// than the page itself allows.
+#[test]
+fn a_server_may_hold_a_request_back() {
+    let limits = FetchLimits {
+        timeout: Duration::from_millis(400),
+        ..FetchLimits::default()
+    };
+    let page = Page::with(
+        "fetch('news').then((r) => r.text()).then(log);
+         fetch('own', { signal: AbortSignal.timeout(100) }).catch((e) => log(e.name));
+         const xhr = new XMLHttpRequest();
+         xhr.open('GET', 'xhr');
+         xhr.timeout = 100;
+         xhr.ontimeout = () => log('timeout');
+         xhr.send();",
+        limits,
+    );
+    let requests: Vec<_> = (0..3)
+        .map(|_| page.requests.recv_timeout(PATIENCE).unwrap())
+        .collect();
+    page.wait_for("TimeoutError");
+    page.wait_for("|timeout");
+    std::thread::sleep(Duration::from_millis(600));
+    for (path, mut stream) in requests {
+        if path == "/news" {
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nnews")
+                .unwrap();
+            page.wait_for("|news");
+        } else {
+            assert!(is_closed(&mut stream), "{path}");
+        }
+    }
 }
 
 #[test]

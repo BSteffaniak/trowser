@@ -1928,6 +1928,9 @@ impl TrowserServer {
             limits: FetchLimits {
                 max_redirects: network.max_redirects,
                 timeout: Duration::from_secs(network.timeout_secs.max(1)),
+                script_request_timeout: Duration::from_secs(
+                    network.script_request_timeout_secs.max(1),
+                ),
                 connect_timeout: Duration::from_secs(network.connect_timeout_secs.max(1)),
                 max_bytes: network.max_response_bytes,
                 user_agent: network.user_agent.clone().unwrap_or(defaults.user_agent),

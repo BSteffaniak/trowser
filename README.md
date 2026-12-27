@@ -97,6 +97,7 @@ native_scripts = true
 [network]              # limits for native-backend fetches
 max_redirects = 10
 timeout_secs = 30
+script_request_timeout_secs = 300 # until the response to a page's fetch() begins; pages can ask for less
 connect_timeout_secs = 10
 max_response_bytes = 16777216
 

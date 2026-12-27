@@ -31,6 +31,8 @@ pub struct FetchLimits {
     pub max_redirects: usize,
     /// Deadline for one navigation: connecting, every redirect and the body.
     pub timeout: Duration,
+    /// Deadline for the head of a response that a script gets while it comes.
+    pub script_request_timeout: Duration,
     /// Deadline for establishing one connection (TCP and TLS).
     pub connect_timeout: Duration,
     /// Largest document body accepted, in bytes.
@@ -44,6 +46,7 @@ impl Default for FetchLimits {
         Self {
             max_redirects: 10,
             timeout: Duration::from_secs(30),
+            script_request_timeout: Duration::from_secs(300),
             connect_timeout: Duration::from_secs(10),
             max_bytes: 16 * 1024 * 1024,
             user_agent: concat!("trowser/", env!("CARGO_PKG_VERSION")).to_string(),
