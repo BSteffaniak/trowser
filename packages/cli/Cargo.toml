@@ -65,6 +65,7 @@ trowser_terminal = { workspace = true }
 # The native fixture snapshots run the real engine.
 trowser_browser_native = { workspace = true, features = ["native-engine"] }
 # A stand-in for Chromium's DevTools server.
+tokio             = { workspace = true, features = ["io-util", "net"] }
 tokio-tungstenite = { workspace = true }
 
 [features]

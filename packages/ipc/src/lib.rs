@@ -32,8 +32,10 @@ pub use visual::{
 /// ([`HeaderPatch`]). Version 13 added windowed visual frames
 /// ([`ViewportHint::scroll_row`]). Version 14 added [`Request::Settle`] and
 /// [`Response::Settled`]; an older daemon drops the connection that asks. Version 15 added
-/// [`SemanticPage::notice`] and [`SemanticPage::failed`].
-pub const PROTOCOL_VERSION: u16 = 15;
+/// [`SemanticPage::notice`] and [`SemanticPage::failed`]. Version 16 added
+/// [`Request::VisualWait`]; an older daemon drops the connection that asks, and its clients ask
+/// for frames after [`VisualUpdate::wake_ms`] as before.
+pub const PROTOCOL_VERSION: u16 = 16;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +272,16 @@ pub enum Request {
         tab_id: Option<TabId>,
         max_wait_ms: u32,
     },
+    /// Waits until a client that shows `frame` (`VisualFrame::generation`) of a tab in visual
+    /// mode should ask for the next one: the tab changed, its timers are due, or it is no longer
+    /// the active one. Answered with [`Response::Ok`], after about `max_wait_ms` at the latest
+    /// (the daemon has a bound of its own). A client asks this in place of waiting for
+    /// [`VisualUpdate::wake_ms`]; it gives up by closing the connection.
+    VisualWait {
+        tab_id: TabId,
+        frame: u64,
+        max_wait_ms: u32,
+    },
 }
 
 /// How [`Request::Settle`] left the page.
@@ -484,6 +496,11 @@ mod tests {
         use bmux_html_models::{CellPoint, InputEvent, Modifiers, NodeId};
         let viewport = super::ViewportHint::from_terminal_cells(80, 22);
         for request in [
+            Request::VisualWait {
+                tab_id: trowser_session_models::TabId::new("tab-3"),
+                frame: 9,
+                max_wait_ms: 20_000,
+            },
             Request::VisualSnapshot {
                 viewport,
                 base: None,

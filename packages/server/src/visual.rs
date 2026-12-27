@@ -21,6 +21,8 @@ use trowser_session_models::TabId;
 
 use crate::{ServerState, TabEngine, TabError, TabResult, TrowserServer, run_blocking};
 
+pub mod news;
+
 /// The frame last sent for a tab, which the next frame may be a delta of.
 #[derive(Debug, Clone)]
 pub struct VisualBase {
@@ -160,6 +162,7 @@ impl TrowserServer {
             self.visual_update(&tab_id, viewport, base, result).await
         }
         .await;
+        self.ticker.wake();
         visual_response(result)
     }
 
@@ -185,6 +188,7 @@ impl TrowserServer {
                 })
                 .await?
             };
+            self.state.lock().await.tab_changed(&tab_id);
             let result = InputResult {
                 find: Some(find),
                 images,
@@ -194,6 +198,7 @@ impl TrowserServer {
             self.visual_update(&tab_id, viewport, base, result).await
         }
         .await;
+        self.ticker.wake();
         visual_response(result)
     }
 
@@ -317,6 +322,7 @@ impl TrowserServer {
             self.visual_update(&tab_id, viewport, base, result).await
         }
         .await;
+        self.ticker.wake();
         visual_response(result)
     }
 
@@ -461,6 +467,7 @@ impl TrowserServer {
         mut result: InputResult,
     ) -> TabResult<VisualUpdate> {
         let native = self.native_awake(tab_id, None).await?;
+        let generation = self.state.lock().await.begin_frame();
         // Catch up on timers due since the last tick, then lay out.
         let find = result.find.clone().filter(|query| !query.is_empty());
         let (tick, snapshot, moved, found) = {
@@ -494,13 +501,18 @@ impl TrowserServer {
         };
         let mut state = self.state.lock().await;
         // A layout that stopped below the view goes on at the next frame.
-        let wake_ms = if snapshot.pending {
-            Some(poll_after(Duration::ZERO))
+        let next_wake = if snapshot.pending {
+            Some(Duration::ZERO)
         } else {
-            settle_wake(&state, tab_id, tick.next_wake, tick.network)
+            tick.next_wake
         };
+        let wake_ms = settle_wake(&state, tab_id, next_wake, tick.network);
+        let due = next_frame(&state, tab_id, next_wake);
+        state.news.set_due(tab_id, due);
+        if tick.changed {
+            state.frame_changed(tab_id, generation);
+        }
         follow_moved_location(&mut state, tab_id, moved, snapshot.title.as_deref());
-        state.next_visual_generation = state.next_visual_generation.saturating_add(1);
         if !tick.activations.is_empty() {
             state
                 .visual_pending
@@ -514,7 +526,6 @@ impl TrowserServer {
                 result.notice = tab.untold_notice(result.navigated);
             }
         }
-        let generation = state.next_visual_generation;
         let previous = state.visual.get(tab_id);
         let frame = VisualFrame::delta(
             &snapshot,
@@ -572,7 +583,9 @@ impl TrowserServer {
     }
 
     pub(crate) async fn forget_visual(&self, tab_id: &TabId) {
-        self.state.lock().await.visual.remove(tab_id);
+        let mut state = self.state.lock().await;
+        state.visual.remove(tab_id);
+        state.tab_changed(tab_id);
     }
 
     async fn mark_semantic_stale(&self, tab_id: &TabId) {
@@ -580,11 +593,13 @@ impl TrowserServer {
         if let Some(tab) = state.tabs.get_mut(tab_id) {
             tab.semantic_stale = true;
         }
+        state.tab_changed(tab_id);
     }
 }
 
 impl VisualTicker {
-    /// Looks at the shown tab now: something came for a page's scripts.
+    /// Looks at the shown tab now: something came for a page's scripts, or a client's request
+    /// is done with it.
     pub(crate) fn wake(&self) {
         self.wake.notify_one();
     }
@@ -592,7 +607,8 @@ impl VisualTicker {
 
 impl TrowserServer {
     /// Keep ticking `tab_id` for [`TICK_LEASE`], starting the ticker on
-    /// first use.
+    /// first use. The caller wakes the ticker once it is done with the tab: until then the
+    /// request looks after its timers.
     async fn renew_tick_lease(&self, tab_id: &TabId) {
         self.state.lock().await.visual_focus = Some(VisualFocus {
             tab: tab_id.clone(),
@@ -606,7 +622,6 @@ impl TrowserServer {
             self.lifecycle
                 .spawn(async move { server.run_background_ticker().await });
         }
-        self.ticker.wake.notify_one();
     }
 
     /// The tab to tick now: the focused visual tab while its lease holds
@@ -722,6 +737,9 @@ impl TrowserServer {
         let tab = tab_id.clone();
         let outcome = run_blocking(move || native.tick(&tab)).await?;
         let mut state = self.state.lock().await;
+        if outcome.changed || !outcome.activations.is_empty() {
+            state.tab_changed(tab_id);
+        }
         if let Some(tab) = state.tabs.get_mut(tab_id) {
             tab.ticked(outcome.changed, outcome.notice);
         }
@@ -818,15 +836,34 @@ fn settle_wake(
     } else {
         Some(next_wake.map_or(NETWORK_POLL, |wake| wake.min(NETWORK_POLL)))
     };
-    let settling = state
-        .visual_settle
-        .get(tab_id)
-        .is_some_and(|until| Instant::now() < *until);
+    let settling = is_settling(state, tab_id);
     match (next_wake.map(poll_after), settling) {
         (Some(wake), true) => Some(wake.min(poll_after(MIN_POLL))),
         (None, true) => Some(poll_after(MIN_POLL)),
         (wake, false) => wake,
     }
+}
+
+/// When `tab_id`'s next frame is due if nothing comes from the network, for a client that waits
+/// in the daemon ([`trowser_ipc::Request::VisualWait`]).
+fn next_frame(
+    state: &ServerState,
+    tab_id: &TabId,
+    next_wake: Option<Duration>,
+) -> Option<Duration> {
+    if is_settling(state, tab_id) {
+        Some(MIN_POLL)
+    } else {
+        next_wake.map(|wake| wake.max(MIN_POLL))
+    }
+}
+
+/// Whether input came for `tab_id` a moment ago.
+fn is_settling(state: &ServerState, tab_id: &TabId) -> bool {
+    state
+        .visual_settle
+        .get(tab_id)
+        .is_some_and(|until| Instant::now() < *until)
 }
 
 /// Record a URL a script moved `tab_id` to in place (a single-page app's
@@ -1597,6 +1634,165 @@ mod native_tests {
             ),
             "{settled:?}"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A client that waits hears of a change at once and of nothing else: neither of time that
+    /// passes nor of the frames another client takes.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    #[tokio::test]
+    async fn clients_wait_for_news() {
+        use std::time::{Duration, Instant};
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (server, dir) = native_server(
+            "visual-wait",
+            &format!(
+                "<title>Chat</title><input id=i><p id=c>waiting</p><script>\
+                 fetch('http://{address}/chat').then(async (response) => {{\
+                   const {{ value }} = await response.body.getReader().read();\
+                   document.getElementById('c').textContent = new TextDecoder().decode(value);\
+                   setTimeout(() => {{ document.title = 'Later'; }}, 700);\
+                 }});</script>"
+            ),
+            true,
+        )
+        .await;
+        let take = async || {
+            let request = Request::VisualSnapshot {
+                viewport: ViewportHint::from_terminal_cells(60, 20),
+                base: None,
+                find: None,
+                images: None,
+            };
+            visual(&server, request).await
+        };
+        let wait = |frame: u64, max_wait_ms: u32| {
+            let server = server.clone();
+            tokio::spawn(async move {
+                let start = Instant::now();
+                let request = Request::VisualWait {
+                    tab_id: TabId::new("tab-0"),
+                    frame,
+                    max_wait_ms,
+                };
+                assert_eq!(server.handle_request(request).await, Response::Ok);
+                start.elapsed()
+            })
+        };
+
+        // (The page starts its script with its first layout.)
+        take().await;
+        let mut chat = answer(&listener, "transfer-encoding: chunked").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let first = take().await.frame.generation;
+        let waits = wait(first, 20_000);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let second = take().await;
+        assert!(second.wake_ms.is_some_and(|wake| wake <= 250), "{second:?}");
+        assert!(wait(second.frame.generation, 600).await.unwrap() >= Duration::from_millis(600));
+        assert!(!waits.is_finished());
+
+        // A change ends every wait, those for outdated frames that begin later too.
+        chat.write_all(b"4\r\nnews\r\n").await.unwrap();
+        assert!(waits.await.unwrap() < Duration::from_secs(5));
+        assert!(wait(second.frame.generation, 20_000).await.unwrap() < Duration::from_secs(1));
+        let frame = take().await;
+        assert!(format!("{frame:?}").contains("news"), "{frame:?}");
+
+        // A timer that is due ends one, too.
+        let timed = wait(frame.frame.generation, 20_000).await.unwrap();
+        assert!(timed < Duration::from_secs(3), "{timed:?}");
+
+        // So does a tab that goes away; and a frame of another daemon is worth nothing.
+        let mut last = take().await.frame.generation;
+        while wait(last, 400).await.unwrap() < Duration::from_millis(400) {
+            last = take().await.frame.generation;
+        }
+        let waits = wait(last, 20_000);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!waits.is_finished());
+        assert!(wait(last + 50, 20_000).await.unwrap() < Duration::from_secs(1));
+        server.close_native_document(&TabId::new("tab-0")).await;
+        assert!(waits.await.unwrap() < Duration::from_secs(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Input of one client is news for all that wait.
+    #[tokio::test]
+    async fn input_is_news_for_other_clients() {
+        use std::time::{Duration, Instant};
+
+        let (server, dir) = native_server("visual-wait-input", "<input><p>x</p>", false).await;
+        let request = Request::VisualSnapshot {
+            viewport: ViewportHint::from_terminal_cells(60, 20),
+            base: None,
+            find: None,
+            images: None,
+        };
+        let frame = visual(&server, request).await.frame.generation;
+        let waits: Vec<_> = (0..3)
+            .map(|_| {
+                let server = server.clone();
+                tokio::spawn(async move {
+                    let tab = TabId::new("tab-0");
+                    let limit = Duration::from_secs(20);
+                    server.handle_visual_wait(&tab, frame, limit).await
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(waits.iter().all(|wait| !wait.is_finished()));
+        let typed = [
+            InputEvent::FocusStep { backwards: false },
+            InputEvent::Text {
+                text: "abc".to_string(),
+            },
+        ];
+        let viewport = ViewportHint::from_terminal_cells(60, 20);
+        // The clients that wait do not hold the input up.
+        let start = Instant::now();
+        let shown = visual(&server, frame_request(&typed, viewport, frame)).await;
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(format!("{shown:?}").contains("abc"), "{shown:?}");
+        for wait in waits {
+            tokio::time::timeout(Duration::from_secs(2), wait)
+                .await
+                .expect("the wait ends")
+                .unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A client that closes its connection waits no longer.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_wait_ends_with_its_connection() {
+        use std::time::Duration;
+
+        let (server, dir) = native_server("visual-wait-closed", "<p>x</p>", false).await;
+        let request = Request::VisualSnapshot {
+            viewport: ViewportHint::from_terminal_cells(60, 20),
+            base: None,
+            find: None,
+            images: None,
+        };
+        let frame = visual(&server, request).await.frame.generation;
+        let (mut client, daemon) = tokio::net::UnixStream::pair().unwrap();
+        let request = Request::VisualWait {
+            tab_id: TabId::new("tab-0"),
+            frame,
+            max_wait_ms: 20_000,
+        };
+        crate::write_message(&mut client, &request).await.unwrap();
+        let answering = tokio::spawn(async move { server.handle_stream(daemon).await.is_ok() });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!answering.is_finished());
+        drop(client);
+        let ended = tokio::time::timeout(Duration::from_secs(2), answering).await;
+        assert!(ended.expect("the wait ends").unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

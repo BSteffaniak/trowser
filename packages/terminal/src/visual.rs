@@ -101,6 +101,8 @@ impl PageMatch {
 /// A visual frame the daemon answered with, already applied to its base.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualLoaded {
+    /// The tab it shows.
+    pub tab: trowser_session_models::TabId,
     /// The layout and its frame id.
     pub base: VisualBase,
     /// Rows the frame moved from the frame it was built against.
@@ -123,7 +125,7 @@ pub struct VisualLoaded {
     /// Matches of the search query sent with the request.
     pub matches: Vec<PageMatch>,
     /// The document has timers scheduled: ask for the next frame after
-    /// this long.
+    /// this long, or once the daemon says so.
     pub wake: Option<std::time::Duration>,
     /// Pixels of the islands the request asked for.
     pub rasters: Vec<IslandPixels>,

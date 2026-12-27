@@ -349,6 +349,8 @@ struct ServerState {
     /// The visual frame last sent per native tab.
     visual: BTreeMap<TabId, visual::VisualBase>,
     next_visual_generation: u64,
+    /// What clients wait for that show a tab in visual mode.
+    news: visual::news::News,
     /// The native tab a client shows in visual mode, whose timers and
     /// animation frames the daemon keeps running while it is active.
     visual_focus: Option<visual::VisualFocus>,
@@ -390,6 +392,7 @@ impl ServerState {
                 TabEntry::awake_from_page(page, seq, engine.unwrap_or(TabEngine::Cdp)),
             );
         }
+        self.tab_changed(&tab_id);
         self.active_tab = Some(tab_id);
     }
 }
@@ -469,7 +472,12 @@ impl TrowserServer {
     #[cfg(unix)]
     async fn handle_stream(&self, mut stream: tokio::net::UnixStream) -> ServerResult<()> {
         let request: Request = read_message(&mut stream).await?;
-        let response = self.handle_request(request).await;
+        let waits = matches!(request, Request::VisualWait { .. });
+        let response = tokio::select! {
+            response = self.handle_request(request) => response,
+            // A client that no longer wants to know closes the connection.
+            () = closed(&stream), if waits => return Ok(()),
+        };
         write_message(&mut stream, &response).await
     }
 
@@ -557,6 +565,14 @@ impl TrowserServer {
                 tab_id,
                 max_wait_ms,
             } => self.handle_settle(tab_id, max_wait_ms).await,
+            Request::VisualWait {
+                tab_id,
+                frame,
+                max_wait_ms,
+            } => {
+                let max_wait = Duration::from_millis(u64::from(max_wait_ms));
+                self.handle_visual_wait(&tab_id, frame, max_wait).await
+            }
         }
     }
 
@@ -843,6 +859,7 @@ impl TrowserServer {
         }
         let mut state = self.state.lock().await;
         state.visual.remove(tab_id);
+        state.news.forget(tab_id);
         // (What its page asked for goes with it.)
         state.visual_pending.remove(tab_id);
         state.auto_tabs.remove(tab_id);
@@ -1839,6 +1856,7 @@ impl TrowserServer {
         let mut state = self.state.lock().await;
         for tab_id in tab_ids {
             state.visual.remove(tab_id);
+            state.news.forget(tab_id);
         }
     }
 
@@ -2146,6 +2164,20 @@ fn next_tab_id_after(snapshot: &SessionSnapshot) -> u64 {
 fn write_pid_file(pid_path: &Path) -> ServerResult<()> {
     let pid = std::process::id().to_string();
     Ok(trowser_private_files::write(pid_path, pid.as_bytes())?)
+}
+
+/// Waits until the other side closes `stream` (it has nothing more to say meanwhile).
+#[cfg(unix)]
+async fn closed(stream: &tokio::net::UnixStream) {
+    let mut rest = [0; 64];
+    while stream.readable().await.is_ok() {
+        match stream.try_read(&mut rest) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => return,
+        }
+    }
 }
 
 async fn remove_pid_file_if_current(pid_path: &Path) -> ServerResult<()> {

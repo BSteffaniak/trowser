@@ -259,6 +259,16 @@ pub enum BrowserAction {
         /// Body width in cells.
         cols: u16,
     },
+    /// Visual page mode: wait until the daemon says that the frame shown is worth following by
+    /// another; answered with [`BrowserMessage::VisualTick`].
+    VisualWait {
+        /// The tab shown.
+        tab: trowser_session_models::TabId,
+        /// Its frame.
+        frame: u64,
+        /// When to ask for the next one if the daemon cannot say.
+        wake: Duration,
+    },
     /// Visual page mode: lay the active native tab out on `cols` x `rows`
     /// cells (after dispatching any input) and return its frame, as a delta of
     /// `base` when the daemon still has it.
@@ -1781,9 +1791,18 @@ impl BrowserProgram {
             Update::redraw()
         };
         if let Some(wake) = loaded.wake {
-            // The page's timers run in the daemon; poll for their frames.
+            // The page's timers run in the daemon, which says when there is a frame to get.
             self.sync.semantic_stale = true;
-            return redraw.with_command(visual_tick(wake, self.sync.generation));
+            let generation = self.sync.generation;
+            let action = BrowserAction::VisualWait {
+                tab: loaded.tab,
+                frame: loaded.base.frame,
+                wake,
+            };
+            return redraw.with_command(self.effect.as_ref().map_or_else(
+                || visual_tick(wake, generation),
+                |effect| effect(action, generation, self.terminal_size),
+            ));
         }
         redraw
     }
@@ -2325,9 +2344,10 @@ const fn action_status(action: &BrowserAction) -> &'static str {
         }
         BrowserAction::CloseTab | BrowserAction::CloseBackgroundTab(_) => "closing tab",
         BrowserAction::CloseAllTabs => "closing all tabs",
-        BrowserAction::Visual { .. } | BrowserAction::Settle(_) | BrowserAction::LookAgain(_) => {
-            "rendering"
-        }
+        BrowserAction::Visual { .. }
+        | BrowserAction::VisualWait { .. }
+        | BrowserAction::Settle(_)
+        | BrowserAction::LookAgain(_) => "rendering",
         BrowserAction::PrintPreview { .. } => "laying out pages",
     }
 }
@@ -3050,6 +3070,7 @@ mod tests {
         program
             .update(RuntimeEvent::Message(BrowserMessage::VisualLoaded {
                 loaded: Box::new(crate::visual::VisualLoaded {
+                    tab: trowser_session_models::TabId::new("tab-0"),
                     base: crate::visual::VisualBase {
                         frame,
                         snapshot: std::sync::Arc::new(snapshot),
@@ -3662,6 +3683,14 @@ mod tests {
             Vec::new(),
             Some(std::time::Duration::from_millis(100)),
         );
+        assert_eq!(
+            recorded.lock().unwrap().last(),
+            Some(&BrowserAction::VisualWait {
+                tab: trowser_session_models::TabId::new("tab-0"),
+                frame: 1,
+                wake: std::time::Duration::from_millis(100),
+            })
+        );
         let before = recorded.lock().unwrap().len();
         // A stale tick (a newer request was sent since) does nothing.
         let stale = program.sync.generation.wrapping_sub(1);
@@ -3679,6 +3708,23 @@ mod tests {
             .unwrap();
         assert_eq!(recorded.lock().unwrap().len(), before + 1);
         assert_eq!(last_visual(&recorded), Some(VisualRequest::Snapshot));
+        // Input does not wait for the daemon to say something.
+        load_visual_full(
+            &mut program,
+            visual_snapshot(40),
+            2,
+            Vec::new(),
+            Some(std::time::Duration::from_millis(100)),
+        );
+        assert!(matches!(
+            recorded.lock().unwrap().last(),
+            Some(BrowserAction::VisualWait { frame: 2, .. })
+        ));
+        key(&mut program, KeyCode::Tab);
+        assert!(matches!(
+            last_visual(&recorded),
+            Some(VisualRequest::Input(_))
+        ));
         // Leaving visual mode stops polling and refreshes the reader view.
         load_visual(&mut program, visual_snapshot(40), 2);
         key(&mut program, KeyCode::Char('m'));

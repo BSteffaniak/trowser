@@ -1,6 +1,7 @@
 //! BMUX interactive runtime orchestration for the trowser CLI.
 
 use std::io::{Write, stdout};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -35,6 +36,9 @@ use crate::{
 /// How long after its load, and how often, a page that still settles is read again. (The daemon
 /// reads one that waits for a request every 500 ms at most.)
 const LOOK_AGAIN_DELAY: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// How long the daemon may keep a client waiting for the next frame of its page.
+const VISUAL_WAIT_MS: u32 = 20_000;
 
 pub async fn run(
     client: TrowserClient,
@@ -235,8 +239,13 @@ fn show_cursor() -> std::io::Result<()> {
 }
 
 fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> BrowserEffect {
+    // Whether the daemon knows how to wait.
+    let waits = Arc::new(AtomicBool::new(true));
     Arc::new(move |action, generation, size| {
         let client = client.clone();
+        if let BrowserAction::VisualWait { tab, frame, wake } = action {
+            return visual_wait_command(client, Arc::clone(&waits), (tab, frame), wake, generation);
+        }
         if let BrowserAction::ScrollTo(y_px) = action {
             return scroll_sync_command(client, y_px, generation, size);
         }
@@ -382,6 +391,42 @@ struct VisualQuery {
     scroll_row: Option<u32>,
 }
 
+/// The next frame of a page is asked for once the daemon says that there is something to see
+/// (`shown` is the tab and its frame on screen), or after `wake` if it cannot.
+///
+/// A new visual request takes the place of the wait: they share a key.
+fn visual_wait_command(
+    client: TrowserClient,
+    waits: Arc<AtomicBool>,
+    shown: (trowser_session_models::TabId, u64),
+    wake: std::time::Duration,
+    generation: u64,
+) -> bmux_tui_runtime::Command<BrowserMessage> {
+    bmux_tui_runtime::Command::replace(
+        bmux_tui_runtime::CommandKey::new("browser.visual"),
+        async move {
+            wait_for_news(&client, &waits, shown, wake).await;
+            Some(BrowserMessage::VisualTick { generation })
+        },
+    )
+}
+
+async fn wait_for_news(
+    client: &TrowserClient,
+    waits: &AtomicBool,
+    (tab, frame): (trowser_session_models::TabId, u64),
+    wake: std::time::Duration,
+) {
+    if waits.load(Ordering::Relaxed) {
+        match client.visual_wait(tab, frame, VISUAL_WAIT_MS).await {
+            Ok(true) => return,
+            Ok(false) => waits.store(false, Ordering::Relaxed),
+            Err(_) => {}
+        }
+    }
+    tokio::time::sleep(wake).await;
+}
+
 /// One visual-mode request: input and/or a layout of the active native tab,
 /// applied to the frame the program holds.
 fn visual_command(
@@ -472,6 +517,7 @@ async fn visual_request(
     };
     let shift = update.frame.base.zip(update.frame.shifted());
     Ok(VisualLoaded {
+        tab: update.tab_id,
         base: VisualBase {
             frame: update.frame.generation,
             snapshot: Arc::new(snapshot),
@@ -614,6 +660,7 @@ async fn execute_action(
         }
         // Routed through commands of their own.
         BrowserAction::Visual { .. }
+        | BrowserAction::VisualWait { .. }
         | BrowserAction::CloseBackgroundTab(_)
         | BrowserAction::Settle(_)
         | BrowserAction::LookAgain(_)
@@ -656,5 +703,57 @@ async fn active_snapshot_for(
     match client.send(&Request::ActiveSnapshot { viewport }).await? {
         Response::ActiveSnapshot { page, .. } => Ok(page),
         unexpected => anyhow::bail!("unexpected active snapshot response: {unexpected:?}"),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use trowser_client::TrowserClient;
+    use trowser_config::ConfigPaths;
+    use trowser_session_models::TabId;
+
+    /// With a daemon from before [`trowser_ipc::Request::VisualWait`], which drops the
+    /// connection that asks, frames are asked for after `wake`; it is asked once.
+    #[tokio::test]
+    async fn frames_of_older_daemons_come_by_the_clock() {
+        let root = std::env::temp_dir().join(format!("trowser-older-{}", std::process::id()));
+        let paths = ConfigPaths::rooted(&root);
+        let socket = paths.server_socket_path();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let client = TrowserClient::new(paths);
+        let (waits, asked) = (AtomicBool::new(true), AtomicUsize::new(0));
+        let daemon = async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                asked.fetch_add(1, Ordering::Relaxed);
+                let length = tokio::io::AsyncReadExt::read_u32(&mut stream)
+                    .await
+                    .unwrap();
+                let mut request = vec![0; length as usize];
+                tokio::io::AsyncReadExt::read_exact(&mut stream, &mut request)
+                    .await
+                    .unwrap();
+            }
+        };
+        let frames = async {
+            for _ in 0..3 {
+                let start = Instant::now();
+                let shown = (TabId::new("tab-0"), 1);
+                let wake = Duration::from_millis(100);
+                super::wait_for_news(&client, &waits, shown, wake).await;
+                let waited = start.elapsed();
+                assert!((wake..wake * 20).contains(&waited), "{waited:?}");
+            }
+        };
+        tokio::select! {
+            () = daemon => {}
+            () = frames => {}
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

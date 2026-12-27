@@ -136,6 +136,37 @@ impl TrowserClient {
         }
     }
 
+    /// Waits until the client that shows `frame` of `tab_id` should ask for the next one, about
+    /// `max_wait_ms` at most ([`Request::VisualWait`]). `false`: the daemon dropped the
+    /// connection without a word of an answer, as one older than the request does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when connecting, encoding, writing, reading, or decoding fails.
+    pub async fn visual_wait(
+        &self,
+        tab_id: TabId,
+        frame: u64,
+        max_wait_ms: u32,
+    ) -> ClientResult<bool> {
+        let request = Request::VisualWait {
+            tab_id,
+            frame,
+            max_wait_ms,
+        };
+        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.exchange(&request))
+            .await
+            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))??;
+        match answer {
+            None => Ok(false),
+            Some(Response::Ok) => Ok(true),
+            Some(Response::Error { message }) => Err(ClientError::Server(message)),
+            Some(unexpected) => Err(ClientError::Server(format!(
+                "unexpected answer to a wait: {unexpected:?}"
+            ))),
+        }
+    }
+
     async fn send_inner(&self, request: &Request) -> ClientResult<Response> {
         match self.exchange(request).await? {
             Some(Response::Error { message }) => Err(ClientError::Server(message)),
@@ -207,4 +238,34 @@ where
     bmux_codec::from_bytes(&bytes)
         .map(Some)
         .map_err(ClientError::from)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{TabId, TrowserClient};
+    use trowser_config::ConfigPaths;
+
+    /// A daemon from before a request drops the connection that brings it.
+    #[tokio::test]
+    async fn older_daemons_cannot_wait() {
+        let root = std::env::temp_dir().join(format!("trowser-old-{}", std::process::id()));
+        let paths = ConfigPaths::rooted(&root);
+        let socket = paths.server_socket_path();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let client = TrowserClient::new(paths);
+        let (answer, ()) =
+            tokio::join!(client.visual_wait(TabId::new("tab-0"), 1, 20_000), async {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let length = tokio::io::AsyncReadExt::read_u32(&mut stream)
+                    .await
+                    .unwrap();
+                let mut request = vec![0; length as usize];
+                tokio::io::AsyncReadExt::read_exact(&mut stream, &mut request)
+                    .await
+                    .unwrap();
+            });
+        assert!(!answer.unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
