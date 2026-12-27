@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use trowser_browser_native::{FormSubmission, HistoryMode};
+use trowser_browser_native::{FormSubmission, HistoryMode, NetworkWait};
 use trowser_ipc::layout::{
     Activation, CellRect, InputEvent, LayoutSnapshot, NodeId, ScrollRequest,
 };
@@ -39,6 +39,8 @@ pub struct Tick {
     pub changed: bool,
     /// How long until the document is due again, if it is.
     pub next_wake: Option<Duration>,
+    /// What the page's scripts wait for from the network.
+    pub network: NetworkWait,
 }
 
 /// How long a visual request keeps the daemon ticking its tab's timers.
@@ -54,6 +56,8 @@ const BACKGROUND_TICK: Duration = Duration::from_secs(1);
 /// for the next frame of a document with scheduled timers.
 const MIN_POLL: Duration = Duration::from_millis(100);
 const MAX_POLL: Duration = Duration::from_secs(1);
+/// The longest delay while a page's scripts wait for the network: what comes may change the page.
+const NETWORK_POLL: Duration = Duration::from_millis(250);
 /// How long after visual input the client keeps polling, so asynchronous work
 /// the input started (a single-page app's `fetch` and content swap) shows up
 /// even though no timer is scheduled.
@@ -493,7 +497,7 @@ impl TrowserServer {
         let wake_ms = if snapshot.pending {
             Some(poll_after(Duration::ZERO))
         } else {
-            settle_wake(&state, tab_id, tick.next_wake)
+            settle_wake(&state, tab_id, tick.next_wake, tick.network)
         };
         follow_moved_location(&mut state, tab_id, moved, snapshot.title.as_deref());
         state.next_visual_generation = state.next_visual_generation.saturating_add(1);
@@ -579,6 +583,13 @@ impl TrowserServer {
     }
 }
 
+impl VisualTicker {
+    /// Looks at the shown tab now: something came for a page's scripts.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
+    }
+}
+
 impl TrowserServer {
     /// Keep ticking `tab_id` for [`TICK_LEASE`], starting the ticker on
     /// first use.
@@ -631,8 +642,10 @@ impl TrowserServer {
                 // next visual request, or for the lease to run out.
                 Ok(None) | Err(_) => lease,
             };
+            // (A page can get responses faster than it should be ticked.)
+            tokio::time::sleep(MIN_TICK_INTERVAL.min(delay)).await;
             tokio::select! {
-                () = tokio::time::sleep(delay) => {}
+                () = tokio::time::sleep(delay.saturating_sub(MIN_TICK_INTERVAL)) => {}
                 () = self.ticker.wake.notified() => {}
             }
         }
@@ -719,6 +732,7 @@ impl TrowserServer {
         Ok(Tick {
             changed: outcome.changed,
             next_wake: outcome.next_wake,
+            network: outcome.network,
         })
     }
 
@@ -791,9 +805,19 @@ fn add_scroll(previous: Option<ScrollRequest>, next: ScrollRequest) -> ScrollReq
 }
 
 /// How soon the client should ask for `tab_id`'s next frame: when its next
-/// timer is due, and at least every [`MIN_POLL`] while input is settling (a
-/// fetch the input started schedules no timer).
-fn settle_wake(state: &ServerState, tab_id: &TabId, next_wake: Option<Duration>) -> Option<u32> {
+/// timer is due, at least every [`NETWORK_POLL`] while its scripts wait for the network, and
+/// at least every [`MIN_POLL`] while input is settling.
+fn settle_wake(
+    state: &ServerState,
+    tab_id: &TabId,
+    next_wake: Option<Duration>,
+    network: NetworkWait,
+) -> Option<u32> {
+    let next_wake = if network == NetworkWait::Nothing {
+        next_wake
+    } else {
+        Some(next_wake.map_or(NETWORK_POLL, |wake| wake.min(NETWORK_POLL)))
+    };
     let settling = state
         .visual_settle
         .get(tab_id)
@@ -875,7 +899,7 @@ mod native_tests {
     use trowser_browser_native::path_to_file_url;
     use trowser_config::{BackendSelection, ConfigPaths, TrowserConfig};
     use trowser_ipc::layout::{CellPoint, FocusRole, InputEvent, Modifiers};
-    use trowser_ipc::{BandUpdate, Request, Response, ViewportHint, VisualUpdate};
+    use trowser_ipc::{BandUpdate, Request, Response, SettleState, ViewportHint, VisualUpdate};
     use trowser_session_models::TabId;
 
     use crate::{TabEngine, TrowserServer};
@@ -1490,6 +1514,140 @@ mod native_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The next request at `listener`, its head read and the head of its answer sent.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    async fn answer(listener: &tokio::net::TcpListener, headers: &str) -> tokio::net::TcpStream {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        let answer =
+            format!("HTTP/1.1 200 OK\r\naccess-control-allow-origin: *\r\n{headers}\r\n\r\n");
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        stream
+    }
+
+    /// What a page reads from a response that has no end shows without input or timers, and
+    /// nobody waits for the end.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    #[tokio::test]
+    async fn a_response_shows_while_it_comes() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (server, dir) = native_server(
+            "visual-stream",
+            &format!(
+                "<title>Chat</title><p id=c>waiting</p><script>\
+                 fetch('http://{address}/chat').then(async (response) => {{\
+                   const reader = response.body.getReader();\
+                   for (;;) {{\
+                     const {{ value }} = await reader.read();\
+                     document.getElementById('c').textContent += new TextDecoder().decode(value);\
+                   }}\
+                 }});</script>"
+            ),
+            true,
+        )
+        .await;
+        let request = Request::VisualSnapshot {
+            viewport: ViewportHint::from_terminal_cells(60, 20),
+            base: None,
+            find: None,
+            images: None,
+        };
+        let first = visual(&server, request.clone()).await;
+        assert!(first.wake_ms.is_some_and(|wake| wake <= 250), "{first:?}");
+        let mut chat = answer(&listener, "transfer-encoding: chunked").await;
+
+        // Only the daemon's ticker is there to look at the page now.
+        let native = server.native_browser().await.unwrap();
+        let tab = TabId::new("tab-0");
+        for (piece, shown) in [
+            ("4\r\n one\r\n", "waiting one"),
+            ("4\r\n two\r\n", "one two"),
+        ] {
+            chat.write_all(piece.as_bytes()).await.unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            while !page_text(&native, &tab).contains(shown) {
+                assert!(std::time::Instant::now() < deadline, "{shown} never showed");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        let later = visual(&server, request).await;
+        assert!(later.wake_ms.is_some_and(|wake| wake <= 250), "{later:?}");
+
+        let settled = server
+            .handle_request(Request::Settle {
+                tab_id: Some(tab),
+                max_wait_ms: 5000,
+            })
+            .await;
+        assert!(
+            matches!(
+                settled,
+                Response::Settled {
+                    state: SettleState::Settled,
+                    waited_ms: ..1000,
+                }
+            ),
+            "{settled:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A page that waits for a response settles once that has come and is shown, though it took
+    /// longer than the page may take for work of its own.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    #[tokio::test]
+    async fn settling_waits_for_responses() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (server, dir) = native_server(
+            "settle-response",
+            &format!(
+                "<title>Late</title><p id=c>waiting</p><script>\
+                 fetch('http://{address}/slow').then((response) => response.text())\
+                   .then((text) => {{ document.getElementById('c').textContent = text; }});\
+                 </script>"
+            ),
+            true,
+        )
+        .await;
+        let tab = TabId::new("tab-0");
+        let settling = server.handle_request(Request::Settle {
+            tab_id: Some(tab.clone()),
+            max_wait_ms: 300,
+        });
+        let answering = async {
+            let mut slow = answer(&listener, "content-length: 7").await;
+            slow.write_all(b"arri").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            slow.write_all(b"ved").await.unwrap();
+            slow
+        };
+        let (settled, _slow) = tokio::join!(settling, answering);
+        assert!(
+            matches!(
+                settled,
+                Response::Settled {
+                    state: SettleState::Settled,
+                    waited_ms: 600..,
+                }
+            ),
+            "{settled:?}"
+        );
+        let native = server.native_browser().await.unwrap();
+        assert!(page_text(&native, &tab).contains("arrived"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A background tab stuck in a long script turn delays neither switching to another
     /// tab nor telling that tab it shows.
     #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
@@ -1749,25 +1907,27 @@ mod native_tests {
         server
             .store_page_state_with(tab, page, Some(TabEngine::Native))
             .await;
-        // The script fetches from a task; the visual frame runs it first.
-        let update = visual(
-            &server,
-            Request::VisualSnapshot {
+        // The page shows before its data does. Frames are asked for as clients do until then.
+        let mut asked = 0;
+        let text = loop {
+            let request = Request::VisualSnapshot {
                 viewport: ViewportHint::from_terminal_cells(60, 20),
                 base: None,
                 find: None,
                 images: None,
-            },
-        )
-        .await;
-        let frame = update.frame.apply(None).expect("whole frame");
-        let text = frame
-            .runs
-            .iter()
-            .map(|run| run.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(text.contains("Item alpha"), "{text}");
+            };
+            let update = visual(&server, request).await;
+            asked += 1;
+            let frame = update.frame.apply(None).expect("whole frame");
+            let runs = frame.runs.iter().map(|run| run.text.as_str());
+            let text = runs.collect::<Vec<_>>().join(" ");
+            if text.contains("Item alpha") {
+                break text;
+            }
+            let wake = update.wake_ms.expect("the page waits for its data");
+            assert!(asked < 100, "{text}");
+            tokio::time::sleep(std::time::Duration::from_millis(wake.into())).await;
+        };
         assert!(text.contains("Item beta"), "{text}");
         assert!(text.contains("Item visit=1"), "{text}");
     }

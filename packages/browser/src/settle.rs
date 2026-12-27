@@ -22,6 +22,9 @@ const FRAME: Duration = Duration::from_millis(16);
 /// use up the time for rendering what it fetched.
 const RUN_CHARGE: Duration = Duration::from_millis(50);
 
+/// Time between two looks at a page that waits for its requests.
+const LOAD_INTERVAL: Duration = Duration::from_millis(20);
+
 /// What to do next with a page that settles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettleStep {
@@ -41,6 +44,7 @@ pub struct Settling {
     /// How long the page has been waited for since it last changed.
     quiet: Duration,
     ran: bool,
+    loading: bool,
 }
 
 impl Settling {
@@ -51,6 +55,7 @@ impl Settling {
             left: max_wait,
             quiet: Duration::ZERO,
             ran: false,
+            loading: false,
         }
     }
 
@@ -63,8 +68,24 @@ impl Settling {
         }
     }
 
+    /// What to do with a page that waits for its requests, as [`Self::next`] says it for others.
+    ///
+    /// Their time does not count against the bound (a caller has a limit for all of it), but
+    /// making them does, as much as one run can: a page that never stops asking is out of time.
+    pub fn next_loading(&mut self, next_wake: Option<Duration>) -> SettleStep {
+        if !std::mem::replace(&mut self.loading, true) {
+            self.left = self.left.saturating_sub(RUN_CHARGE);
+        }
+        if self.left.is_zero() {
+            return SettleStep::OutOfTime;
+        }
+        self.quiet = Duration::ZERO;
+        SettleStep::Wait(next_wake.map_or(LOAD_INTERVAL, |wake| wake.clamp(FRAME, LOAD_INTERVAL)))
+    }
+
     /// What to do with a page whose next work is due in `next_wake` (`None`: it has none).
     pub fn next(&mut self, next_wake: Option<Duration>) -> SettleStep {
+        self.loading = false;
         let Some(wake) = next_wake.filter(|wake| *wake <= LOOK_AHEAD) else {
             return SettleStep::Settled;
         };
@@ -83,7 +104,7 @@ impl Settling {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, FRAME, LOOK_AHEAD, SettleStep, Settling};
+    use super::{Duration, FRAME, LOAD_INTERVAL, LOOK_AHEAD, SettleStep, Settling};
 
     const fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
@@ -142,6 +163,34 @@ mod tests {
         let (step, waited) = endless(ms(20), ms(1), false);
         assert_eq!(step, SettleStep::Settled);
         assert_eq!(waited, ms(200));
+    }
+
+    #[test]
+    fn requests_may_take_longer_than_the_bound() {
+        let mut settling = Settling::new(ms(1000));
+        for _ in 0..500 {
+            assert_eq!(settling.next_loading(None), SettleStep::Wait(LOAD_INTERVAL));
+            settling.ran(Duration::ZERO, false);
+        }
+        // What follows has its time, and is not quiet yet.
+        assert_eq!(settling.next(Some(ms(0))), SettleStep::Wait(FRAME));
+        settling.ran(ms(1), true);
+        assert_eq!(settling.next(None), SettleStep::Settled);
+    }
+
+    #[test]
+    fn a_page_that_never_stops_asking_runs_out_of_time() {
+        let mut settling = Settling::new(ms(1000));
+        let mut requests = 0;
+        while settling.next_loading(None) != SettleStep::OutOfTime {
+            requests += 1;
+            settling.ran(ms(1), true);
+            if settling.next(Some(ms(0))) == SettleStep::OutOfTime {
+                break;
+            }
+            settling.ran(ms(1), true);
+        }
+        assert!((5..20).contains(&requests), "{requests}");
     }
 
     #[test]

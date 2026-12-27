@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, oneshot};
 use trowser_browser::settle::{SettleStep, Settling};
-use trowser_browser_native::{NativeBrowser, page_is_empty};
+use trowser_browser_native::{NativeBrowser, NetworkWait, page_is_empty};
 use trowser_ipc::{Response, SettleState};
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::TabId;
@@ -61,6 +61,7 @@ struct SettlingTab<'a> {
     tab: &'a TabId,
     settling: Settling,
     next_wake: Option<Duration>,
+    network: NetworkWait,
 }
 
 /// What a step of a settling page came to.
@@ -81,17 +82,27 @@ impl<'a> SettlingTab<'a> {
         max_wait: Duration,
     ) -> TabResult<Self> {
         let asked = tab.clone();
+        let (next_wake, network) =
+            run_blocking(move || Ok((native.next_wake(&asked)?, native.network_wait(&asked)?)))
+                .await?;
         Ok(Self {
             server,
             tab,
             settling: Settling::new(max_wait),
-            next_wake: run_blocking(move || native.next_wake(&asked)).await?,
+            next_wake,
+            network,
         })
     }
 
     /// Waits for the page's next work and runs it, unless the page has settled.
     async fn step(&mut self) -> TabResult<Step> {
-        match self.settling.next(self.next_wake) {
+        // (A response that is read as it comes may have no end.)
+        let next = if self.network == NetworkWait::Response {
+            self.settling.next_loading(self.next_wake)
+        } else {
+            self.settling.next(self.next_wake)
+        };
+        match next {
             SettleStep::Settled => return Ok(Step::Done(SettleState::Settled)),
             SettleStep::OutOfTime => return Ok(Step::Done(SettleState::Running)),
             SettleStep::Wait(wait) => tokio::time::sleep(wait).await,
@@ -100,6 +111,7 @@ impl<'a> SettlingTab<'a> {
         let tick = self.server.tick_to_its_end(self.tab).await?;
         self.settling.ran(ran.elapsed(), tick.changed);
         self.next_wake = tick.next_wake;
+        self.network = tick.network;
         Ok(Step::Ran {
             changed: tick.changed,
         })

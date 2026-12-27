@@ -81,10 +81,11 @@ pub use fetch::{
 };
 pub use form::{FormBody, FormEnctype, FormMethod, FormSubmission, get_submission_url};
 pub use host::{
-    DomEdit, IsolationMode, LoadRequest, TabHost, ThreadTabHost, TickOutcome, host_for, pixel_hash,
+    DomEdit, IsolationMode, LoadRequest, NetworkWait, TabHost, ThreadTabHost, TickOutcome,
+    host_for, pixel_hash,
 };
 pub use net::{
-    HttpTransport, NativeFetchHost, ProfileCookies, document_fetch_config,
+    HttpTransport, NativeFetchHost, NetworkWake, ProfileCookies, document_fetch_config,
     subresource_fetch_config, subresource_policy,
 };
 pub use visual::sanitize_snapshot;
@@ -149,6 +150,9 @@ pub struct NativeBackendConfig {
     /// form submissions and every page's subresource and script fetches
     /// send and store its cookies.
     pub cookies: Arc<ProfileCookies>,
+    /// Called when something came for a page's scripts, so that the host can tick it before
+    /// it would by itself.
+    pub wake: Option<NetworkWake>,
 }
 
 impl Default for NativeBackendConfig {
@@ -161,6 +165,7 @@ impl Default for NativeBackendConfig {
             script_limits: ScriptLimits::default(),
             subresources: SubresourcePolicy::default(),
             cookies: Arc::new(ProfileCookies::in_memory()),
+            wake: None,
         }
     }
 }
@@ -278,6 +283,8 @@ impl NativeBrowser {
             .with_resolver(Arc::new(resolver))
             .with_network(NetworkHooks {
                 transport: Some(Arc::new(fetcher.transport().clone())),
+                streaming: Some(Arc::new(fetcher.transport().clone())),
+                wake: config.wake.as_ref().map(NetworkWake::hook),
                 host: Some(Arc::clone(&fetch_host) as Arc<dyn bmux_html::fetch::FetchHost>),
                 config: Some(subresource_fetch_config(
                     config.subresources,
@@ -769,6 +776,15 @@ impl NativeBrowser {
     /// * The tab has no document, or the engine has crashed.
     pub fn next_wake(&self, tab: &TabId) -> Result<Option<Duration>, NativeError> {
         self.host.next_wake(tab)
+    }
+
+    /// What `tab`'s scripts wait for from the network. Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn network_wait(&self, tab: &TabId) -> Result<NetworkWait, NativeError> {
+        self.host.network_wait(tab)
     }
 
     /// Tell `tab`'s scripts the tab is hidden (in the background) or shown (see

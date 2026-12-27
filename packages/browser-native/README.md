@@ -11,6 +11,8 @@ inside the daemon, with the semantic page built straight from the engine's DOM.
   cookies, redirects, MIME sniffing) over a `switchy_http` transport
   (`HttpTransport`, one network thread shared by every tab) for navigations
   and for every page subresource, script `fetch()` / XHR and `sendBeacon`;
+  scripts read the bodies of `fetch()` and XHR while they come, at most two
+  pieces of 64 KiB ahead of them, and only the head has to come in time;
   `NativeFetchHost` for `file:` (under the local-file policy) and `blob:`
   URLs; `ProfileCookies`, the profile's cookie jar, which the daemon owns and
   persists as JSON in the profile's state directory

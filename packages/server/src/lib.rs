@@ -26,7 +26,7 @@ use tokio::sync::Mutex;
 use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpError, CdpResourcePolicy};
 use trowser_browser_native::{
     Activation, FetchLimits, HistoryMode, IsolationMode, NativeBackendConfig, NativeBrowser,
-    NativeError, ProfileCookies, ScriptLimits, SubresourcePolicy, page_is_empty,
+    NativeError, NetworkWake, ProfileCookies, ScriptLimits, SubresourcePolicy, page_is_empty,
 };
 use trowser_config::{
     BackendSelection, BrowserConfig, ConfigPaths, IsolationConfig, TROWSER_DAEMON_READY_FILE_ENV,
@@ -1920,6 +1920,7 @@ impl TrowserServer {
 
     fn native_config(&self) -> NativeBackendConfig {
         const MIB: u64 = 1024 * 1024;
+        let ticker = Arc::clone(&self.ticker);
         let network = &self.config.network;
         let resources = &self.config.resources;
         let defaults = FetchLimits::default();
@@ -1949,6 +1950,7 @@ impl TrowserServer {
                 block_fonts: self.config.resources.block_fonts,
             },
             cookies: Arc::clone(&self.cookies),
+            wake: Some(NetworkWake::new(move || ticker.wake())),
         }
     }
 

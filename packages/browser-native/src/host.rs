@@ -69,6 +69,18 @@ pub enum DomEdit {
     },
 }
 
+/// What the scripts of a document wait for from the network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetworkWait {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// The next piece of a response that is read as it comes, which may have no end.
+    Piece,
+    /// A response, or all of its body.
+    Response,
+}
+
 /// What running a document's due timers did.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TickOutcome {
@@ -82,6 +94,8 @@ pub struct TickOutcome {
     /// How long until the document next needs a tick; `None` when nothing
     /// is scheduled.
     pub next_wake: Option<Duration>,
+    /// What scripts wait for, whose coming makes the document due as well.
+    pub network: NetworkWait,
 }
 
 /// Hosts one document per tab.
@@ -244,6 +258,13 @@ pub trait TabHost: Send + Sync {
     /// * The tab has no document, or the engine has crashed.
     fn next_wake(&self, tab: &TabId) -> Result<Option<Duration>, NativeError>;
 
+    /// What `tab`'s scripts wait for from the network.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn network_wait(&self, tab: &TabId) -> Result<NetworkWait, NativeError>;
+
     /// The pixels of `island` (of `tab`'s latest layout) drawn at `size`
     /// (scaled down to the page's island pixel bound), with a content hash.
     /// Pixels are cached per document: images are drawn once per size;
@@ -337,6 +358,12 @@ pub fn host_for(
 /// Timer ticks an inspection runs while its document settles.
 const MAX_SETTLE_TICKS: usize = 64;
 
+/// How long an inspection waits for the requests of its document in all.
+const MAX_REQUEST_WAIT: Duration = Duration::from_secs(10);
+
+/// The time between two looks at a document that waits for its requests.
+const REQUEST_INTERVAL: Duration = Duration::from_millis(5);
+
 /// One tab's document.
 struct HostedTab {
     document: Document,
@@ -361,6 +388,44 @@ impl HostedTab {
             .next_wake()
             .map_err(|error| engine_error(&error))?;
         Ok(wake.map(|wake| wake.saturating_sub(self.loaded.elapsed())))
+    }
+
+    fn network_wait(&self) -> Result<NetworkWait, NativeError> {
+        let is_loading = self.document.is_loading();
+        if is_loading.map_err(|error| engine_error(&error))? {
+            return Ok(NetworkWait::Response);
+        }
+        let is_receiving = self.document.is_receiving();
+        Ok(if is_receiving.map_err(|error| engine_error(&error))? {
+            NetworkWait::Piece
+        } else {
+            NetworkWait::Nothing
+        })
+    }
+
+    /// Runs what the document has due within `settle` of its own time, which stands still while
+    /// scripts wait for a response.
+    fn settle(&self, settle: Duration) -> Result<(), NativeError> {
+        let deadline = Instant::now() + MAX_REQUEST_WAIT;
+        let mut now = Duration::ZERO;
+        let mut ticks = 0;
+        while ticks < MAX_SETTLE_TICKS {
+            let wake = (self.document.next_wake()).map_err(|error| engine_error(&error))?;
+            if wake.is_none_or(|wake| wake > now)
+                && self.network_wait()? == NetworkWait::Response
+                && Instant::now() < deadline
+            {
+                switchy_thread::thread::sleep(REQUEST_INTERVAL);
+                continue;
+            }
+            let Some(wake) = wake.filter(|wake| *wake <= settle) else {
+                break;
+            };
+            now = now.max(wake);
+            (self.document.tick(wake)).map_err(|error| engine_error(&error))?;
+            ticks += 1;
+        }
+        Ok(())
     }
 
     /// Whether the document's scripts were stopped since the last call.
@@ -563,18 +628,7 @@ impl TabHost for ThreadTabHost {
             return Err(engine_error(error));
         }
         let settle = std::time::Duration::from_millis(u64::from(request.settle_ms));
-        for _ in 0..MAX_SETTLE_TICKS {
-            match hosted.document.next_wake() {
-                Ok(Some(wake)) if wake <= settle => {
-                    hosted
-                        .document
-                        .tick(wake)
-                        .map_err(|error| engine_error(&error))?;
-                }
-                Ok(_) => break,
-                Err(error) => return Err(engine_error(&error)),
-            }
-        }
+        hosted.settle(settle)?;
         let snapshot = hosted.document.layout(viewport);
         if let Some(error) = &snapshot.error {
             return Err(engine_error(error));
@@ -744,11 +798,16 @@ impl TabHost for ThreadTabHost {
             notice,
             activations,
             next_wake,
+            network: hosted.network_wait()?,
         })
     }
 
     fn next_wake(&self, tab: &TabId) -> Result<Option<Duration>, NativeError> {
         self.tab(tab)?.next_wake()
+    }
+
+    fn network_wait(&self, tab: &TabId) -> Result<NetworkWait, NativeError> {
+        self.tab(tab)?.network_wait()
     }
 
     fn set_hidden(&self, tab: &TabId, hidden: bool) -> Result<(), NativeError> {

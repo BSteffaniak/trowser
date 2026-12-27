@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Stream</title></head>
+<body>
+<p><button id="press">Press me</button> <span id="pressed">pressed 0</span></p>
+<p id="count">tick 0</p>
+<p id="slow">slow: waiting</p>
+<p id="chat">chat:</p>
+<p><a href="/left">Leave</a></p>
+<div id="filler"></div>
+<p>The bottom</p>
+<script>
+const show = (id, text) => { document.getElementById(id).textContent = text; };
+document.getElementById("filler").innerHTML = "<p>Filler paragraph.</p>".repeat(40);
+let ticks = 0, presses = 0;
+setInterval(() => show("count", "tick " + ++ticks), 200);
+document.getElementById("press").onclick = () => { show("pressed", "pressed " + ++presses); fetch("/go"); };
+fetch("/slow").then((response) => response.text()).then((text) => show("slow", "slow: " + text));
+fetch("/chat").then(async (response) => {
+  let pieces = "";
+  for await (const piece of response.body.pipeThrough(new TextDecoderStream())) {
+    pieces += " " + piece.trim();
+    show("chat", "chat:" + pieces);
+  }
+});
+</script>
+</body>
+</html>

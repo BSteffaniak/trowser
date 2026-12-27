@@ -7,7 +7,8 @@
 //!   one network thread shared by every document, under trowser's timeout,
 //!   size limit and `User-Agent`. It serves both the daemon's async
 //!   navigation fetches ([`Transport`]) and the engine's document workers
-//!   ([`BlockingTransport`]).
+//!   ([`BlockingTransport`]), and hands scripts their responses while they
+//!   come ([`StreamingTransport`]).
 //! * [`NativeFetchHost`] is the embedder side of fetch: the clock, `file:`
 //!   URLs under trowser's local-file policy, and `blob:` storage.
 //! * [`ProfileCookies`] is one browser profile's cookie jar, persisted as
@@ -21,16 +22,20 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use bmux_html::fetch::body::BoxFuture;
 use bmux_html::fetch::cookies::CookieStore;
 use bmux_html::fetch::{
-    BlobEntry, BlockingTransport, Body, FetchConfig, FetchHost, FileData, HeaderList, HttpRequest,
-    HttpResponse, MimeType, NetworkAccess, NetworkError, NetworkErrorKind, ResourceBlocking,
-    ResourcePolicy, Transport, Url,
+    BlobEntry, BlockingTransport, Body, BodyStream, FetchConfig, FetchHost, FileData, HeaderList,
+    HttpRequest, HttpResponse, MimeType, NetworkAccess, NetworkError, NetworkErrorKind,
+    ResourceBlocking, ResourcePolicy, StreamingTransport, Transport, Url,
 };
 use serde::{Deserialize, Serialize};
-use switchy_http::native::Client;
+use switchy_async::sync::mpsc::bounded;
+use switchy_async::sync::oneshot;
+use switchy_async::task::AbortHandle;
+use switchy_http::native::{Client, Response};
 use switchy_http_cookie::{Context, Cookie, CookieJar};
 use switchy_thread::sync::{Mutex, PoisonError};
 
@@ -39,6 +44,13 @@ use crate::fetch::{FetchLimits, file_url_to_path, read_bytes};
 
 /// Network exchanges in flight at once per fetcher.
 const MAX_CONCURRENT_EXCHANGES: usize = 16;
+
+/// How many pieces of a streamed body wait for their reader. The network waits for the reader
+/// after that.
+const PIECES_AHEAD: usize = 2;
+
+/// The largest piece of a streamed body.
+const MAX_PIECE_BYTES: usize = 64 * 1024;
 
 /// The network thread's runtime: tasks spawned on `handle` run until the
 /// last transport clone drops `_stop`.
@@ -76,6 +88,41 @@ impl NetRuntime {
         })
     }
 }
+
+/// What a host does when something came for a page's scripts.
+///
+/// The next tick of the page is due then ([`crate::TabHost::next_wake`]). It is called on any
+/// thread, also while pages work, so it must not call the backend.
+///
+/// Two of them are equal only when they are the same one.
+#[derive(Clone)]
+pub struct NetworkWake(Arc<dyn Fn() + Send + Sync>);
+
+impl NetworkWake {
+    /// Calls `wake` each time.
+    #[must_use]
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(wake))
+    }
+
+    pub(crate) fn hook(&self) -> Arc<dyn Fn() + Send + Sync> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl std::fmt::Debug for NetworkWake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NetworkWake")
+    }
+}
+
+impl PartialEq for NetworkWake {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for NetworkWake {}
 
 struct TransportInner {
     client: Result<Client, String>,
@@ -154,27 +201,66 @@ impl HttpTransport {
         NetworkError,
     > {
         let client = self.inner.client.clone().map_err(transport_error)?;
-        let timeout = request
-            .timeout
-            .map_or(self.inner.limits.timeout, |timeout| {
-                timeout.min(self.inner.limits.timeout)
-            });
+        let timeout = self.timeout(&request);
         let max_bytes = self.inner.limits.max_bytes;
-        Ok(async move {
-            switchy_async::time::timeout(timeout, send(client, request, max_bytes))
-                .await
-                .map_err(|_| {
-                    NetworkError::new(
-                        NetworkErrorKind::Timeout,
-                        format!("timed out after {timeout:?}"),
-                    )
-                })?
-        })
+        Ok(within(timeout, send(client, request, max_bytes)))
+    }
+
+    /// The time `request` has.
+    fn timeout(&self, request: &HttpRequest) -> Duration {
+        let limit = self.inner.limits.timeout;
+        request.timeout.map_or(limit, |timeout| timeout.min(limit))
     }
 }
 
 fn transport_error(message: String) -> NetworkError {
     NetworkError::new(NetworkErrorKind::Transport, message)
+}
+
+fn http_error(error: &switchy_http::native::Error) -> NetworkError {
+    let kind = if error.is_timeout() {
+        NetworkErrorKind::Timeout
+    } else {
+        NetworkErrorKind::Transport
+    };
+    NetworkError::new(kind, error.to_string())
+}
+
+/// What `work` gives, unless it takes longer than `timeout`.
+async fn within<T>(
+    timeout: Duration,
+    work: impl Future<Output = Result<T, NetworkError>>,
+) -> Result<T, NetworkError> {
+    switchy_async::time::timeout(timeout, Box::pin(work))
+        .await
+        .map_err(|_| {
+            NetworkError::new(
+                NetworkErrorKind::Timeout,
+                format!("timed out after {timeout:?}"),
+            )
+        })?
+}
+
+/// Sends `request` and waits for the head of its response.
+async fn open(client: &Client, request: HttpRequest) -> Result<Response, NetworkError> {
+    let mut builder = client.request(&request.method, request.url.as_str());
+    for (name, value) in request.headers.iter() {
+        builder = builder.header(name, &String::from_utf8_lossy(value));
+    }
+    if let Some(body) = request.body {
+        builder = builder.body(body);
+    }
+    builder.send().await.map_err(|error| http_error(&error))
+}
+
+/// `response` as fetch gets it, with `body`.
+fn with_body(response: &Response, body: Body) -> HttpResponse {
+    HttpResponse {
+        status: response.status(),
+        status_message: Vec::new(),
+        headers: HeaderList::from_wire(response.headers()),
+        body,
+    }
 }
 
 /// One HTTP exchange; the whole body is read (within `max_bytes`) so the
@@ -184,35 +270,109 @@ async fn send(
     request: HttpRequest,
     max_bytes: u64,
 ) -> Result<HttpResponse, NetworkError> {
-    let map_error = |error: switchy_http::native::Error| {
-        let kind = if error.is_timeout() {
-            NetworkErrorKind::Timeout
-        } else {
-            NetworkErrorKind::Transport
-        };
-        NetworkError::new(kind, error.to_string())
+    let is_head = request.method == "HEAD";
+    let response = open(&client, request).await?;
+    let mut answer = with_body(&response, Body::Bytes(Vec::new()));
+    if !is_head {
+        let body = response.bytes_limited(max_bytes).await;
+        answer.body = Body::Bytes(body.map_err(|error| http_error(&error))?);
+    }
+    Ok(answer)
+}
+
+/// A piece of a streamed body, `None` for its end.
+type Piece = Result<Option<Vec<u8>>, NetworkError>;
+
+/// One HTTP exchange whose body goes to `pieces` as it comes, once `head` has its head. Only
+/// the head has to come within `timeout`: a body may last.
+async fn stream(
+    client: Client,
+    request: HttpRequest,
+    timeout: Duration,
+    head: oneshot::Sender<Result<HttpResponse, NetworkError>>,
+    pieces: bounded::Sender<Piece>,
+) {
+    let is_head = request.method == "HEAD";
+    let response = match within(timeout, open(&client, request)).await {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = head.send(Err(error));
+            return;
+        }
     };
-    let mut builder = client.request(&request.method, request.url.as_str());
-    for (name, value) in request.headers.iter() {
-        builder = builder.header(name, &String::from_utf8_lossy(value));
+    let answer = with_body(&response, Body::Bytes(Vec::new()));
+    // (Whoever no longer listens has aborted this task, or does so soon.)
+    if head.send(Ok(answer)).is_err() {
+        return;
     }
-    if let Some(body) = request.body {
-        builder = builder.body(body);
-    }
-    let response = builder.send().await.map_err(map_error)?;
-    let status = response.status();
-    let headers = HeaderList::from_wire(response.headers());
-    let body = if request.method == "HEAD" {
-        Vec::new()
+    let end = if is_head {
+        Ok(None)
     } else {
-        response.bytes_limited(max_bytes).await.map_err(map_error)?
+        pass_on(response, &pieces).await
     };
-    Ok(HttpResponse {
-        status,
-        status_message: Vec::new(),
-        headers,
-        body: Body::Bytes(body),
-    })
+    let _ = pieces.send(end).await;
+}
+
+/// Sends the body of `response` to `pieces` while somebody listens, and gives its end.
+async fn pass_on(mut response: Response, pieces: &bounded::Sender<Piece>) -> Piece {
+    while let Some(chunk) = response.chunk().await.map_err(|error| http_error(&error))? {
+        for piece in chunk.chunks(MAX_PIECE_BYTES) {
+            if pieces.send(Ok(Some(piece.to_vec()))).await.is_err() {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The body of a streamed exchange, which ends with it.
+struct Pieces {
+    pieces: bounded::Receiver<Piece>,
+    _exchange: Exchange,
+}
+
+impl BodyStream for Pieces {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Piece> {
+        Box::pin(async move {
+            self.pieces
+                .recv()
+                .await
+                .unwrap_or_else(|| Err(transport_error("the network thread stopped".to_string())))
+        })
+    }
+}
+
+/// A task on the network thread that stops when this is dropped, and closes its connection.
+struct Exchange(AbortHandle);
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl StreamingTransport for HttpTransport {
+    fn open(&self, request: HttpRequest) -> BoxFuture<'static, Result<HttpResponse, NetworkError>> {
+        let opened = self.runtime().and_then(|runtime| {
+            let client = self.inner.client.clone().map_err(transport_error)?;
+            let timeout = self.timeout(&request);
+            let (head_tx, head) = oneshot::channel();
+            let (pieces_tx, pieces) = bounded::channel(PIECES_AHEAD);
+            let task = (runtime.handle).spawn(stream(client, request, timeout, head_tx, pieces_tx));
+            Ok((head, pieces, Exchange(task.abort_handle())))
+        });
+        Box::pin(async move {
+            let (head, pieces, exchange) = opened?;
+            let mut response = head
+                .await
+                .map_err(|_| transport_error("the network thread stopped".to_string()))??;
+            response.body = Body::Stream(Box::new(Pieces {
+                pieces,
+                _exchange: exchange,
+            }));
+            Ok(response)
+        })
+    }
 }
 
 impl Transport for HttpTransport {
