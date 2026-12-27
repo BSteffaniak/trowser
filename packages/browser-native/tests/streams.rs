@@ -17,7 +17,8 @@ use trowser_session_models::TabId;
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// Serves `page` at `/`; other requests go to the test, their heads read.
+/// Serves `page` at `/`; other requests go to the test, their heads read. A path has the
+/// `Last-Event-ID` after it, if there is one.
 fn serve(page: &str) -> (String, Receiver<(String, TcpStream)>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let base = format!("http://{}/", listener.local_addr().expect("address"));
@@ -30,10 +31,13 @@ fn serve(page: &str) -> (String, Receiver<(String, TcpStream)>) {
             let mut first = String::new();
             let _ = reader.read_line(&mut first);
             let mut line = String::new();
+            let mut path = first.split(' ').nth(1).unwrap_or_default().to_string();
             while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                if line.to_ascii_lowercase().starts_with("last-event-id:") {
+                    path = format!("{path} {}", line[14..].trim());
+                }
                 line.clear();
             }
-            let path = first.split(' ').nth(1).unwrap_or_default().to_string();
             if path == "/" {
                 let _ = write!(
                     stream,
@@ -279,6 +283,56 @@ fn what_a_page_no_longer_wants_is_closed() {
     page.wait_for("hello");
     page.native.close_tab(&page.tab);
     assert!(is_closed(&mut chat));
+}
+
+#[test]
+fn an_event_source_lasts_and_connects_again() {
+    let limits = FetchLimits {
+        timeout: Duration::from_millis(300),
+        script_request_timeout: Duration::from_millis(300),
+        ..FetchLimits::default()
+    };
+    let page = Page::with(
+        "const source = new EventSource('events');
+         source.onopen = () => log('open');
+         source.onerror = () => log('error ' + source.readyState);
+         source.onmessage = (e) => log(e.data);
+         source.addEventListener('bye', () => { source.close(); log('closed'); });",
+        limits,
+    );
+    let head = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+    let (path, mut events) = page.requests.recv_timeout(PATIENCE).unwrap();
+    assert_eq!(path, "/events");
+    events.write_all(head).unwrap();
+    page.wait_for("start|open");
+    // Nobody waits for it, and no limit of a request ends it.
+    assert_eq!(page.network(), NetworkWait::Piece);
+    let woken = page.woken.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(page.woken.load(Ordering::SeqCst), woken);
+    assert_eq!(page.native.next_wake(&page.tab).unwrap(), None);
+    events
+        .write_all(b"retry: 500\nid: 7\ndata: one\n\nda")
+        .unwrap();
+    page.wait_for("open|one");
+    drop(events);
+    page.wait_for("one|error 0");
+    let deadline = Instant::now() + PATIENCE;
+    let (path, mut events) = loop {
+        page.native.tick(&page.tab).unwrap();
+        if let Ok(next) = page.requests.recv_timeout(Duration::from_millis(5)) {
+            break next;
+        }
+        assert!(Instant::now() < deadline);
+    };
+    assert_eq!(path, "/events 7");
+    events.write_all(head).unwrap();
+    events
+        .write_all(b"data: two\n\nevent: bye\ndata:\n\n")
+        .unwrap();
+    page.wait_for("error 0|open|two|closed");
+    assert!(is_closed(&mut events));
+    assert_eq!(page.network(), NetworkWait::Nothing);
 }
 
 /// A page that does not read holds a server up instead of collecting what it sends.

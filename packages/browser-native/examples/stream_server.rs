@@ -9,6 +9,7 @@
 //!
 //! * `/`: `tests/drive/pages/stream.html`
 //! * `/chat`: a piece every second, without an end
+//! * `/events`: an event stream that ends after every third event, and goes on where it was
 //! * `/slow`: an answer that starts two seconds after `/go` was asked for
 //! * `/open`: how many `/chat` connections are open
 
@@ -55,6 +56,19 @@ fn chat(stream: &mut TcpStream) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Sends the three events after the one with the number `last`.
+fn events(stream: &mut TcpStream, last: u32) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-type: text/event-stream\r\n\r\nretry: 500\n"
+    )?;
+    for number in last + 1..=last + 3 {
+        write!(stream, "id: {number}\ndata: event{number}\n\n")?;
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct State {
     open_chats: AtomicUsize,
@@ -67,7 +81,11 @@ fn serve(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
     let mut first = String::new();
     reader.read_line(&mut first)?;
     let mut line = String::new();
+    let mut last_event = 0;
     while reader.read_line(&mut line)? > 2 {
+        if line.to_ascii_lowercase().starts_with("last-event-id:") {
+            last_event = line[14..].trim().parse().unwrap_or_default();
+        }
         line.clear();
     }
     match first.split(' ').nth(1).unwrap_or_default() {
@@ -77,6 +95,7 @@ fn serve(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
             let open = state.open_chats.load(Ordering::SeqCst).to_string();
             answer(&mut stream, "text/plain", &open)
         }
+        "/events" => events(&mut stream, last_event),
         "/slow" => {
             let go = state.go.lock().unwrap();
             drop(state.went.wait_while(go, |go| !*go).unwrap());

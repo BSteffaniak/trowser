@@ -1054,13 +1054,21 @@ mod native_tests {
         index: &str,
         scripts: bool,
     ) -> (TrowserServer, std::path::PathBuf) {
+        let mut config = TrowserConfig::default();
+        config.browser.native_scripts = scripts;
+        native_server_with(name, index, config).await
+    }
+
+    async fn native_server_with(
+        name: &str,
+        index: &str,
+        mut config: TrowserConfig,
+    ) -> (TrowserServer, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("trowser-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.html"), index).unwrap();
         std::fs::write(dir.join("next.html"), "<title>Next</title><h1>Second</h1>").unwrap();
-        let mut config = TrowserConfig::default();
         config.browser.backend = BackendSelection::Cdp;
-        config.browser.native_scripts = scripts;
         let server = TrowserServer::new(ConfigPaths::resolve(), config);
         let tab = TabId::new("tab-0");
         let url = path_to_file_url(&dir.join("index.html"));
@@ -1565,6 +1573,121 @@ mod native_tests {
             format!("HTTP/1.1 200 OK\r\naccess-control-allow-origin: *\r\n{headers}\r\n\r\n");
         stream.write_all(answer.as_bytes()).await.unwrap();
         stream
+    }
+
+    /// Whether the other side closes `stream` soon.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    async fn closes(stream: &mut tokio::net::TcpStream) -> bool {
+        use tokio::io::AsyncReadExt as _;
+
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read_u8());
+        read.await.is_ok_and(|byte| byte.is_err())
+    }
+
+    /// The event stream of a page ends with its document, however that goes, and a tab without
+    /// one does not connect again.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    #[tokio::test]
+    async fn event_streams_end_with_their_document() {
+        use std::time::Duration;
+        use tokio::io::AsyncWriteExt as _;
+
+        const HEAD: &str = "content-type: text/event-stream";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut config = TrowserConfig::default();
+        config.browser.native_scripts = true;
+        config.resources.max_awake_tabs = Some(1);
+        let (server, dir) = native_server_with(
+            "visual-events",
+            &format!(
+                "<p id=c>waiting</p><script>\
+                 new EventSource('http://{address}/').onmessage = (e) => {{\
+                   document.getElementById('c').textContent = e.data;\
+                 }};</script>"
+            ),
+            config,
+        )
+        .await;
+        let tab = TabId::new("tab-0");
+        let native = server.native_browser().await.unwrap();
+        let show = async || {
+            let request = Request::VisualSnapshot {
+                viewport: ViewportHint::from_terminal_cells(60, 20),
+                base: None,
+                find: None,
+                images: None,
+            };
+            visual(&server, request).await;
+        };
+        let nobody_comes = async || {
+            let wait = tokio::time::timeout(Duration::from_millis(1500), listener.accept());
+            assert!(wait.await.is_err(), "the page connected again");
+        };
+
+        // (The page starts its script with its first layout.)
+        show().await;
+        let mut events = answer(&listener, HEAD).await;
+        events.write_all(b"retry: 0\ndata: news\n\n").await.unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while !page_text(&native, &tab).contains("news") {
+            assert!(std::time::Instant::now() < deadline, "no news");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Another document takes its place.
+        let url = path_to_file_url(&dir.join("index.html"));
+        server.reload_page(&tab, &url, None).await.expect("reload");
+        assert!(closes(&mut events).await);
+        show().await;
+        let mut events = answer(&listener, HEAD).await;
+
+        // The page connects again after the server ended it.
+        events.write_all(b"retry: 0\ndata: a\n\n").await.unwrap();
+        drop(events);
+        let mut events = answer(&listener, HEAD).await;
+        events.write_all(b"retry: 0\ndata: b\n\n").await.unwrap();
+
+        // Another tab is shown, and this one has to sleep: once with its stream, once while it
+        // waits to connect again.
+        let next = path_to_file_url(&dir.join("next.html"));
+        for is_waiting in [false, true] {
+            let other = TabId::new("tab-1");
+            let page = server
+                .open_engine_tab(TabEngine::Native, other.clone(), &next, None)
+                .await
+                .expect("open");
+            if is_waiting {
+                events.shutdown().await.unwrap();
+                // (It connects again after half a second.)
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            server
+                .store_page_state_with(other.clone(), page, Some(TabEngine::Native))
+                .await;
+            server.sleep_excess_tabs().await;
+            let lifecycle = server.state.lock().await.tabs[&tab].lifecycle;
+            assert!(lifecycle.is_sleeping());
+            if !is_waiting {
+                assert!(closes(&mut events).await);
+            }
+            nobody_comes().await;
+
+            // It has its stream again when it wakes.
+            server.close_engine_tabs(std::slice::from_ref(&other)).await;
+            let page = server.reload_page(&tab, &url, None).await.expect("wake");
+            server.store_page_state(tab.clone(), page).await;
+            server.state.lock().await.active_tab = Some(tab.clone());
+            show().await;
+            events = answer(&listener, HEAD).await;
+            events.write_all(b"retry: 0\ndata: c\n\n").await.unwrap();
+        }
+
+        // The tab is closed.
+        server.close_engine_tabs(std::slice::from_ref(&tab)).await;
+        assert!(closes(&mut events).await);
+        nobody_comes().await;
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// What a page reads from a response that has no end shows without input or timers, and
