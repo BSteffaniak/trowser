@@ -16,6 +16,7 @@ use bmux_tui_runtime::{
 use trowser_client::TrowserClient;
 use trowser_config::{TrowserConfig, UiIconsConfig, UiThemeConfig};
 use trowser_ipc::{BackendPreference, Request, Response, ViewportHint, VisualImages};
+use trowser_ipc::{ConsoleCursor, ConsolePart};
 use trowser_terminal::application::BrowserApplicationRenderer;
 use trowser_terminal::icons::IconSet;
 use trowser_terminal::keymap::Keymap;
@@ -29,6 +30,8 @@ use trowser_terminal::visual::{
     VisualRequest,
 };
 
+use crate::clipboard::Clipboard;
+use crate::console::OLDER_DAEMON;
 use crate::{
     activate_or_click_control, activate_or_follow_link, navigation_and_snapshot, snapshot_tab,
 };
@@ -39,6 +42,9 @@ const LOOK_AGAIN_DELAY: std::time::Duration = std::time::Duration::from_millis(6
 
 /// How long the daemon may keep a client waiting for the next frame of its page.
 const VISUAL_WAIT_MS: u32 = 20_000;
+
+/// How many entries of the console are asked for at once.
+const CONSOLE_ENTRIES: u32 = 500;
 
 pub async fn run(
     client: TrowserClient,
@@ -60,7 +66,8 @@ pub async fn run(
     let terminal_caps = TerminalCapabilities::detect();
     let mut program = configured_program(initial_page, size, keymap, config, terminal_caps);
     program.about = about_rows(config, terminal_caps, backend);
-    program.set_effect(effect_factory(client.clone(), backend));
+    let clipboard = Clipboard::default();
+    program.set_effect(effect_factory(client.clone(), backend, clipboard.clone()));
     let startup =
         Some(initial_url.map_or(BrowserAction::LoadActiveSnapshot, BrowserAction::OpenUrl));
 
@@ -72,6 +79,7 @@ pub async fn run(
     let writer = guard
         .writer_mut()
         .ok_or_else(|| anyhow::anyhow!("terminal writer unavailable"))?;
+    let writer = clipboard.writer(writer);
     let mut terminal = Terminal::new(writer, Rect::new(0, 0, size.width, size.height));
     // Chrome colors are truecolor; BMUX reduces them for 256- and 16-color
     // terminals (the theme already picked ANSI colors for 16).
@@ -238,13 +246,30 @@ fn show_cursor() -> std::io::Result<()> {
     out.flush()
 }
 
-fn effect_factory(client: TrowserClient, backend: Option<BackendPreference>) -> BrowserEffect {
+fn effect_factory(
+    client: TrowserClient,
+    backend: Option<BackendPreference>,
+    clipboard: Clipboard,
+) -> BrowserEffect {
     // Whether the daemon knows how to wait.
     let waits = Arc::new(AtomicBool::new(true));
     Arc::new(move |action, generation, size| {
         let client = client.clone();
         if let BrowserAction::VisualWait { tab, frame, wake } = action {
             return visual_wait_command(client, Arc::clone(&waits), (tab, frame), wake, generation);
+        }
+        if let BrowserAction::Copy(text) = action {
+            clipboard.copy(&text);
+            return bmux_tui_runtime::Command::concurrent(async { None });
+        }
+        if let BrowserAction::Console {
+            tab,
+            after,
+            clear,
+            delay,
+        } = action
+        {
+            return console_command(client, tab, (after, clear), delay);
         }
         if let BrowserAction::ScrollTo(y_px) = action {
             return scroll_sync_command(client, y_px, generation, size);
@@ -425,6 +450,39 @@ async fn wait_for_news(
         }
     }
     tokio::time::sleep(wake).await;
+}
+
+/// Reads the console of `tab` after `delay`. A newer request takes its place.
+fn console_command(
+    client: TrowserClient,
+    tab: trowser_session_models::TabId,
+    (after, clear): (Option<ConsoleCursor>, bool),
+    delay: std::time::Duration,
+) -> bmux_tui_runtime::Command<BrowserMessage> {
+    bmux_tui_runtime::Command::replace(
+        bmux_tui_runtime::CommandKey::new("browser.console"),
+        async move {
+            tokio::time::sleep(delay).await;
+            let result = read_console(&client, tab.clone(), after, clear).await;
+            let result = result.map_err(|error| error.to_string());
+            Some(BrowserMessage::ConsoleRead { tab, result })
+        },
+    )
+}
+
+/// What the pages of a tab logged after `after`; with `clear`, that is forgotten first.
+async fn read_console(
+    client: &TrowserClient,
+    tab: trowser_session_models::TabId,
+    after: Option<ConsoleCursor>,
+    clear: bool,
+) -> Result<ConsolePart> {
+    if clear && !client.clear_console(Some(tab.clone())).await? {
+        anyhow::bail!(OLDER_DAEMON);
+    }
+    let answer = client.console(Some(tab), after, CONSOLE_ENTRIES).await?;
+    let (_, part) = answer.ok_or_else(|| anyhow::anyhow!(OLDER_DAEMON))?;
+    Ok(part)
 }
 
 /// One visual-mode request: input and/or a layout of the active native tab,
@@ -661,6 +719,8 @@ async fn execute_action(
         // Routed through commands of their own.
         BrowserAction::Visual { .. }
         | BrowserAction::VisualWait { .. }
+        | BrowserAction::Console { .. }
+        | BrowserAction::Copy(_)
         | BrowserAction::CloseBackgroundTab(_)
         | BrowserAction::Settle(_)
         | BrowserAction::LookAgain(_)

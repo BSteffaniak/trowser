@@ -226,10 +226,10 @@ fn every_toolbar_control_works_by_mouse_at_every_size() {
         click(&mut program, toolbar.menu);
         assert!(program.menu.is_some(), "{width}");
         let menu = program.chrome_geometry().menu.expect("menu popup");
-        // Row 7 is "Keyboard shortcuts".
+        // Row 8 is "Keyboard shortcuts".
         click(
             &mut program,
-            Rect::new(menu.rows.x + 2, menu.rows.y + 7, 4, 1),
+            Rect::new(menu.rows.x + 2, menu.rows.y + 8, 4, 1),
         );
         assert!(program.menu.is_none());
         assert_eq!(program.overlay, Some(Overlay::Help), "{width}");
@@ -711,4 +711,90 @@ fn hovering_a_tab_shows_its_hover_background() {
         Point::new(third.rect.x + 4, third.rect.y),
     );
     assert_eq!(background_at(&program, third.rect.x + 6), Some(hover));
+}
+
+#[test]
+fn the_console_shows_what_the_active_tab_logged() {
+    let logged = |texts: &[&str]| {
+        let mut log = trowser_browser::ConsoleLog::new();
+        for text in texts {
+            log.log(trowser_browser::ConsoleLevel::Error, text, None);
+        }
+        log.read(None, 100, 1000)
+    };
+    for (width, height) in SIZES {
+        let (mut program, recorded) = program(width, height);
+        key(&mut program, KeyCode::F(12));
+        let Some(BrowserAction::Console { tab, after, .. }) = last(&recorded) else {
+            panic!("asked for the console");
+        };
+        assert_eq!((tab.as_str(), after), ("tab-1", None));
+        let answer = |program: &mut BrowserProgram, tab: &str, result| {
+            let tab = TabId::new(tab);
+            let message = BrowserMessage::ConsoleRead { tab, result };
+            program.update(RuntimeEvent::Message(message)).unwrap()
+        };
+        let update = answer(&mut program, "tab-1", Ok(logged(&["one\nE two"])));
+        assert_eq!(update.invalidation, Invalidation::Redraw);
+        let rows = render(&mut program);
+        let area = program.console_area().expect("open");
+        let first = usize::from(area.y);
+        assert!(rows[first].starts_with(" Console"), "{rows:#?}");
+        assert_eq!(rows[first + 1], " E one", "{rows:#?}");
+        assert_eq!(rows[first + 2], "   | E two", "{rows:#?}");
+
+        // It asks on from what it has, and quietly when nothing is new.
+        let asked = recorded.lock().unwrap().len();
+        let next = logged(&["one\nE two"]).next;
+        let part = trowser_browser::ConsolePart {
+            next,
+            ..Default::default()
+        };
+        let update = answer(&mut program, "tab-1", Ok(part));
+        assert_eq!(update.invalidation, Invalidation::None);
+        assert_eq!(recorded.lock().unwrap().len(), asked + 1);
+        assert!(matches!(
+            last(&recorded),
+            Some(BrowserAction::Console { after, .. }) if after == next
+        ));
+
+        key(&mut program, KeyCode::Char('y'));
+        assert_eq!(
+            last(&recorded),
+            Some(BrowserAction::Copy("E one\n  | E two\n".to_string()))
+        );
+        key(&mut program, KeyCode::Char('c'));
+        assert!(matches!(
+            last(&recorded),
+            Some(BrowserAction::Console { clear: true, .. })
+        ));
+
+        // Another tab has its own; a late answer for this one is not mixed in.
+        let mut other = tabs();
+        other[0].active = false;
+        other[1].active = true;
+        program.set_tabs(other);
+        program
+            .update(RuntimeEvent::Message(BrowserMessage::ToastTick))
+            .unwrap();
+        assert!(matches!(
+            last(&recorded),
+            Some(BrowserAction::Console { tab, after: None, .. }) if tab.as_str() == "tab-2"
+        ));
+        answer(&mut program, "tab-1", Ok(logged(&["late"])));
+        answer(&mut program, "tab-2", Err("no\u{1b}[2J".to_string()));
+        let rows = render(&mut program).join("\n");
+        assert!(!rows.contains("late") && !rows.contains('\u{1b}'), "{rows}");
+
+        // A click on it does not reach the page.
+        let asked = recorded.lock().unwrap().len();
+        click(&mut program, area);
+        assert_eq!(recorded.lock().unwrap().len(), asked);
+        key(&mut program, KeyCode::Escape);
+        assert!(program.console.is_none());
+        // Closed, it asks for nothing.
+        let update = answer(&mut program, "tab-2", Ok(logged(&["x"])));
+        assert_eq!(update.invalidation, Invalidation::None);
+        assert_eq!(recorded.lock().unwrap().len(), asked);
+    }
 }

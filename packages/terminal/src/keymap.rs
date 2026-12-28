@@ -62,13 +62,15 @@ pub enum KeyAction {
     OpenMenu,
     /// Show (or leave) the print preview: the page laid out on paper.
     PrintPreview,
+    /// Show (or hide) what the page's scripts logged.
+    PageConsole,
     /// Switch to tab 1 to 8, or to the last tab (9).
     SelectTab(u8),
 }
 
 impl KeyAction {
     /// Every bindable action.
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Quit,
         Self::ScrollDown,
         Self::ScrollUp,
@@ -96,6 +98,7 @@ impl KeyAction {
         Self::NewTab,
         Self::OpenMenu,
         Self::PrintPreview,
+        Self::PageConsole,
         Self::SelectTab(1),
         Self::SelectTab(2),
         Self::SelectTab(3),
@@ -138,6 +141,7 @@ impl KeyAction {
             Self::NewTab => "new_tab",
             Self::OpenMenu => "open_menu",
             Self::PrintPreview => "print_preview",
+            Self::PageConsole => "page_console",
             Self::SelectTab(1) => "select_tab_1",
             Self::SelectTab(2) => "select_tab_2",
             Self::SelectTab(3) => "select_tab_3",
@@ -181,6 +185,7 @@ impl KeyAction {
             Self::NewTab => "New tab",
             Self::OpenMenu => "Menu",
             Self::PrintPreview => "Print preview",
+            Self::PageConsole => "Page console",
             Self::SelectTab(9..) => "Last tab",
             Self::SelectTab(_) => "Switch to tab",
         }
@@ -217,6 +222,7 @@ impl KeyAction {
             | Self::ToggleHelp
             | Self::OpenMenu
             | Self::PrintPreview
+            | Self::PageConsole
             | Self::Quit => KeyGroup::Browser,
         }
     }
@@ -250,6 +256,7 @@ impl KeyAction {
             Self::NewTab => &["t", "ctrl+t"],
             Self::OpenMenu => &["f10"],
             Self::PrintPreview => &["p", "ctrl+p"],
+            Self::PageConsole => &["f12"],
             Self::SelectTab(1) => &["alt+1", "ctrl+1"],
             Self::SelectTab(2) => &["alt+2", "ctrl+2"],
             Self::SelectTab(3) => &["alt+3", "ctrl+3"],

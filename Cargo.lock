@@ -2559,6 +2559,7 @@ dependencies = [
  "bmux_tui_runtime",
  "serde_json",
  "tokio",
+ "trowser_browser",
  "trowser_render",
  "trowser_session_models",
 ]

@@ -33,6 +33,7 @@ bmux_tui_components = { workspace = true, features = [
 ] }
 bmux_tui_runtime = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
+trowser_browser = { workspace = true }
 trowser_render = { workspace = true }
 trowser_session_models = { workspace = true }
 
@@ -50,6 +51,7 @@ fail-on-warnings = [
     "bmux_tui/fail-on-warnings",
     "bmux_tui_components/fail-on-warnings",
     "bmux_tui_runtime/fail-on-warnings",
+    "trowser_browser/fail-on-warnings",
     "trowser_render/fail-on-warnings",
     "trowser_session_models/fail-on-warnings",
 ]

@@ -1,0 +1,13 @@
+<!doctype html>
+<title>Console</title>
+<h1>Console page</h1>
+<p>It logs, warns, throws, and tries to drive the terminal.</p>
+<script>
+console.log("started", 1, { a: [1, 2] });
+console.warn("clear \x1b[2J\x9b2J the screen");
+console.log("one\nE not an entry");
+for (let i = 0; i < 3; i++) console.error("again");
+let ticks = 0;
+setInterval(() => console.debug("late " + ++ticks), 1000);
+missing();
+</script>

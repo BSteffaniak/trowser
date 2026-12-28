@@ -22,6 +22,7 @@ use trowser_session_models::ActionId;
 use trowser_terminal::{RenderMode, TerminalRenderOptions, render_plain_text};
 
 mod bmux_interactive;
+mod clipboard;
 mod console;
 mod print;
 mod trace;

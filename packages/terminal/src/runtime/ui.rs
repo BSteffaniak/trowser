@@ -169,6 +169,8 @@ pub enum MenuCommand {
     Mode(RenderMode),
     /// Close the tab.
     CloseTab,
+    /// What the page's scripts logged.
+    Console,
     /// The key reference.
     Shortcuts,
     /// About trowser.
@@ -187,6 +189,7 @@ impl MenuCommand {
             Self::Mode(RenderMode::Reader) => "Reader mode",
             Self::Mode(RenderMode::Page) => "Page mode",
             Self::CloseTab => "Close tab",
+            Self::Console => "Page console",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::About => "About trowser",
             Self::Quit => "Quit",
@@ -199,6 +202,7 @@ impl MenuCommand {
             Self::Find => Some(KeyAction::Search),
             Self::Reload => Some(KeyAction::Reload),
             Self::CloseTab => Some(KeyAction::CloseTab),
+            Self::Console => Some(KeyAction::PageConsole),
             Self::Shortcuts => Some(KeyAction::ToggleHelp),
             Self::Quit => Some(KeyAction::Quit),
             Self::Mode(_) | Self::About => None,
@@ -208,7 +212,7 @@ impl MenuCommand {
 
 /// The browser menu's commands, top to bottom.
 #[must_use]
-pub const fn menu_commands() -> [MenuCommand; 10] {
+pub const fn menu_commands() -> [MenuCommand; 11] {
     [
         MenuCommand::NewTab,
         MenuCommand::Find,
@@ -217,6 +221,7 @@ pub const fn menu_commands() -> [MenuCommand; 10] {
         MenuCommand::Mode(RenderMode::Reader),
         MenuCommand::Mode(RenderMode::Page),
         MenuCommand::CloseTab,
+        MenuCommand::Console,
         MenuCommand::Shortcuts,
         MenuCommand::About,
         MenuCommand::Quit,
@@ -936,6 +941,7 @@ impl BrowserProgram {
             MenuCommand::Reload => self.action(BrowserAction::Reload),
             MenuCommand::Mode(mode) => self.switch_render_mode(mode),
             MenuCommand::CloseTab => self.action(BrowserAction::CloseTab),
+            MenuCommand::Console => self.toggle_console(),
             MenuCommand::Shortcuts => {
                 self.overlay = Some(Overlay::Help);
                 Update::redraw()

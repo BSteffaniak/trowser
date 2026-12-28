@@ -32,13 +32,14 @@ use bmux_tui_components::toast_stack::{
     ToastBody, ToastItem, ToastPlacement, ToastStack, ToastStackComponent, ToastStackPolicy,
     ToastStackState,
 };
+use trowser_browser::{ConsoleKind, ConsoleLevel};
 
 use crate::icons::Icons;
 use crate::layout::{BrowserLayout, ChromeTarget, FindBar, ModeControl, Popup, TabStrip, Toolbar};
 use crate::omnibox::{Security, chrome_text, site_initial, url_parts};
 use crate::runtime::{
-    BrowserProgram, CONFIRM_DIALOG_ID, Overlay, PROMPT_POLICY, PromptState,
-    confirm_close_all_actions, fit,
+    BrowserProgram, CONFIRM_DIALOG_ID, ConsoleRow, Overlay, PROMPT_POLICY, PromptState,
+    confirm_close_all_actions, console_rows_area, fit,
 };
 use crate::theme::{ChromeTheme, DocumentTheme};
 use crate::visual::VisualScrollTracker;
@@ -99,6 +100,7 @@ pub fn render_browser_frame(
 
     program.paint_document(frame, layout.body);
     render_hint_labels(program, layout.body, frame);
+    render_console(program, &theme, frame);
 
     if let Some(prompt) = &program.prompt
         && prompt.is_editable()
@@ -1038,6 +1040,65 @@ fn render_modal(
             line,
             theme.modal().text,
         );
+    }
+}
+
+/// The console panel: its title with the keys, and the rows it shows.
+fn render_console(program: &BrowserProgram, theme: &ChromeTheme, frame: &mut PaintCx<'_, '_>) {
+    let (Some(panel), Some(area)) = (&program.console, program.console_area()) else {
+        return;
+    };
+    let modal = theme.modal();
+    let palette = theme.palette;
+    frame.fill(LocalRect::terminal(area), " ", modal.background);
+    let title = if panel.errors_only {
+        " Console · errors"
+    } else {
+        " Console"
+    };
+    let keys = if panel.errors_only {
+        "e all · c clear · y copy · Esc close "
+    } else {
+        "e errors · c clear · y copy · Esc close "
+    };
+    let bar = Style::new().fg(palette.muted).bg(palette.strip);
+    let width = usize::from(area.width);
+    let gap = width.saturating_sub(display_width(title) + display_width(keys));
+    let bar_line = Line::from_spans([
+        Span::styled(title, bar.fg(palette.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(" ".repeat(gap), bar),
+        Span::styled(if gap > 0 { keys } else { "" }, bar),
+    ]);
+    let title_row = Rect::new(area.x, area.y, area.width, area.height.min(1));
+    frame.fill(LocalRect::terminal(title_row), " ", bar);
+    frame.write_line_with_fallback_style(LocalRect::terminal(title_row), &bar_line, bar);
+
+    let inner = console_rows_area(area);
+    let rows = panel.rows(usize::from(inner.width), usize::from(inner.height));
+    let note = match &panel.failure {
+        Some(failure) => Some(chrome_text(failure)),
+        None if rows.is_empty() => Some("Nothing was logged.".to_string()),
+        None => None,
+    };
+    let lines = note.map_or_else(
+        || {
+            let line = |row: ConsoleRow| {
+                let style = match (row.kind, row.level) {
+                    (ConsoleKind::Navigation, _) => modal.text.fg(palette.accent),
+                    (_, ConsoleLevel::Error) => modal.text.fg(palette.danger),
+                    (_, ConsoleLevel::Warn) => modal.text.fg(palette.warning),
+                    (_, ConsoleLevel::Info) => modal.text,
+                    (_, ConsoleLevel::Debug) => modal.muted,
+                };
+                Line::from_spans([Span::styled(row.text, style)])
+            };
+            rows.into_iter().map(line).collect()
+        },
+        |note| vec![Line::from_spans([Span::styled(note, modal.muted)])],
+    );
+    for (y, line) in (inner.y..inner.bottom()).zip(&lines) {
+        let row = Rect::new(inner.x, y, inner.width, 1);
+        frame.write_line_with_fallback_style(LocalRect::terminal(row), line, modal.text);
     }
 }
 

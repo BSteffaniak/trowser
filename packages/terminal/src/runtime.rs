@@ -51,8 +51,10 @@ use crate::visual::{
     dom_key,
 };
 
+mod console;
 mod ui;
 
+pub use console::{ConsolePanel, ConsoleRow, console_rows_area};
 pub use ui::{
     Bubble, FindState, MenuCommand, OmniboxState, Overlay, PointerState, Toast, UiOptions, fit,
     menu_commands,
@@ -183,6 +185,13 @@ pub enum BrowserMessage {
         /// Request generation, to reject stale completions.
         generation: u64,
     },
+    /// What the pages of a tab logged since the last time, for the console panel.
+    ConsoleRead {
+        /// The tab.
+        tab: trowser_session_models::TabId,
+        /// Its new entries, or why there are none.
+        result: Result<trowser_browser::ConsolePart, String>,
+    },
     /// A browser command failed.
     Failed {
         /// Human-readable failure text.
@@ -259,6 +268,20 @@ pub enum BrowserAction {
         /// Body width in cells.
         cols: u16,
     },
+    /// Read what the pages of a tab logged, under a replaceable command key of its own; answered
+    /// with [`BrowserMessage::ConsoleRead`].
+    Console {
+        /// The tab.
+        tab: trowser_session_models::TabId,
+        /// What the client has.
+        after: Option<trowser_browser::ConsoleCursor>,
+        /// Whether to forget the entries first.
+        clear: bool,
+        /// How long to wait before.
+        delay: Duration,
+    },
+    /// Put text on the terminal's clipboard. Not answered.
+    Copy(String),
     /// Visual page mode: wait until the daemon says that the frame shown is worth following by
     /// another; answered with [`BrowserMessage::VisualTick`].
     VisualWait {
@@ -432,6 +455,8 @@ pub struct BrowserProgram {
     pub menu: Option<Cell<bmux_tui_components::menu::MenuState>>,
     /// The open modal panel.
     pub overlay: Option<Overlay>,
+    /// The console panel, while it is open.
+    pub console: Option<ConsolePanel>,
     /// Transient notices, newest first.
     pub toasts: Vec<Toast>,
     next_toast: u64,
@@ -503,6 +528,7 @@ impl BrowserProgram {
             pointer: PointerState::default(),
             menu: None,
             overlay: None,
+            console: None,
             toasts: Vec::new(),
             next_toast: 0,
             toasts_changed: false,
@@ -988,6 +1014,9 @@ impl BrowserProgram {
         if let Some(update) = self.handle_chrome_mouse(mouse) {
             return update;
         }
+        if let Some(update) = self.handle_console_mouse(mouse) {
+            return update;
+        }
         if let Some(update) = self.handle_visual_mouse(mouse) {
             return update;
         }
@@ -1040,6 +1069,9 @@ impl BrowserProgram {
     }
 
     fn handle_unprompted_key(&mut self, stroke: KeyStroke) -> Update<BrowserMessage> {
+        if let Some(update) = self.handle_console_key(stroke) {
+            return update;
+        }
         if stroke.key == KeyCode::Escape && self.preview.take().is_some() {
             self.status.clear();
             return Update::redraw();
@@ -1074,6 +1106,9 @@ impl BrowserProgram {
         let Some(action) = action else {
             return Update::none();
         };
+        if action == KeyAction::PageConsole {
+            return self.toggle_console();
+        }
         if self.preview.is_some() {
             return self.preview_key_action(action);
         }
@@ -1091,7 +1126,7 @@ impl BrowserProgram {
             KeyAction::NewTab => self.focus_omnibox(true),
             KeyAction::OpenMenu => self.open_menu(),
             // Handled before (the print preview's own keys).
-            KeyAction::PrintPreview => Update::none(),
+            KeyAction::PrintPreview | KeyAction::PageConsole => Update::none(),
             KeyAction::SelectTab(number) => self.select_tab(number),
             KeyAction::Reload if self.is_loading() => self.stop_loading(),
             KeyAction::NextTab => self.action(BrowserAction::NextTab),
@@ -2346,6 +2381,8 @@ const fn action_status(action: &BrowserAction) -> &'static str {
         BrowserAction::CloseAllTabs => "closing all tabs",
         BrowserAction::Visual { .. }
         | BrowserAction::VisualWait { .. }
+        | BrowserAction::Console { .. }
+        | BrowserAction::Copy(_)
         | BrowserAction::Settle(_)
         | BrowserAction::LookAgain(_) => "rendering",
         BrowserAction::PrintPreview { .. } => "laying out pages",
@@ -2364,6 +2401,7 @@ impl Program for BrowserProgram {
         if self.show_settled_page() && update.invalidation == Invalidation::None {
             update.invalidation = Invalidation::Redraw;
         }
+        let update = self.follow_console_tab(update);
         Ok(self.finish_update(update))
     }
 }
@@ -2420,6 +2458,9 @@ impl BrowserProgram {
                 self.tabs_updated(tabs)
             }
             RuntimeEvent::Message(BrowserMessage::ToastTick) => self.expire_toasts(),
+            RuntimeEvent::Message(BrowserMessage::ConsoleRead { tab, result }) => {
+                self.console_read(&tab, result)
+            }
             RuntimeEvent::Message(BrowserMessage::ScrollSynced { page, generation })
                 if generation == self.request_generation && !self.loading =>
             {
