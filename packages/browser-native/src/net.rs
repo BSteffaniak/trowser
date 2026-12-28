@@ -32,6 +32,7 @@ use bmux_html::fetch::{
     PrivateNetworkRule, ResourceBlocking, ResourcePolicy, StreamingTransport, Transport, Url,
 };
 use serde::{Deserialize, Serialize};
+use switchy_async::socket::Keepalive;
 use switchy_async::sync::mpsc::bounded;
 use switchy_async::sync::oneshot;
 use switchy_async::task::AbortHandle;
@@ -159,6 +160,13 @@ impl HttpTransport {
             // Fetch follows redirects itself, checking every hop.
             .redirect_limit(0)
             .connect_timeout(limits.connect_timeout)
+            // Finds servers that are gone without a word after about two minutes; responses
+            // themselves may be silent for as long as they like.
+            .tcp_keepalive(Keepalive {
+                idle: Duration::from_secs(60),
+                interval: Duration::from_secs(15),
+                count: 4,
+            })
             .user_agent(&limits.user_agent)
             .build()
             .map_err(|error| format!("TLS is unavailable on this platform: {error}"));
