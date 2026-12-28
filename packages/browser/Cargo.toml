@@ -12,6 +12,7 @@ version     = { workspace = true }
 
 [dependencies]
 serde                  = { workspace = true, features = ["derive"] }
+switchy_thread         = { workspace = true, optional = true, features = ["std"] }
 thiserror              = { workspace = true }
 trowser_render         = { workspace = true }
 trowser_session_models = { workspace = true }
@@ -20,8 +21,11 @@ trowser_session_models = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
 
 [features]
+# The consoles of all tabs, which the daemon shares with its backends.
+console-store = ["dep:switchy_thread"]
 default = []
 fail-on-warnings = [
+    "switchy_thread?/fail-on-warnings",
     "trowser_render/fail-on-warnings",
     "trowser_session_models/fail-on-warnings",
 ]

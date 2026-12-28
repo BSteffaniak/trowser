@@ -53,7 +53,7 @@ use switchy_thread::sync::{Mutex, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
     BrowserBackend, BrowserBackendKind, BrowserCapabilities, BrowserError, BrowserResult,
-    ExtractedPage, InspectRequest, NavigateRequest, PageInspection,
+    ConsoleStore, ExtractedPage, InspectRequest, NavigateRequest, PageInspection,
 };
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
@@ -157,6 +157,9 @@ pub struct NativeBackendConfig {
     /// Called when something came for a page's scripts, so that the host can tick it before
     /// it would by itself.
     pub wake: Option<NetworkWake>,
+    /// Where what pages log goes. The daemon owns it: it closes a tab's console, not this
+    /// backend.
+    pub consoles: ConsoleStore,
 }
 
 impl Default for NativeBackendConfig {
@@ -171,6 +174,7 @@ impl Default for NativeBackendConfig {
             private_networks: Some(Arc::new(PrivateNetworkRule::default())),
             cookies: Arc::new(ProfileCookies::in_memory()),
             wake: None,
+            consoles: ConsoleStore::default(),
         }
     }
 }
@@ -330,7 +334,7 @@ impl NativeBrowser {
         Ok(Self {
             fetcher,
             fetch_host,
-            host: host_for(config.isolation, engine, policy)?,
+            host: host_for(config.isolation, engine, policy, config.consoles.clone())?,
             history: Mutex::new(BTreeMap::new()),
         })
     }
@@ -927,7 +931,7 @@ pub const fn native_capabilities() -> BrowserCapabilities {
         dom_snapshot: true,
         screenshot: false,
         page_inspection: true,
-        console: false,
+        console: true,
     }
 }
 

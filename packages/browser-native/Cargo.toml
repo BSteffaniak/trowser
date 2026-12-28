@@ -22,7 +22,7 @@ switchy_http           = { workspace = true, features = ["net-tokio"] }
 switchy_http_cookie    = { workspace = true, features = ["serde"] }
 switchy_thread         = { workspace = true, features = ["std"] }
 thiserror              = { workspace = true }
-trowser_browser        = { workspace = true }
+trowser_browser        = { workspace = true, features = ["console-store"] }
 trowser_private_files  = { workspace = true }
 trowser_render         = { workspace = true }
 trowser_session_models = { workspace = true }

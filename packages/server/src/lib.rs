@@ -4,6 +4,7 @@
 
 //! Daemon runtime for trowser.
 
+mod console;
 mod lifecycle;
 mod loading;
 mod settle;
@@ -23,6 +24,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
+use trowser_browser::ConsoleStore;
 use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpError, CdpResourcePolicy};
 use trowser_browser_native::{
     Activation, FetchLimits, HistoryMode, IsolationMode, NativeBackendConfig, NativeBrowser,
@@ -421,6 +423,8 @@ pub struct TrowserServer {
     ticker: Arc<visual::VisualTicker>,
     /// Ends the wait for a page that settles when its tab closes.
     closing: settle::Closing,
+    /// What the pages of each tab logged. (Only in memory: pages log private things.)
+    consoles: ConsoleStore,
 }
 
 impl TrowserServer {
@@ -442,6 +446,7 @@ impl TrowserServer {
             session_file: SessionFile::default(),
             ticker: Arc::default(),
             closing: settle::Closing::default(),
+            consoles: ConsoleStore::default(),
         }
     }
 
@@ -578,6 +583,12 @@ impl TrowserServer {
                 let max_wait = Duration::from_millis(u64::from(max_wait_ms));
                 self.handle_visual_wait(&tab_id, frame, max_wait).await
             }
+            Request::Console {
+                tab_id,
+                after,
+                limit,
+            } => self.handle_console(tab_id, after, limit).await,
+            Request::ClearConsole { tab_id } => self.handle_clear_console(tab_id).await,
         }
     }
 
@@ -728,6 +739,7 @@ impl TrowserServer {
         {
             self.close_loading(&tab_id).await;
             self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
+            self.consoles.forget(&tab_id);
             return Response::Error {
                 message: format!("request {request_id} canceled"),
             };
@@ -744,6 +756,7 @@ impl TrowserServer {
         };
         if !shown {
             self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
+            self.consoles.forget(&tab_id);
             return Response::Error {
                 message: format!("tab {} was closed while it loaded", tab_id.as_str()),
             };
@@ -1026,6 +1039,7 @@ impl TrowserServer {
         self.close_engine_tabs(std::slice::from_ref(&tab_id)).await;
 
         let mut state = self.state.lock().await;
+        self.consoles.forget(&tab_id);
         if state.tabs.remove(&tab_id).is_none() {
             return Response::Error {
                 message: format!("unknown tab {}", tab_id.as_str()),
@@ -1698,6 +1712,7 @@ impl TrowserServer {
         let (page, engine) = self.fall_back(tab_id, url, viewport, native, attempt).await;
         if !self.state.lock().await.tabs.contains_key(tab_id) {
             self.close_engine_tabs(std::slice::from_ref(tab_id)).await;
+            self.consoles.forget(tab_id);
             return Err(TabError::Interrupted(format!(
                 "tab {} was closed while it loaded",
                 tab_id.as_str()
@@ -1983,6 +1998,7 @@ impl TrowserServer {
             }),
             cookies: Arc::clone(&self.cookies),
             wake: Some(NetworkWake::new(move || ticker.wake())),
+            consoles: self.consoles.clone(),
         }
     }
 
@@ -2043,6 +2059,7 @@ impl TrowserServer {
         {
             let mut state = self.state.lock().await;
             state.tabs.clear();
+            self.consoles.forget_all();
             state.auto_tabs.clear();
             state.active_tab = None;
             state.next_tab_id = next_tab_id_after(&snapshot);

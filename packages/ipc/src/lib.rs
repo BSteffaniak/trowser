@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, SessionSnapshot, TabId};
 
+pub use trowser_browser::{
+    ConsoleCursor, ConsoleEntry, ConsoleKind, ConsoleLevel, ConsoleLog, ConsolePart,
+};
 pub use visual::{
     BandContent, BandPatch, BandUpdate, HeaderPatch, IslandRaster, ItemRun, VisualFrame,
     VisualFrameError, VisualHeader, VisualImages, VisualMatch, VisualUpdate, layout,
@@ -34,8 +37,10 @@ pub use visual::{
 /// [`Response::Settled`]; an older daemon drops the connection that asks. Version 15 added
 /// [`SemanticPage::notice`] and [`SemanticPage::failed`]. Version 16 added
 /// [`Request::VisualWait`]; an older daemon drops the connection that asks, and its clients ask
-/// for frames after [`VisualUpdate::wake_ms`] as before.
-pub const PROTOCOL_VERSION: u16 = 16;
+/// for frames after [`VisualUpdate::wake_ms`] as before. Version 17 added [`Request::Console`],
+/// [`Request::ClearConsole`] and [`Response::Console`]; an older daemon drops the connection that
+/// asks.
+pub const PROTOCOL_VERSION: u16 = 17;
 
 /// Initial client hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +287,17 @@ pub enum Request {
         frame: u64,
         max_wait_ms: u32,
     },
+    /// Reads what the pages of a tab (the active one without `tab_id`) logged: the entries
+    /// after `after`, or without it the newest ones, about `limit` at most (the daemon has a
+    /// bound of its own). Answered with [`Response::Console`].
+    Console {
+        tab_id: Option<TabId>,
+        after: Option<ConsoleCursor>,
+        limit: u32,
+    },
+    /// Forgets what the pages of a tab (the active one without `tab_id`) logged. Answered with
+    /// [`Response::Ok`].
+    ClearConsole { tab_id: Option<TabId> },
 }
 
 /// How [`Request::Settle`] left the page.
@@ -320,6 +336,9 @@ pub enum Response {
     Printed { pages: Vec<PrintedPage> },
     /// How a tab settled, and how long that took.
     Settled { state: SettleState, waited_ms: u32 },
+    /// Entries of a tab's console. While [`ConsolePart::more`] is set, there are more after
+    /// [`ConsolePart::next`].
+    Console { tab_id: TabId, part: ConsolePart },
 }
 
 /// How to print a tab ([`Request::Print`]): the page box `@page` rules fall back to,
@@ -435,8 +454,9 @@ pub fn decode_response(bytes: &[u8]) -> Result<Response, bmux_codec::Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BackendPreference, ClientHello, ProtocolCapabilities, Request, Response, ServerHello,
-        ServerStatus, decode_request, decode_response, encode_request, encode_response,
+        BackendPreference, ClientHello, ConsoleCursor, ConsoleLevel, ConsoleLog, ConsolePart,
+        ProtocolCapabilities, Request, Response, ServerHello, ServerStatus, decode_request,
+        decode_response, encode_request, encode_response,
     };
 
     #[test]
@@ -737,5 +757,52 @@ mod tests {
             decode_response(&encoded).expect("decode response"),
             response
         );
+    }
+
+    #[test]
+    fn console_requests_and_answers_round_trip() {
+        use trowser_session_models::TabId;
+
+        for request in [
+            Request::Console {
+                tab_id: Some(TabId::new("tab-1")),
+                after: Some(ConsoleCursor {
+                    seq: 7,
+                    repeated: 2,
+                }),
+                limit: 100,
+            },
+            Request::Console {
+                tab_id: None,
+                after: None,
+                limit: 0,
+            },
+            Request::ClearConsole { tab_id: None },
+        ] {
+            let encoded = encode_request(&request).expect("encode request");
+            assert_eq!(decode_request(&encoded).expect("decode request"), request);
+        }
+        let mut log = ConsoleLog::new();
+        log.navigated("https://a.test/");
+        for level in [
+            ConsoleLevel::Debug,
+            ConsoleLevel::Info,
+            ConsoleLevel::Warn,
+            ConsoleLevel::Error,
+            ConsoleLevel::Error,
+        ] {
+            log.log(level, "said\nmore", Some("https://a.test/:3"));
+        }
+        let part = log.read(None, 10, 1000);
+        assert_eq!(part.entries.last().map(|entry| entry.repeated), Some(2));
+        for part in [part, ConsolePart::default()] {
+            let tab_id = TabId::new("tab-1");
+            let response = Response::Console { tab_id, part };
+            let encoded = encode_response(&response).expect("encode response");
+            assert_eq!(
+                decode_response(&encoded).expect("decode response"),
+                response
+            );
+        }
     }
 }

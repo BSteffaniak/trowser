@@ -16,6 +16,8 @@ pub mod settle;
 pub use console::{
     ConsoleCursor, ConsoleEntry, ConsoleKind, ConsoleLevel, ConsoleLog, ConsolePart,
 };
+#[cfg(feature = "console-store")]
+pub use console::{ConsoleStore, TabConsole};
 pub use inspect::{
     DEFAULT_STYLE_PROPERTIES, InspectRequest, InspectedElement, InspectedNode, PageInspection,
     PxRect,

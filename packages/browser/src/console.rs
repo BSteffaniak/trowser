@@ -5,11 +5,19 @@
 //! marks spelled out, and [`ConsoleEntry::lines`] marks the lines that follow a line break: a
 //! page can neither drive the terminal nor make up an entry.
 
+#[cfg(feature = "console-store")]
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+#[cfg(feature = "console-store")]
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "console-store")]
+use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_render::escape_terminal_text;
+#[cfg(feature = "console-store")]
+use trowser_session_models::TabId;
 
 /// Entries a tab keeps: the oldest go first.
 const MAX_ENTRIES: usize = 500;
@@ -248,6 +256,71 @@ impl ConsoleLog {
             self.bytes -= oldest.bytes();
             self.dropped += 1;
         }
+    }
+}
+
+/// The console of one tab, shared by the daemon and the backend that fills it.
+#[cfg(feature = "console-store")]
+pub type TabConsole = Arc<Mutex<ConsoleLog>>;
+
+/// The consoles of all tabs. The daemon owns them, so they outlive a tab's documents and
+/// whichever backend shows it; clones share them.
+#[cfg(feature = "console-store")]
+#[derive(Debug, Clone, Default)]
+pub struct ConsoleStore {
+    tabs: Arc<Mutex<BTreeMap<TabId, TabConsole>>>,
+}
+
+/// Equal: the same consoles.
+#[cfg(feature = "console-store")]
+impl PartialEq for ConsoleStore {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.tabs, &other.tabs)
+    }
+}
+
+#[cfg(feature = "console-store")]
+impl Eq for ConsoleStore {}
+
+#[cfg(feature = "console-store")]
+impl ConsoleStore {
+    /// The console of `tab`, made on first use.
+    #[must_use]
+    pub fn tab(&self, tab: &TabId) -> TabConsole {
+        let mut tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(tabs.entry(tab.clone()).or_default())
+    }
+
+    /// [`ConsoleLog::read`] of the console of `tab`.
+    #[must_use]
+    pub fn read(
+        &self,
+        tab: &TabId,
+        after: Option<ConsoleCursor>,
+        limit: usize,
+        max_bytes: usize,
+    ) -> ConsolePart {
+        let console = self.tab(tab);
+        let log = console.lock().unwrap_or_else(PoisonError::into_inner);
+        log.read(after, limit, max_bytes)
+    }
+
+    /// [`ConsoleLog::clear`] of the console of `tab`.
+    pub fn clear(&self, tab: &TabId) {
+        let console = self.tab(tab);
+        (console.lock().unwrap_or_else(PoisonError::into_inner)).clear();
+    }
+
+    /// Drops the console of `tab`, which was closed.
+    pub fn forget(&self, tab: &TabId) {
+        let mut tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+        tabs.remove(tab);
+    }
+
+    /// Drops the consoles of all tabs.
+    pub fn forget_all(&self) {
+        let mut tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+        tabs.clear();
     }
 }
 

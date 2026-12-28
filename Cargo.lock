@@ -2361,6 +2361,7 @@ version = "0.0.1-alpha.0"
 dependencies = [
  "serde",
  "serde_json",
+ "switchy_thread",
  "thiserror",
  "trowser_render",
  "trowser_session_models",
@@ -2497,6 +2498,7 @@ dependencies = [
  "bmux_codec",
  "bmux_html_models",
  "serde",
+ "trowser_browser",
  "trowser_render",
  "trowser_session_models",
 ]

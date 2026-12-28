@@ -119,11 +119,40 @@ pub enum Command {
     /// Print the active tab (or a URL, opened on the native backend) as pages:
     /// `@media print` styles, `@page` sizes and margins, page breaks.
     Print(PrintArgs),
+    /// Show what the pages of a tab logged, and the errors nobody caught.
+    Console(ConsoleArgs),
     /// Compare the native engine against Chromium on pages (DOM, computed
     /// styles, box geometry, semantic blocks). A development tool, built
     /// only with the CLI's `differential` feature.
     #[cfg(feature = "diff")]
     Diff(DiffArgs),
+}
+
+/// Arguments for `trowser console`.
+#[derive(Debug, Clone, Args)]
+pub struct ConsoleArgs {
+    /// Tab id to read; the active tab without it.
+    #[arg(long)]
+    pub tab: Option<String>,
+    /// Leave out messages less severe than this.
+    #[arg(long, value_enum, default_value_t = ConsoleLevelArg::Debug)]
+    pub level: ConsoleLevelArg,
+    /// Forget the messages instead of showing them.
+    #[arg(long, conflicts_with = "level")]
+    pub clear: bool,
+}
+
+/// How severe a console message is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ConsoleLevelArg {
+    /// Everything.
+    Debug,
+    /// `console.log` and `console.info`.
+    Info,
+    /// Warnings.
+    Warn,
+    /// Errors.
+    Error,
 }
 
 /// Arguments for `trowser print`.
@@ -285,7 +314,7 @@ pub enum BackendArg {
 mod tests {
     use clap::Parser;
 
-    use super::{BackendArg, Cli, Command, TabsCommand, describe_version};
+    use super::{BackendArg, Cli, Command, ConsoleLevelArg, TabsCommand, describe_version};
 
     #[test]
     fn version_names_the_build_flavour_and_the_script_engine() {
@@ -360,6 +389,25 @@ mod tests {
         else {
             panic!("expected tabs close-all command");
         };
+    }
+
+    #[test]
+    fn parses_console_command() {
+        let parse = |args: &[&str]| {
+            let args = ["trowser", "console"].iter().chain(args);
+            Cli::try_parse_from(args).map(|cli| match cli.command {
+                Some(Command::Console(args)) => (args, cli.json),
+                other => panic!("expected console command, not {other:?}"),
+            })
+        };
+        let (args, json) = parse(&[]).expect("parse command");
+        assert!(args.tab.is_none() && !args.clear && !json);
+        assert_eq!(args.level, ConsoleLevelArg::Debug);
+        let (args, json) = parse(&["--tab", "tab-1", "--level", "warn", "--json"]).unwrap();
+        assert_eq!((args.tab.as_deref(), json), (Some("tab-1"), true));
+        assert_eq!(args.level, ConsoleLevelArg::Warn);
+        assert!(parse(&["--clear"]).unwrap().0.clear);
+        assert!(parse(&["--clear", "--level", "warn"]).is_err());
     }
 
     #[cfg(feature = "diff")]

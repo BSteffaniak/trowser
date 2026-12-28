@@ -23,7 +23,7 @@ use bmux_html::{
     Document, DocumentMatch, DocumentResponse, HtmlEngine, Page, SnapshotOffsets, SnapshotRequest,
 };
 use switchy_thread::sync::{Mutex, PoisonError};
-use trowser_browser::{InspectRequest, InspectedElement};
+use trowser_browser::{ConsoleLevel, ConsoleStore, InspectRequest, InspectedElement, TabConsole};
 use trowser_render::{PageNotice, SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
 
@@ -350,12 +350,31 @@ pub fn host_for(
     mode: IsolationMode,
     engine: HtmlEngine,
     policy: PagePolicy,
+    consoles: ConsoleStore,
 ) -> Result<Box<dyn TabHost>, NativeError> {
     match mode {
-        IsolationMode::Thread => Ok(Box::new(ThreadTabHost::new(engine, policy))),
+        IsolationMode::Thread => Ok(Box::new(ThreadTabHost::new(engine, policy, consoles))),
         IsolationMode::Process => Err(NativeError::Unsupported(
             "process isolation is not implemented yet; use thread isolation".to_string(),
         )),
+    }
+}
+
+/// Puts what a document logs into the console of its tab, as it comes: also from a script that
+/// does not end.
+struct DocumentConsole(TabConsole);
+
+impl bmux_html::ConsoleSink for DocumentConsole {
+    fn message(&self, _base: &str, message: &bmux_html::models::ConsoleMessage) {
+        use bmux_html::models::ConsoleLevel as Level;
+        let level = match message.level {
+            Level::Debug => ConsoleLevel::Debug,
+            Level::Info => ConsoleLevel::Info,
+            Level::Warn => ConsoleLevel::Warn,
+            Level::Error => ConsoleLevel::Error,
+        };
+        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        log.log(level, &message.text, None);
     }
 }
 
@@ -478,6 +497,7 @@ const MAX_CACHED_RASTERS: usize = 256;
 pub struct ThreadTabHost {
     engine: HtmlEngine,
     policy: PagePolicy,
+    consoles: ConsoleStore,
     tabs: Mutex<BTreeMap<TabId, Arc<HostedTab>>>,
 }
 
@@ -490,12 +510,13 @@ impl std::fmt::Debug for ThreadTabHost {
 }
 
 impl ThreadTabHost {
-    /// A host loading documents with `engine` under `policy`.
+    /// A host loading documents with `engine` under `policy`. What they log goes to `consoles`.
     #[must_use]
-    pub const fn new(engine: HtmlEngine, policy: PagePolicy) -> Self {
+    pub const fn new(engine: HtmlEngine, policy: PagePolicy, consoles: ConsoleStore) -> Self {
         Self {
             engine,
             policy,
+            consoles,
             tabs: Mutex::new(BTreeMap::new()),
         }
     }
@@ -611,8 +632,11 @@ impl TabHost for ThreadTabHost {
 
     fn load(&self, tab: &TabId, request: LoadRequest) -> Result<(), NativeError> {
         profiling::scope!("native_load");
-        let document = self
-            .engine
+        let console = self.consoles.tab(tab);
+        (console.lock().unwrap_or_else(PoisonError::into_inner)).navigated(&request.url);
+        let engine = self.engine.clone();
+        let document = engine
+            .with_console(Arc::new(DocumentConsole(console)))
             .load_response(
                 &request.html,
                 Some(&request.url),

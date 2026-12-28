@@ -7,7 +7,7 @@
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use trowser_config::ConfigPaths;
-use trowser_ipc::{Request, Response, SettleState};
+use trowser_ipc::{ConsoleCursor, ConsolePart, Request, Response, SettleState};
 use trowser_session_models::TabId;
 
 /// Client-side errors.
@@ -163,6 +163,59 @@ impl TrowserClient {
             Some(Response::Error { message }) => Err(ClientError::Server(message)),
             Some(unexpected) => Err(ClientError::Server(format!(
                 "unexpected answer to a wait: {unexpected:?}"
+            ))),
+        }
+    }
+
+    /// Reads what the pages of a tab (the active one without `tab_id`) logged after `after`, or
+    /// the newest entries without it ([`Request::Console`]). `None`: the daemon dropped the
+    /// connection without a word of an answer, as one older than the request does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when connecting, encoding, writing, reading, or decoding fails.
+    pub async fn console(
+        &self,
+        tab_id: Option<TabId>,
+        after: Option<ConsoleCursor>,
+        limit: u32,
+    ) -> ClientResult<Option<(TabId, ConsolePart)>> {
+        let request = Request::Console {
+            tab_id,
+            after,
+            limit,
+        };
+        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.exchange(&request))
+            .await
+            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))??;
+        match answer {
+            None => Ok(None),
+            Some(Response::Console { tab_id, part }) => Ok(Some((tab_id, part))),
+            Some(Response::Error { message }) => Err(ClientError::Server(message)),
+            Some(unexpected) => Err(ClientError::Server(format!(
+                "unexpected answer for a console: {unexpected:?}"
+            ))),
+        }
+    }
+
+    /// Forgets what the pages of a tab (the active one without `tab_id`) logged
+    /// ([`Request::ClearConsole`]). `false`: the daemon is older than the request, as with
+    /// [`Self::console`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when connecting, encoding, writing, reading, or decoding fails.
+    pub async fn clear_console(&self, tab_id: Option<TabId>) -> ClientResult<bool> {
+        let request = Request::ClearConsole { tab_id };
+        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.exchange(&request))
+            .await
+            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))??;
+        match answer {
+            None => Ok(false),
+            Some(Response::Ok) => Ok(true),
+            Some(Response::Error { message }) => Err(ClientError::Server(message)),
+            Some(unexpected) => Err(ClientError::Server(format!(
+                "unexpected answer for a console: {unexpected:?}"
             ))),
         }
     }
