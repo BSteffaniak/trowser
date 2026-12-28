@@ -10,6 +10,8 @@
 //! every block as one independently measured, keyed item while still drawing
 //! list markers, quote bars and indentation.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 use trowser_session_models::ActionId;
 
@@ -821,6 +823,44 @@ pub fn sanitize_terminal_text(input: &str) -> String {
         .collect()
 }
 
+/// Spells out what a terminal would act on or not show.
+///
+/// For text whose reader should see all of it (a page's console): control characters as `\x1b`
+/// or `\u{9b}`; direction marks, line and paragraph separators, zero-width spaces and tag
+/// characters as `\u{202e}`. Line breaks (also CR LF, as LF) and tabs stay.
+///
+/// The result has at most `max_bytes` bytes. The second value is how many bytes of `input` it
+/// leaves out.
+#[must_use]
+pub fn escape_terminal_text(input: &str, max_bytes: usize) -> (String, usize) {
+    let mut out = String::with_capacity(input.len().min(max_bytes));
+    for (at, ch) in input.char_indices() {
+        let start = out.len();
+        match ch {
+            '\r' if input[at + 1..].starts_with('\n') => {}
+            '\n' | '\t' => out.push(ch),
+            '\0'..='\x1f' | '\x7f' => {
+                let _ = write!(out, "\\x{:02x}", u32::from(ch));
+            }
+            _ if ch.is_control() || is_invisible(ch) => out.extend(ch.escape_unicode()),
+            _ => out.push(ch),
+        }
+        if out.len() > max_bytes {
+            out.truncate(start);
+            return (out, input.len() - at);
+        }
+    }
+    (out, 0)
+}
+
+/// Whether `ch` reorders or breaks the text around it, or stands in it unseen. (Joiners do
+/// not count: scripts and emoji need them.)
+const fn is_invisible(ch: char) -> bool {
+    matches!(ch,
+        '\u{61c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{2069}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
+}
+
 /// Replaces every control character with spaces, keeping byte offsets.
 ///
 /// Each control character (newlines and tabs included) becomes as many
@@ -963,8 +1003,8 @@ impl Sanitize for Link {
 mod tests {
     use super::{
         Block, BlockId, BlockKind, Container, Control, ControlKind, ImagePreview, SemanticPage,
-        SemanticRegion, Table, TableCell, TableRow, TextRun, TextStyle, mask_terminal_controls,
-        sanitize_page, sanitize_terminal_text,
+        SemanticRegion, Table, TableCell, TableRow, TextRun, TextStyle, escape_terminal_text,
+        mask_terminal_controls, sanitize_page, sanitize_terminal_text,
     };
 
     #[test]
@@ -988,6 +1028,27 @@ mod tests {
             height: Some(1),
         };
         assert_eq!(preview.intrinsic_dimensions(), Some((37, 19)));
+    }
+
+    #[test]
+    fn escaped_text_shows_what_a_terminal_would_act_on() {
+        let all = |text: &str| escape_terminal_text(text, usize::MAX).0;
+        assert_eq!(all("a\r\nb\tc\rd"), "a\nb\tc\\x0dd");
+        assert_eq!(all("\u{1b}[2J\0\u{7f}\u{9b}"), "\\x1b[2J\\x00\\x7f\\u{9b}");
+        assert_eq!(
+            all("a\u{202e}b\u{200b}\u{2028}"),
+            "a\\u{202e}b\\u{200b}\\u{2028}"
+        );
+        // Joiners and letters of all scripts stay.
+        let kept = "e\u{301} \u{1f469}\u{200d}\u{1f4bb} \u{645}\u{200c}\u{627} \u{65e5}";
+        assert_eq!(all(kept), kept);
+        // An escape is left out as a whole.
+        assert_eq!(escape_terminal_text("ab\u{1b}cd", 5), ("ab".to_string(), 3));
+        assert_eq!(
+            escape_terminal_text("ab\u{1b}cd", 6),
+            ("ab\\x1b".to_string(), 2)
+        );
+        assert_eq!(escape_terminal_text("ab", 2), ("ab".to_string(), 0));
     }
 
     #[test]

@@ -9,9 +9,13 @@ use thiserror::Error;
 use trowser_render::SemanticPage;
 use trowser_session_models::TabId;
 
+pub mod console;
 pub mod inspect;
 pub mod settle;
 
+pub use console::{
+    ConsoleCursor, ConsoleEntry, ConsoleKind, ConsoleLevel, ConsoleLog, ConsolePart,
+};
 pub use inspect::{
     DEFAULT_STYLE_PROPERTIES, InspectRequest, InspectedElement, InspectedNode, PageInspection,
     PxRect,
@@ -50,6 +54,8 @@ pub struct BrowserCapabilities {
     /// Whether the backend can report a [`PageInspection`] (DOM, computed
     /// styles and box geometry) for differential testing.
     pub page_inspection: bool,
+    /// Whether the backend reports what pages log ([`ConsoleLog`]).
+    pub console: bool,
 }
 
 impl Default for BrowserCapabilities {
@@ -60,6 +66,7 @@ impl Default for BrowserCapabilities {
             dom_snapshot: true,
             screenshot: true,
             page_inspection: true,
+            console: false,
         }
     }
 }

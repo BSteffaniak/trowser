@@ -927,6 +927,7 @@ pub const fn native_capabilities() -> BrowserCapabilities {
         dom_snapshot: true,
         screenshot: false,
         page_inspection: true,
+        console: false,
     }
 }
 
