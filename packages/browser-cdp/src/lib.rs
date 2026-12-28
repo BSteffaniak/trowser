@@ -22,11 +22,12 @@ use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 use trowser_browser::{
-    BrowserBackend, BrowserCapabilities, BrowserError, BrowserResult, ExtractedPage,
-    NavigateRequest,
+    BrowserBackend, BrowserCapabilities, BrowserError, BrowserResult, ConsoleStore, ExtractedPage,
+    NavigateRequest, TabConsole,
 };
 use trowser_render::{SemanticPage, SemanticViewport};
 
+mod console;
 mod extract;
 mod inspect;
 mod keyring;
@@ -51,6 +52,9 @@ pub struct CdpBackendConfig {
     pub resource_policy: CdpResourcePolicy,
     /// Optional persistent Chromium user-data-dir.
     pub profile_dir: Option<PathBuf>,
+    /// Where what pages log goes. The daemon owns it: it closes a tab's console, not this
+    /// backend.
+    pub consoles: ConsoleStore,
 }
 
 impl Default for CdpBackendConfig {
@@ -60,6 +64,7 @@ impl Default for CdpBackendConfig {
             headless: true,
             resource_policy: CdpResourcePolicy::default(),
             profile_dir: None,
+            consoles: ConsoleStore::default(),
         }
     }
 }
@@ -242,6 +247,7 @@ pub struct CdpBrowser {
     resource_policy: CdpResourcePolicy,
     pages: BTreeMap<TabId, CdpPage>,
     sending: Sending,
+    consoles: ConsoleStore,
 }
 
 impl std::fmt::Debug for CdpBrowser {
@@ -332,6 +338,7 @@ impl CdpBrowser {
             resource_policy: config.resource_policy.clone(),
             pages: BTreeMap::new(),
             sending: Sending::new(!basic),
+            consoles: config.consoles.clone(),
         })
     }
 
@@ -351,7 +358,9 @@ impl CdpBrowser {
         }
         // Held from the start, so that a tab closed while it loads (its caller dropped this)
         // has a page to close.
-        let page = CdpPage::create(self.port, &self.resource_policy, self.sending.clone()).await?;
+        let console = Some(self.consoles.tab(&tab_id));
+        let sending = self.sending.clone();
+        let page = CdpPage::create(self.port, &self.resource_policy, sending, console).await?;
         let page = self.pages.entry(tab_id.clone()).or_insert(page);
         let opened = async {
             page.set_viewport(viewport).await?;
@@ -483,10 +492,25 @@ impl CdpBrowser {
     ///
     /// Returns an error if Chromium rejects the close request.
     pub async fn close_tab(&mut self, tab_id: &TabId) -> CdpResult<()> {
-        if let Some(page) = self.pages.remove(tab_id) {
+        if let Some(mut page) = self.pages.remove(tab_id) {
+            // (What it logged last. Its console may outlive it: the tab may only go to sleep.)
+            let _ = page.cdp.catch_up().await;
             close_page_target(self.port, &page.target_id).await?;
         }
         Ok(())
+    }
+
+    /// Takes in what the page of a tab logged since the last request to it. Does nothing for a
+    /// tab without a page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the connection to the page is gone.
+    pub async fn catch_up(&mut self, tab_id: &TabId) -> CdpResult<()> {
+        match self.pages.get_mut(tab_id) {
+            Some(page) => page.cdp.catch_up().await,
+            None => Ok(()),
+        }
     }
 
     fn page_mut(&mut self, tab_id: &TabId) -> CdpResult<&mut CdpPage> {
@@ -560,9 +584,11 @@ impl CdpPage {
         port: u16,
         resource_policy: &CdpResourcePolicy,
         sending: Sending,
+        console: Option<TabConsole>,
     ) -> CdpResult<Self> {
         let target = create_page_target(port).await?;
         let mut cdp = CdpConnection::connect(&target.web_socket_debugger_url).await?;
+        cdp.console = console;
         cdp.call("Page.enable", json!({})).await?;
         cdp.call("Runtime.enable", json!({})).await?;
         cdp.call("Accessibility.enable", json!({})).await?;
@@ -1119,11 +1145,15 @@ enum CdpActionOutcome {
 }
 
 const CDP_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long events that wait are read at once.
+const CATCH_UP_BUDGET: Duration = Duration::from_millis(50);
 
 struct CdpConnection {
     socket: WsStream,
     next_id: u64,
     requests: Requests,
+    /// Where what the page logs goes.
+    console: Option<TabConsole>,
 }
 
 impl CdpConnection {
@@ -1133,6 +1163,7 @@ impl CdpConnection {
             socket,
             next_id: 1,
             requests: Requests::default(),
+            console: None,
         })
     }
 
@@ -1173,16 +1204,33 @@ impl CdpConnection {
         while let Some(message) = self.socket.next().await {
             if let Message::Text(text) = message? {
                 let message: CdpMessage = serde_json::from_str(&text)?;
-                if let Some(method) = message.method.as_deref()
-                    && method.starts_with("Network.")
-                {
-                    let event: Value = serde_json::from_str(&text)?;
-                    self.requests.note(method, &event["params"]);
+                if let Some(method) = message.method.as_deref() {
+                    let console = self.console.as_ref();
+                    if method.starts_with("Network.") {
+                        let event: Value = serde_json::from_str(&text)?;
+                        self.requests.note(method, &event["params"]);
+                    } else if let Some(console) = console.filter(|_| console::is_wanted(method)) {
+                        let event: Value = serde_json::from_str(&text)?;
+                        console::note(console, method, &event["params"]);
+                    }
                 }
                 return Ok(message);
             }
         }
         Err(CdpError::MissingField("response"))
+    }
+
+    /// Takes in the events that have come already. (Nobody reads them while the page idles.)
+    async fn catch_up(&mut self) -> CdpResult<()> {
+        let started = Instant::now();
+        // (A page may log faster than this reads.)
+        while started.elapsed() < CATCH_UP_BUDGET {
+            match tokio::time::timeout(Duration::ZERO, self.receive()).await {
+                Ok(event) => event?,
+                Err(_) => break,
+            };
+        }
+        Ok(())
     }
 
     async fn wait_for_event(&mut self, method: &str) -> CdpResult<()> {
@@ -1410,7 +1458,10 @@ fn find_on_path(candidate: &str) -> Option<PathBuf> {
 
 impl BrowserBackend for CdpBackend {
     fn capabilities(&self) -> BrowserCapabilities {
-        BrowserCapabilities::default()
+        BrowserCapabilities {
+            console: true,
+            ..BrowserCapabilities::default()
+        }
     }
 
     fn navigate(&mut self, _request: NavigateRequest) -> BrowserResult<()> {
@@ -1541,6 +1592,7 @@ mod tests {
             resource_policy: super::CdpResourcePolicy::default(),
             pages: std::collections::BTreeMap::new(),
             sending: super::Sending::new(false),
+            consoles: super::ConsoleStore::default(),
         };
         assert!(browser.is_running().unwrap());
         browser.shutdown().await.unwrap();

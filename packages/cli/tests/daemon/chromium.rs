@@ -436,6 +436,39 @@ fn a_page_that_waits_for_a_request_is_read_meanwhile() {
     });
 }
 
+/// The console of a Chromium tab has what its pages log, also while it idles.
+#[test]
+fn the_console_shows_what_a_page_logs() {
+    if !enabled() {
+        return;
+    }
+    let root = site(&[(
+        "logs",
+        Some(
+            "console.log('%cone', 'color: red', {a: 1}); console.warn('two\\nI three'); \
+             setTimeout(() => console.debug('later'), 2500); missing();",
+        ),
+    )]);
+    let daemon = Browser::start("crconsole");
+    read(&daemon, &format!("{root}/logs"));
+    std::thread::sleep(Duration::from_secs(4));
+    let (text, _) = output(&daemon, &["console"]);
+    let parts = [
+        &format!("> {root}/logs"),
+        "I one {a: 1}",
+        "W two\n  | I three",
+        "E Uncaught ReferenceError: missing is not defined",
+        "D later",
+    ];
+    let mut rest = text.as_str();
+    for part in parts {
+        let at = rest.find(part).unwrap_or_else(|| panic!("{part}: {text}"));
+        rest = &rest[at + part.len()..];
+    }
+    output(&daemon, &["console", "--clear"]);
+    assert_eq!(output(&daemon, &["console"]).0, "");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_browser_ends_with_a_daemon_that_is_killed() {

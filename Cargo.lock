@@ -2376,6 +2376,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "switchy_thread",
  "tempfile",
  "thiserror",
  "tokio",

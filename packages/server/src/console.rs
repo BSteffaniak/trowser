@@ -20,6 +20,7 @@ impl TrowserServer {
     ) -> Response {
         match self.console_tab(tab).await {
             Ok(tab_id) => {
+                self.catch_up_console(&tab_id).await;
                 let limit = usize::try_from(limit).map_or(MAX_ENTRIES, |n| n.min(MAX_ENTRIES));
                 let part = self.consoles.read(&tab_id, after, limit, MAX_BYTES);
                 Response::Console { tab_id, part }
@@ -33,6 +34,7 @@ impl TrowserServer {
     pub(crate) async fn handle_clear_console(&self, tab: Option<TabId>) -> Response {
         match self.console_tab(tab).await {
             Ok(tab_id) => {
+                self.catch_up_console(&tab_id).await;
                 self.consoles.clear(&tab_id);
                 Response::Ok
             }
@@ -48,16 +50,26 @@ impl TrowserServer {
         let state = self.state.lock().await;
         let tab_id = (tab.or_else(|| state.active_tab.clone()))
             .ok_or_else(|| TabError::Other("no active tab".to_string()))?;
-        let is_loading = state.loading.contains_key(&tab_id);
-        let engine = state.tabs.get(&tab_id).map(|tab| tab.engine);
+        let is_known = state.loading.contains_key(&tab_id) || state.tabs.contains_key(&tab_id);
         drop(state);
-        match engine {
-            Some(TabEngine::Cdp) => Err(TabError::Other(
-                "the console needs a tab on the native backend (open it with --backend native)"
-                    .to_string(),
-            )),
-            None if !is_loading => Err(TabError::Other(format!("unknown tab {}", tab_id.as_str()))),
-            Some(TabEngine::Native) | None => Ok(tab_id),
+        if is_known {
+            Ok(tab_id)
+        } else {
+            Err(TabError::Other(format!("unknown tab {}", tab_id.as_str())))
+        }
+    }
+
+    /// Lets Chromium say what a tab of its logged. (Native tabs log right into the store.)
+    async fn catch_up_console(&self, tab_id: &TabId) {
+        let is_cdp = (self.state.lock().await.tabs.get(tab_id))
+            .is_some_and(|tab| tab.engine == TabEngine::Cdp);
+        // Whoever has the browser reads its events, too: no need to wait for a page that loads.
+        if is_cdp
+            && let Ok(mut browser) = self.browser.try_lock()
+            && let Some(browser) = browser.as_mut()
+        {
+            // (Without a connection there is nothing new. The next request to the page says so.)
+            let _ = browser.catch_up(tab_id).await;
         }
     }
 }

@@ -2008,6 +2008,7 @@ impl TrowserServer {
             headless: self.config.browser.headless,
             resource_policy: self.resource_policy(),
             profile_dir: self.profile_dir(),
+            consoles: self.consoles.clone(),
         }
     }
 

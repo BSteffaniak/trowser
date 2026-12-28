@@ -35,7 +35,7 @@ impl CdpBrowser {
             self.close_tab(&tab_id).await?;
         }
         let mut page =
-            CdpPage::create(self.port, &self.resource_policy, self.sending.clone()).await?;
+            CdpPage::create(self.port, &self.resource_policy, self.sending.clone(), None).await?;
         let viewport = SemanticViewport {
             width_px: request.viewport_width_px,
             height_px: request.viewport_height_px,

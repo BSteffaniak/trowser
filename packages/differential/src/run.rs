@@ -128,6 +128,7 @@ pub async fn run(config: &RunConfig, targets: &[String]) -> Result<DiffReport, D
             block_trackers: false,
         },
         profile_dir: None,
+        ..CdpBackendConfig::default()
     })
     .await
     .map_err(|error| DiffError::Chromium(error.to_string()))?;
