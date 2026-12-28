@@ -289,6 +289,7 @@ impl NativeBrowser {
             .with_network(NetworkHooks {
                 transport: Some(Arc::new(fetcher.transport().clone())),
                 streaming: Some(Arc::new(fetcher.transport().clone())),
+                sockets: Some(Arc::new(fetcher.transport().clone())),
                 wake: config.wake.as_ref().map(NetworkWake::hook),
                 host: Some(Arc::clone(&fetch_host) as Arc<dyn bmux_html::fetch::FetchHost>),
                 config: Some(subresource_fetch_config(

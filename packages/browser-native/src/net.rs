@@ -8,7 +8,7 @@
 //!   size limit and `User-Agent`. It serves both the daemon's async
 //!   navigation fetches ([`Transport`]) and the engine's document workers
 //!   ([`BlockingTransport`]), and hands scripts their responses while they
-//!   come ([`StreamingTransport`]).
+//!   come ([`StreamingTransport`]) and their sockets ([`SocketTransport`]).
 //! * [`NativeFetchHost`] is the embedder side of fetch: the clock, `file:`
 //!   URLs under trowser's local-file policy, and `blob:` storage.
 //! * [`ProfileCookies`] is one browser profile's cookie jar, persisted as
@@ -26,11 +26,14 @@ use std::time::{Duration, SystemTime};
 
 use bmux_html::fetch::body::BoxFuture;
 use bmux_html::fetch::cookies::CookieStore;
+use bmux_html::fetch::socket::{SocketAnswer, SocketRequest};
 use bmux_html::fetch::{
     AddressKind, BlobEntry, BlockingTransport, Body, BodyStream, FetchConfig, FetchHost, FileData,
     HeaderList, HttpRequest, HttpResponse, MimeType, NetworkAccess, NetworkError, NetworkErrorKind,
-    PrivateNetworkRule, ResourceBlocking, ResourcePolicy, StreamingTransport, Transport, Url,
+    PrivateNetworkRule, ResourceBlocking, ResourcePolicy, SocketTransport, StreamingTransport,
+    Transport, Url,
 };
+use bmux_web_fetch::switchy_socket;
 use serde::{Deserialize, Serialize};
 use switchy_async::socket::Keepalive;
 use switchy_async::sync::mpsc::bounded;
@@ -385,6 +388,45 @@ impl StreamingTransport for HttpTransport {
                 _exchange: exchange,
             }));
             Ok(response)
+        })
+    }
+}
+
+/// A task on the network thread that opens a socket, and stops when this is dropped before that.
+struct Opening(Option<AbortHandle>);
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+impl SocketTransport for HttpTransport {
+    fn connect(
+        &self,
+        mut request: SocketRequest,
+    ) -> BoxFuture<'static, Result<SocketAnswer, NetworkError>> {
+        let started = self.runtime().and_then(|runtime| {
+            let client = self.inner.client.clone().map_err(transport_error)?;
+            let limit = self.inner.limits.script_request_timeout;
+            request.request.timeout = Some(at_most(limit, &request.request));
+            let (sender, answer) = oneshot::channel();
+            let task = runtime.handle.spawn(async move {
+                let answer = |answer| sender.send(answer).is_ok();
+                switchy_socket::serve(&client, request, answer, switchy_async::time::sleep).await;
+            });
+            Ok((answer, Opening(Some(task.abort_handle()))))
+        });
+        Box::pin(async move {
+            let (answer, mut opening) = started?;
+            let answer = answer
+                .await
+                .map_err(|_| transport_error("the network thread stopped".to_string()))?;
+            // (An open socket ends with the page's end of it, after a goodbye.)
+            opening.0 = None;
+            answer
         })
     }
 }

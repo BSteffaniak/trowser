@@ -114,7 +114,7 @@ Scripts of pages from the internet cannot ask programs on your computer
 (localhost) or devices in your local network, such as your router, and scripts of
 pages from your local network cannot ask programs on your computer. Pages from
 localhost and files can ask everything. This is for `fetch()`, `XMLHttpRequest`,
-beacons and `EventSource` in the native engine; images, frames, links and forms
+beacons, `EventSource` and `WebSocket` in the native engine; images, frames, links and forms
 are not covered, and through a proxy only addresses and `localhost` are, as the
 proxy looks names up. trowser tells you once per page when it blocked something.
 To allow a page, add its host to `private_network_sites` under `[network]`;

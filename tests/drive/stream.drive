@@ -1,7 +1,8 @@
 # A page reads a response that comes in pieces, one a second and without an
 # end: each shows as it comes, while a timer of the page goes on, another answer
 # is still to come, and clicks and scrolling work. An event stream goes on after its
-# server ended it. Leaving the page closes the connections.
+# server ended it, and messages go both ways over a socket. Leaving the page closes the
+# connections.
 #
 #   cargo build --release -p trowser_browser_native --example stream_server
 #   bmux drive run tests/drive/stream.drive --size 100x30,60x20
@@ -18,6 +19,7 @@ wait --text 'The bottom' --timeout 10
 press g
 wait --text 'piece9' --timeout 20
 wait --text 'news: event[1-9][0-9]' --timeout 20
+wait --text 'socket: echo[1-9][0-9]' --timeout 20
 wait --text 'tick [1-9][0-9]' --timeout 10
 press f
 expect --text 'Type a hint'

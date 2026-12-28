@@ -7,6 +7,7 @@
 <p id="slow">slow: waiting</p>
 <p id="chat">chat:</p>
 <p id="news">news: none</p>
+<p id="socket">socket: none</p>
 <p><a href="/left">Leave</a></p>
 <div id="filler"></div>
 <p>The bottom</p>
@@ -18,6 +19,10 @@ setInterval(() => show("count", "tick " + ++ticks), 200);
 document.getElementById("press").onclick = () => { show("pressed", "pressed " + ++presses); fetch("/go"); };
 fetch("/slow").then((response) => response.text()).then((text) => show("slow", "slow: " + text));
 new EventSource("/events").onmessage = (event) => show("news", "news: " + event.data);
+const socket = new WebSocket("/socket");
+let sent = 0;
+socket.onopen = () => setInterval(() => socket.send("echo" + ++sent), 500);
+socket.onmessage = (event) => show("socket", "socket: " + event.data);
 fetch("/chat").then(async (response) => {
   let pieces = "";
   for await (const piece of response.body.pipeThrough(new TextDecoderStream())) {

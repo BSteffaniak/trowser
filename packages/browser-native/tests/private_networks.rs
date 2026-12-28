@@ -200,3 +200,20 @@ fn a_notice_stays_short_and_needs_no_host() {
         assert!(notice.detail.contains("private_network_sites"));
     }
 }
+
+#[test]
+fn sockets_do_not_reach_this_computer_either() {
+    let (base, connections) = program();
+    let url = base.replace("http://", "ws://");
+    let script = format!(
+        "setTimeout(() => {{ const socket = new WebSocket('{url}');\
+         socket.onclose = (e) => log('closed ' + e.code); }}, 1);"
+    );
+    let page = Page::new("http://site.test/", None, rule(&[]), &script);
+    let notices = page.wait_for("start|closed 1006");
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let page = Page::new("http://site.test/", None, rule(&["site.test"]), &script);
+    page.wait_for("start|closed 1006");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+}

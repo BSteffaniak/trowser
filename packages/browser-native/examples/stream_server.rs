@@ -10,8 +10,9 @@
 //! * `/`: `tests/drive/pages/stream.html`
 //! * `/chat`: a piece every second, without an end
 //! * `/events`: an event stream that ends after every third event, and goes on where it was
+//! * `/socket`: a WebSocket that sends back what it gets
 //! * `/slow`: an answer that starts two seconds after `/go` was asked for
-//! * `/open`: how many `/chat` connections are open
+//! * `/open`: how many connections to `/chat` and `/socket` are open
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -19,6 +20,8 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+use switchy_http_wire::ws::{Decoder, Message, Role, accept_key, encode};
 
 const PAGE: &str = include_str!("../../../tests/drive/pages/stream.html");
 const LEFT: &str = "<!doctype html><title>Left</title><h1>Left</h1><p id=open>asking</p><script>\
@@ -69,6 +72,37 @@ fn events(stream: &mut TcpStream, last: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Sends messages back until the other side closes. `key` is that of its handshake.
+fn socket(stream: &mut TcpStream, key: &str) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: websocket\r\n\
+         sec-websocket-accept: {}\r\n\r\n",
+        accept_key(key)
+    )?;
+    let mut decoder = Decoder::new(Role::Server, 1024, 1024);
+    let mut buffer = Vec::new();
+    loop {
+        let (message, taken) = (decoder.decode(&buffer)).map_err(std::io::Error::other)?;
+        buffer.drain(..taken);
+        if let Some(message) = message {
+            let mut out = Vec::new();
+            encode(&message, None, &mut out);
+            stream.write_all(&out)?;
+            if matches!(message, Message::Close(_)) {
+                return Ok(());
+            }
+            continue;
+        }
+        let mut chunk = [0; 1024];
+        let read = stream.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(());
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
 #[derive(Default)]
 struct State {
     open_chats: AtomicUsize,
@@ -82,9 +116,13 @@ fn serve(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
     reader.read_line(&mut first)?;
     let mut line = String::new();
     let mut last_event = 0;
+    let mut key = String::new();
     while reader.read_line(&mut line)? > 2 {
         if line.to_ascii_lowercase().starts_with("last-event-id:") {
             last_event = line[14..].trim().parse().unwrap_or_default();
+        }
+        if line.to_ascii_lowercase().starts_with("sec-websocket-key:") {
+            line[18..].trim().clone_into(&mut key);
         }
         line.clear();
     }
@@ -96,6 +134,12 @@ fn serve(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
             answer(&mut stream, "text/plain", &open)
         }
         "/events" => events(&mut stream, last_event),
+        "/socket" => {
+            state.open_chats.fetch_add(1, Ordering::SeqCst);
+            let ended = socket(&mut stream, &key);
+            state.open_chats.fetch_sub(1, Ordering::SeqCst);
+            ended
+        }
         "/slow" => {
             let go = state.go.lock().unwrap();
             drop(state.went.wait_while(go, |go| !*go).unwrap());
