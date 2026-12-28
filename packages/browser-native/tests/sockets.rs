@@ -194,11 +194,10 @@ fn a_page_and_a_server_talk() {
     );
     assert_eq!(headers.get("cookie"), Some("a=1"));
     assert!(headers.contains("user-agent"));
-    // (As with all objects outside the document, `onopen` runs after the listeners.)
-    page.wait_for("start|chat|open");
+    page.wait_for("start|open|chat");
     assert_eq!(server.next(), Some(Message::Text("hello".to_string())));
     server.say("one");
-    page.wait_for("open|one");
+    page.wait_for("chat|one");
     server.say("stop");
     let close = CloseFrame {
         code: 3000,
