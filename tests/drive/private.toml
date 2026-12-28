@@ -1,0 +1,6 @@
+# Config for private.drive: one site may ask programs on this computer.
+[render]
+images = false
+
+[network]
+private_network_sites = ["friend.test"]

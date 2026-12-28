@@ -1,0 +1,20 @@
+# A page from the internet asks a program on this computer: it is kept from it, and trowser
+# says so once. The page of a site that the settings allow gets the answer, which is the first
+# that the program gave.
+#
+#   cargo build --release -p trowser_browser_native --example private_server
+#   bmux drive run tests/drive/private.drive --size 100x30,60x20
+start --size 100x30 --env TROWSER_CONFIG=tests/drive/private.toml -- target/release/examples/private_server tests/drive/fresh-profile.sh target/release/trowser --backend native open http://stranger.test/
+wait --text 'answer: Failed to fetch' --timeout 60
+wait --text 'Blocked a request to this computer' --timeout 10
+expect --text 'stranger.test tried to reach'
+expect --text 'private_network_sites'
+press f
+expect --text 'Type a hint'
+press a
+wait --text 'answer: secret 1' --timeout 20
+# (The notice of the page before may still be there.)
+expect --no-text 'friend.test tried'
+press q
+wait --exit
+expect --exit-code 0

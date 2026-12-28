@@ -34,6 +34,7 @@ fn hosted() -> (NativeBrowser, TabId) {
     let tab = TabId::new("tab-0");
     let document = FetchedDocument {
         headers: Vec::new(),
+        address: None,
         url: "https://fixtures.test/visual.html".to_string(),
         status: 200,
         kind: ContentKind::Html,
@@ -159,6 +160,7 @@ fn hosted_pane(items: &str) -> (NativeBrowser, TabId) {
     let tab = TabId::new("tab-0");
     let document = FetchedDocument {
         headers: Vec::new(),
+        address: None,
         url: "https://fixtures.test/pane.html".to_string(),
         status: 200,
         kind: ContentKind::Html,

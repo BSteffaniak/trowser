@@ -1762,7 +1762,7 @@ impl BrowserProgram {
             }
         }
         if let Some(notice) = loaded.notice {
-            self.notify(notice, ToastSeverity::Info);
+            self.notify_of_page(&notice);
         } else if loaded.navigated {
             self.status = loaded.title;
         }

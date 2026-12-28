@@ -26,7 +26,8 @@ use tokio::sync::Mutex;
 use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpError, CdpResourcePolicy};
 use trowser_browser_native::{
     Activation, FetchLimits, HistoryMode, IsolationMode, NativeBackendConfig, NativeBrowser,
-    NativeError, NetworkWake, ProfileCookies, ScriptLimits, SubresourcePolicy, page_is_empty,
+    NativeError, NetworkWake, PrivateNetworkRule, ProfileCookies, ScriptLimits, SubresourcePolicy,
+    page_is_empty,
 };
 use trowser_config::{
     BackendSelection, BrowserConfig, ConfigPaths, IsolationConfig, TROWSER_DAEMON_READY_FILE_ENV,
@@ -142,6 +143,10 @@ enum Attempt {
     /// The user: tried whatever happened before.
     Asked,
 }
+
+/// Which settings let a page's scripts into private networks, for the page's console.
+const PRIVATE_NETWORK_HINT: &str = "To allow it, add \"HOST\" to private_network_sites under \
+    [network] in trowser's config, or set block_private_networks = false for all pages.";
 
 /// Whether this build includes the native engine.
 const NATIVE_ENGINE: bool = cfg!(feature = "native");
@@ -1970,6 +1975,12 @@ impl TrowserServer {
                 block_images: self.config.resources.block_images,
                 block_fonts: self.config.resources.block_fonts,
             },
+            private_networks: network.block_private_networks.then(|| {
+                Arc::new(PrivateNetworkRule {
+                    sites: network.private_network_sites.clone(),
+                    hint: PRIVATE_NETWORK_HINT.to_owned(),
+                })
+            }),
             cookies: Arc::clone(&self.cookies),
             wake: Some(NetworkWake::new(move || ticker.wake())),
         }
@@ -2269,6 +2280,22 @@ mod tests {
     use trowser_ipc::BackendPreference;
 
     /// `server stop` and the exiting daemon both clean up, in either order.
+    #[test]
+    fn the_config_decides_who_reaches_private_networks() {
+        let rule = |block_private_networks, sites: &[&str]| {
+            let mut config = TrowserConfig::default();
+            assert!(config.network.block_private_networks);
+            config.network.block_private_networks = block_private_networks;
+            config.network.private_network_sites = sites.iter().map(ToString::to_string).collect();
+            let server = TrowserServer::new(ConfigPaths::resolve(), config);
+            server.native_config().private_networks
+        };
+        let blocked = rule(true, &["example.com"]).expect("a rule");
+        assert!(blocked.sites.contains("example.com"));
+        assert!(blocked.hint.contains("block_private_networks = false"));
+        assert_eq!(rule(false, &[]), None);
+    }
+
     #[tokio::test]
     async fn runtime_files_already_gone_are_no_error() {
         let dir = std::env::temp_dir().join(format!("trowser-gone-{}", std::process::id()));

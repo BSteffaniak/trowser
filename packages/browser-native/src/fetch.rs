@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bmux_html::fetch::{RedirectMode, Request, Url};
+use bmux_html::fetch::{AddressKind, RedirectMode, Request, Url};
 
 use crate::NativeError;
 use crate::form::FormBody;
@@ -77,6 +77,8 @@ pub struct FetchedDocument {
     /// The response's header fields (empty for local files). The engine
     /// applies its `Content-Security-Policy` and `Referrer-Policy`.
     pub headers: Vec<(String, String)>,
+    /// Where it came from, if that is known (it is not behind a proxy).
+    pub address: Option<AddressKind>,
 }
 
 impl FetchedDocument {
@@ -228,6 +230,7 @@ impl Fetcher {
                     kind,
                     source: decode(&response.body, charset(&response.content_type)),
                     headers: response.headers,
+                    address: response.address,
                 })
             }
             Location::Unsupported => Err(NativeError::UnsupportedUrl(url.to_string())),
@@ -290,6 +293,7 @@ impl Fetcher {
                 .url()
                 .map_or_else(|| url.to_string(), ToString::to_string),
             status: response.status,
+            address: response.address,
             content_type,
             headers,
             body,
@@ -301,6 +305,7 @@ impl Fetcher {
 struct HttpResponse {
     url: String,
     status: u16,
+    address: Option<AddressKind>,
     content_type: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
@@ -419,6 +424,7 @@ fn read_local(path: &Path, max_bytes: u64) -> Result<FetchedDocument, NativeErro
         kind,
         source: decode(&bytes, None),
         headers: Vec::new(),
+        address: Some(AddressKind::Loopback),
     })
 }
 
@@ -486,6 +492,7 @@ fn directory_listing(path: &Path) -> FetchedDocument {
         kind: ContentKind::Html,
         source: html,
         headers: Vec::new(),
+        address: Some(AddressKind::Loopback),
     }
 }
 
@@ -621,6 +628,7 @@ mod tests {
             kind: ContentKind::Text,
             source: "<b>not bold</b>".to_string(),
             headers: Vec::new(),
+            address: None,
         };
         let html = fetched.html();
         assert!(

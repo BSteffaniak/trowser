@@ -41,6 +41,7 @@ fn open(native: &NativeBrowser, tab: &str, html: &str) -> TabId {
     let tab = TabId::new(tab);
     let document = FetchedDocument {
         headers: Vec::new(),
+        address: None,
         url,
         status: 200,
         kind: ContentKind::Html,

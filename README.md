@@ -100,6 +100,8 @@ timeout_secs = 30
 script_request_timeout_secs = 300 # until the response to a page's fetch() begins; pages can ask for less
 connect_timeout_secs = 10
 max_response_bytes = 16777216
+block_private_networks = true # keep page scripts out of your computer and network (below); false: allow all
+private_network_sites = []    # sites whose scripts may, such as ["example.com"], with the hosts under them
 
 [resources]            # bounds on the pages of native tabs
 script_memory_mb = 256 # heap per document; a page over it stops scripting, keeps its render; 0: no limit
@@ -107,6 +109,17 @@ page_memory_mb = 256   # memory of a page outside its script heap (below); 0: no
 script_turn_ms = 10000 # CPU per script turn; an unresponsive script is interrupted
 script_code_cache_mb = 192 # compiled scripts shared by all tabs (bmux_js); 0 turns it off
 ```
+
+Scripts of pages from the internet cannot ask programs on your computer
+(localhost) or devices in your local network, such as your router, and scripts of
+pages from your local network cannot ask programs on your computer. Pages from
+localhost and files can ask everything. This is for `fetch()`, `XMLHttpRequest`,
+beacons and `EventSource` in the native engine; images, frames, links and forms
+are not covered, and through a proxy only addresses and `localhost` are, as the
+proxy looks names up. trowser tells you once per page when it blocked something.
+To allow a page, add its host to `private_network_sites` under `[network]`;
+`block_private_networks = false` turns the rule off. Chromium tabs follow
+Chromium's own rules.
 
 `profile` under `[browser]` names the profile (`default` unless set); `temporary`
 and `private` keep nothing.

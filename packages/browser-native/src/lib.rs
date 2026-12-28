@@ -42,6 +42,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use bmux_html::fetch::{AddressKind, PrivateNetworkRule};
 use bmux_html::models::{
     CellPixels, CellRect, DispatchOutcome, InputEvent, IslandId, IslandSource, LayoutSnapshot,
     NetworkPolicy, NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy,
@@ -146,6 +147,9 @@ pub struct NativeBackendConfig {
     pub script_limits: ScriptLimits,
     /// Which subresources pages may load.
     pub subresources: SubresourcePolicy,
+    /// Keeps the scripts of pages from addresses nearer than their own; `None`: they may ask
+    /// all.
+    pub private_networks: Option<Arc<PrivateNetworkRule>>,
     /// The browser profile's cookie jar, which the daemon owns: navigations,
     /// form submissions and every page's subresource and script fetches
     /// send and store its cookies.
@@ -164,6 +168,7 @@ impl Default for NativeBackendConfig {
             scripts: true,
             script_limits: ScriptLimits::default(),
             subresources: SubresourcePolicy::default(),
+            private_networks: Some(Arc::new(PrivateNetworkRule::default())),
             cookies: Arc::new(ProfileCookies::in_memory()),
             wake: None,
         }
@@ -288,6 +293,7 @@ impl NativeBrowser {
                 host: Some(Arc::clone(&fetch_host) as Arc<dyn bmux_html::fetch::FetchHost>),
                 config: Some(subresource_fetch_config(
                     config.subresources,
+                    config.private_networks.clone(),
                     &config.limits,
                     &config.cookies,
                 )),
@@ -393,6 +399,7 @@ impl NativeBrowser {
                 html: document.html(),
                 headers: document.headers.clone(),
                 status: document.status,
+                address: document.address,
             },
         )?;
         self.record(tab, &document.url, history);

@@ -38,8 +38,8 @@ pub const DEFAULT_SEARCH_URL: &str = "https://lite.duckduckgo.com/lite/?q={}";
 
 /// How long a notice stays.
 const TOAST_DURATION: Duration = Duration::from_secs(4);
-/// How long an error stays.
-const ERROR_TOAST_DURATION: Duration = Duration::from_secs(8);
+/// How long an error, or a notice of more than a line, stays.
+const LONG_TOAST_DURATION: Duration = Duration::from_secs(8);
 /// The toast slot of [`trowser_render::SemanticPage::notice`].
 const PAGE_NOTICE: &str = "page";
 /// Most toasts kept at once.
@@ -387,23 +387,37 @@ impl BrowserProgram {
 
     /// Show a notice as a toast (and in [`Self::status`]).
     pub fn notify(&mut self, text: impl Into<String>, severity: ToastSeverity) {
-        self.push_toast(None, text.into(), severity);
+        self.push_toast(None, text.into(), None, severity);
+    }
+
+    /// Show a notice of the daemon about a page: its first sentence as the title, the rest below.
+    pub fn notify_of_page(&mut self, text: &str) {
+        let (title, body) = text.split_once(". ").unwrap_or((text, ""));
+        let body = Some(chrome_text(body)).filter(|body| !body.is_empty());
+        self.push_toast(None, title.to_string(), body, ToastSeverity::Info);
+        self.status = text.to_string();
     }
 
     /// Show a notice that replaces the previous one of `slot`.
     pub fn notify_in(&mut self, slot: &'static str, text: String, severity: ToastSeverity) {
-        self.push_toast(Some(slot), text, severity);
+        self.push_toast(Some(slot), text, None, severity);
     }
 
-    fn push_toast(&mut self, slot: Option<&'static str>, text: String, severity: ToastSeverity) {
+    fn push_toast(
+        &mut self,
+        slot: Option<&'static str>,
+        text: String,
+        body: Option<String>,
+        severity: ToastSeverity,
+    ) {
         let title = chrome_text(&text);
         if let Some(slot) = slot {
             self.toasts.retain(|toast| toast.slot != Some(slot));
         }
         self.toasts.retain(|toast| toast.title != title);
         self.next_toast += 1;
-        let duration = if severity == ToastSeverity::Error {
-            ERROR_TOAST_DURATION
+        let duration = if severity == ToastSeverity::Error || body.is_some() {
+            LONG_TOAST_DURATION
         } else {
             TOAST_DURATION
         };
@@ -413,7 +427,7 @@ impl BrowserProgram {
                 id: format!("toast-{}", self.next_toast),
                 slot,
                 title,
-                body: None,
+                body,
                 severity,
                 expires: Some(Instant::now() + duration),
             },

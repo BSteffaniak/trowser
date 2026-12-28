@@ -5,7 +5,7 @@
 //! Configuration and path handling for trowser.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -310,6 +310,12 @@ pub struct NetworkConfig {
     pub max_response_bytes: u64,
     /// `User-Agent` header; `None` sends trowser's own.
     pub user_agent: Option<String>,
+    /// Keep the scripts of pages from the internet from asking this computer and devices in the
+    /// local network, and those of pages from the local network from asking this computer.
+    /// Pages from this computer (localhost and files) may ask everything.
+    pub block_private_networks: bool,
+    /// Sites whose scripts may all the same: hosts of pages, each with the hosts under it.
+    pub private_network_sites: BTreeSet<String>,
 }
 
 impl Default for NetworkConfig {
@@ -321,6 +327,8 @@ impl Default for NetworkConfig {
             connect_timeout_secs: 10,
             max_response_bytes: 16 * 1024 * 1024,
             user_agent: None,
+            block_private_networks: true,
+            private_network_sites: BTreeSet::new(),
         }
     }
 }
@@ -513,6 +521,17 @@ mod tests {
     }
 
     #[test]
+    fn pages_can_be_let_into_private_networks() {
+        let config = toml::from_str::<TrowserConfig>(
+            "[network]\nblock_private_networks = false\nprivate_network_sites = [\"example.com\"]\n",
+        )
+        .expect("config should parse");
+        assert!(!config.network.block_private_networks);
+        assert!(config.network.private_network_sites.contains("example.com"));
+        assert_eq!(config.network.max_redirects, 10);
+    }
+
+    #[test]
     fn native_isolation_and_network_limits_parse_with_defaults() {
         let defaults = TrowserConfig::default();
         assert_eq!(defaults.browser.isolation, IsolationConfig::Thread);
@@ -525,6 +544,8 @@ mod tests {
         assert_eq!(config.network.max_redirects, 3);
         assert_eq!(config.network.timeout_secs, 5);
         assert_eq!(config.network.script_request_timeout_secs, 300);
+        assert!(config.network.block_private_networks);
+        assert!(config.network.private_network_sites.is_empty());
         assert_eq!(
             config.network.max_response_bytes,
             NetworkConfig::default().max_response_bytes

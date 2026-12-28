@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use bmux_html::fetch::{AddressKind, AddressRefusal};
 use bmux_html::models::{
     Activation as DocumentActivation, CellRect, DispatchOutcome, ErrorKind, InputEvent, IslandId,
     IslandKind, LayoutSnapshot, NodeId, PagePolicy, PixelSize, RasterImage, RasterIsland, Viewport,
@@ -52,6 +53,8 @@ pub struct LoadRequest {
     pub headers: Vec<(String, String)>,
     /// The HTTP status (CSP violation reports carry it).
     pub status: u16,
+    /// Where it came from, if that is known (else its URL counts, and then the internet).
+    pub address: Option<AddressKind>,
 }
 
 /// A change made to a hosted document on the user's behalf.
@@ -86,7 +89,8 @@ pub enum NetworkWait {
 pub struct TickOutcome {
     /// Whether the document's layout or paint changed, or its page has a new notice.
     pub changed: bool,
-    /// The notice of a page whose scripts were stopped since it was last extracted or ticked.
+    /// The notice of a page whose scripts were stopped, or kept from an address, since it was
+    /// last extracted or ticked.
     pub notice: Option<PageNotice>,
     /// Navigations and other activations scripts requested from timers or
     /// animation frames, in order.
@@ -378,6 +382,8 @@ struct HostedTab {
     rasters: Mutex<BTreeMap<(IslandId, PixelSize), CachedRaster>>,
     /// Whether scripts ran when last looked at (when they do not any more, that was told).
     scripts: AtomicBool,
+    /// Whether it was told that a script was kept from an address.
+    told_refusal: AtomicBool,
 }
 
 impl HostedTab {
@@ -440,6 +446,18 @@ impl HostedTab {
         self.scripts.store(running, Ordering::Relaxed);
         Ok(!running)
     }
+
+    /// The notice of a script that was kept from an address, once.
+    fn refusal(&self) -> Result<Option<PageNotice>, NativeError> {
+        if self.told_refusal.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let refusal = (self.document)
+            .with_page(|hosted| hosted.assets.refused_address())
+            .map_err(|error| engine_error(&error))?;
+        (self.told_refusal).store(refusal.is_some(), Ordering::Relaxed);
+        Ok(refusal.as_ref().map(address_refused))
+    }
 }
 
 /// Pixels drawn for one island at one size.
@@ -489,6 +507,44 @@ impl ThreadTabHost {
             .get(tab)
             .cloned()
             .ok_or_else(|| NativeError::UnknownTab(tab.as_str().to_string()))
+    }
+}
+
+/// The longest host that a notice shows.
+const MAX_NOTICE_HOST: usize = 80;
+
+/// The notice of a page of whose scripts one was kept from an address. (Hosts of URLs have no
+/// characters that could do something to a terminal.)
+fn address_refused(refusal: &AddressRefusal) -> PageNotice {
+    let (title, target) = match refusal.address {
+        AddressKind::Loopback => (
+            "Blocked a request to this computer",
+            "a program on this computer",
+        ),
+        AddressKind::Private | AddressKind::Public => (
+            "Blocked a request to your local network",
+            "a device on your local network",
+        ),
+    };
+    let site = refusal.site.as_deref();
+    let site = site.filter(|site| site.len() <= MAX_NOTICE_HOST);
+    PageNotice {
+        title: title.to_string(),
+        detail: site.map_or_else(
+            || {
+                format!(
+                    "This page tried to reach {target}. The settings private_network_sites and \
+                     block_private_networks allow it."
+                )
+            },
+            |site| {
+                format!(
+                    "{site} tried to reach {target}. To allow it, add \"{site}\" to \
+                     private_network_sites."
+                )
+            },
+        ),
+        retry: false,
     }
 }
 
@@ -561,7 +617,8 @@ impl TabHost for ThreadTabHost {
                 &request.html,
                 Some(&request.url),
                 self.policy.clone(),
-                &DocumentResponse::new(request.status, request.headers),
+                &DocumentResponse::new(request.status, request.headers)
+                    .with_address(request.address),
             )
             .map_err(|error| engine_error(&error))?;
         let scripts = document
@@ -574,6 +631,7 @@ impl TabHost for ThreadTabHost {
             revision: AtomicU64::new(0),
             rasters: Mutex::new(BTreeMap::new()),
             scripts: AtomicBool::new(scripts),
+            told_refusal: AtomicBool::new(false),
         });
         // The previous document (and its worker) is dropped here.
         self.tabs
@@ -592,7 +650,7 @@ impl TabHost for ThreadTabHost {
         let engine_viewport = engine_viewport(viewport);
         let geometry = page_geometry(&hosted.document, engine_viewport)?;
         let ids = std::mem::take(&mut *hosted.ids.lock().unwrap_or_else(PoisonError::into_inner));
-        let (mut page, ids) = hosted
+        let (mut page, refusal, ids) = hosted
             .document
             .with_page(move |hosted| {
                 let mut ids = ids;
@@ -603,12 +661,15 @@ impl TabHost for ThreadTabHost {
                 if hosted.script.is_none() && hosted.assets.runs_scripts() {
                     page.notice = scripts_stopped();
                 }
-                (page, ids)
+                (page, hosted.assets.refused_address(), ids)
             })
             .map_err(|error| engine_error(&error))?;
         *hosted.ids.lock().unwrap_or_else(PoisonError::into_inner) = ids;
         if page.notice.is_some() {
             hosted.scripts.store(false, Ordering::Relaxed);
+        } else {
+            page.notice = refusal.as_ref().map(address_refused);
+            (hosted.told_refusal).store(page.notice.is_some(), Ordering::Relaxed);
         }
         page.viewport = viewport;
         Ok(page)
@@ -791,7 +852,7 @@ impl TabHost for ThreadTabHost {
         let notice = if next_wake.is_none() && hosted.scripts_ended()? {
             scripts_stopped()
         } else {
-            None
+            hosted.refusal()?
         };
         Ok(TickOutcome {
             changed: !dirty.is_clean() || notice.is_some(),

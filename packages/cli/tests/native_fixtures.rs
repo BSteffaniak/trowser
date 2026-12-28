@@ -38,6 +38,7 @@ fn extract(name: &str) -> SemanticPage {
         std::fs::read_to_string(fixtures().join(format!("{name}.html"))).expect("HTML fixture");
     let document = FetchedDocument {
         headers: Vec::new(),
+        address: None,
         url: format!("https://fixtures.test/{name}.html"),
         status: 200,
         kind: ContentKind::Html,

@@ -27,15 +27,15 @@ use std::time::{Duration, SystemTime};
 use bmux_html::fetch::body::BoxFuture;
 use bmux_html::fetch::cookies::CookieStore;
 use bmux_html::fetch::{
-    BlobEntry, BlockingTransport, Body, BodyStream, FetchConfig, FetchHost, FileData, HeaderList,
-    HttpRequest, HttpResponse, MimeType, NetworkAccess, NetworkError, NetworkErrorKind,
-    ResourceBlocking, ResourcePolicy, StreamingTransport, Transport, Url,
+    AddressKind, BlobEntry, BlockingTransport, Body, BodyStream, FetchConfig, FetchHost, FileData,
+    HeaderList, HttpRequest, HttpResponse, MimeType, NetworkAccess, NetworkError, NetworkErrorKind,
+    PrivateNetworkRule, ResourceBlocking, ResourcePolicy, StreamingTransport, Transport, Url,
 };
 use serde::{Deserialize, Serialize};
 use switchy_async::sync::mpsc::bounded;
 use switchy_async::sync::oneshot;
 use switchy_async::task::AbortHandle;
-use switchy_http::native::{Client, Response};
+use switchy_http::native::{Client, Error, Response};
 use switchy_http_cookie::{Context, Cookie, CookieJar};
 use switchy_thread::sync::{Mutex, PoisonError};
 
@@ -216,11 +216,11 @@ fn transport_error(message: String) -> NetworkError {
     NetworkError::new(NetworkErrorKind::Transport, message)
 }
 
-fn http_error(error: &switchy_http::native::Error) -> NetworkError {
-    let kind = if error.is_timeout() {
-        NetworkErrorKind::Timeout
-    } else {
-        NetworkErrorKind::Transport
+fn http_error(error: &Error) -> NetworkError {
+    let kind = match error {
+        Error::Timeout => NetworkErrorKind::Timeout,
+        Error::Address(address) => NetworkErrorKind::Address(AddressKind::of(*address)),
+        _ => NetworkErrorKind::Transport,
     };
     NetworkError::new(kind, error.to_string())
 }
@@ -243,6 +243,10 @@ async fn within<T>(
 /// Sends `request` and waits for the head of its response.
 async fn open(client: &Client, request: HttpRequest) -> Result<Response, NetworkError> {
     let mut builder = client.request(&request.method, request.url.as_str());
+    let nearest = request.nearest;
+    if nearest > AddressKind::Loopback {
+        builder = builder.connect_to(move |address| AddressKind::of(address) >= nearest);
+    }
     for (name, value) in request.headers.iter() {
         builder = builder.header(name, &String::from_utf8_lossy(value));
     }
@@ -259,6 +263,9 @@ fn with_body(response: &Response, body: Body) -> HttpResponse {
         status_message: Vec::new(),
         headers: HeaderList::from_wire(response.headers()),
         body,
+        address: response
+            .remote_addr()
+            .map(|address| AddressKind::of(address.ip())),
     }
 }
 
@@ -691,17 +698,22 @@ pub fn document_fetch_config(limits: &FetchLimits, cookies: &Arc<ProfileCookies>
 ///
 /// `policy` is mapped onto fetch's resource policy (network access,
 /// `file:` access, blocked images and fonts), trowser's limits and
-/// `User-Agent`, and the profile's cookies. The engine replaces the network
+/// `User-Agent`, and the profile's cookies. Scripts are kept from nearer addresses by
+/// `private_networks`. The engine replaces the network
 /// rule, `file:` access and body limit with the page policy's, which the
 /// backend derives from the same [`SubresourcePolicy`].
 #[must_use]
 pub fn subresource_fetch_config(
     policy: SubresourcePolicy,
+    private_networks: Option<Arc<PrivateNetworkRule>>,
     limits: &FetchLimits,
     cookies: &Arc<ProfileCookies>,
 ) -> FetchConfig {
     FetchConfig {
-        policy: subresource_policy(policy, limits),
+        policy: ResourcePolicy {
+            private_networks,
+            ..subresource_policy(policy, limits)
+        },
         user_agent: Some(limits.user_agent.clone()),
         cookies: Some(Arc::clone(cookies) as Arc<dyn CookieStore>),
         ..FetchConfig::default()
@@ -725,6 +737,7 @@ pub fn subresource_policy(policy: SubresourcePolicy, limits: &FetchLimits) -> Re
         allow_file: policy.local,
         limits: fetch_limits(limits),
         filter: None,
+        private_networks: None,
     }
 }
 

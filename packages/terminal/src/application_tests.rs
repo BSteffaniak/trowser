@@ -442,6 +442,29 @@ fn toasts_show_then_expire() {
     assert_eq!(program.toasts.len(), 0);
 }
 
+#[test]
+fn a_long_notice_of_a_page_is_shown_in_full() {
+    for (columns, rows) in [(100, 30), (60, 20)] {
+        let (mut program, _) = program(columns, rows);
+        program.notify_of_page(
+            "Blocked a request to your local network. app.example.com tried to reach a device on \
+             your local network. To allow it, add \"app.example.com\" to private_network_sites.",
+        );
+        let rows = render(&mut program);
+        for text in [
+            "Blocked a request to your local network",
+            "app.example.com tried to reach",
+            "To allow it",
+            "private_network_sites.",
+        ] {
+            assert!(
+                rows.iter().any(|row| row.contains(text)),
+                "{text}: {rows:?}"
+            );
+        }
+    }
+}
+
 /// Reloads, for the `generation`th time, and gets `page`.
 fn load(program: &mut super::BrowserProgram, page: trowser_render::SemanticPage, generation: u64) {
     key(program, KeyCode::Char('r'));

@@ -28,6 +28,7 @@ fn hosted(html: &str) -> (NativeBrowser, TabId) {
     let tab = TabId::new("tab-0");
     let document = FetchedDocument {
         headers: Vec::new(),
+        address: None,
         url: "https://fixtures.test/timers.html".to_string(),
         status: 200,
         kind: ContentKind::Html,
@@ -113,6 +114,7 @@ fn linked_tabs_exchange_window_events() {
     let opened = TabId::new("tab-1");
     let document = FetchedDocument {
         headers: Vec::new(),
+        address: None,
         url: "https://fixtures.test/popup.html".to_string(),
         status: 200,
         kind: ContentKind::Html,
