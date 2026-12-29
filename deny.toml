@@ -1,0 +1,38 @@
+# What `cargo deny check` accepts of trowser's dependencies.
+
+[advisories]
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards         = "allow"
+
+[licenses]
+# All of them can be used in a program under trowser's own MPL-2.0.
+allow = [
+    "0BSD",
+    "Apache-2.0 WITH LLVM-exception",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+unused-allowed-license = "allow"
+
+[sources]
+allow-git = [
+    "https://github.com/BSteffaniak/bmux",
+    "https://github.com/MoosicBox/MoosicBox",
+]
+unknown-git = "deny"
+unknown-registry = "deny"
