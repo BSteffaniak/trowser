@@ -44,8 +44,6 @@ pub enum ClientError {
 /// Result alias for client operations.
 pub type ClientResult<T> = Result<T, ClientError>;
 
-const DAEMON_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// The process that listens at the daemon's socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Listener {
@@ -102,9 +100,10 @@ impl TrowserClient {
     ///
     /// Returns an error when connecting, encoding, writing, reading, or decoding fails.
     pub async fn send(&self, request: &Request) -> ClientResult<Response> {
-        tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.send_inner(request))
+        let limit = request.answer_timeout();
+        tokio::time::timeout(limit, self.send_inner(request))
             .await
-            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))?
+            .map_err(|_| ClientError::Timeout(limit))?
     }
 
     /// Lets a tab (the active one without `tab_id`) settle for about `max_wait_ms` at most
@@ -123,9 +122,10 @@ impl TrowserClient {
             tab_id,
             max_wait_ms,
         };
-        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.exchange(&request))
+        let limit = request.answer_timeout();
+        let answer = tokio::time::timeout(limit, self.exchange(&request))
             .await
-            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))??;
+            .map_err(|_| ClientError::Timeout(limit))??;
         match answer {
             None => Ok(None),
             Some(Response::Settled { state, .. }) => Ok(Some(state)),
@@ -154,9 +154,10 @@ impl TrowserClient {
             frame,
             max_wait_ms,
         };
-        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.exchange(&request))
+        let limit = request.answer_timeout();
+        let answer = tokio::time::timeout(limit, self.exchange(&request))
             .await
-            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))??;
+            .map_err(|_| ClientError::Timeout(limit))??;
         match answer {
             None => Ok(false),
             Some(Response::Ok) => Ok(true),
@@ -185,9 +186,10 @@ impl TrowserClient {
             after,
             limit,
         };
-        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.exchange(&request))
+        let limit = request.answer_timeout();
+        let answer = tokio::time::timeout(limit, self.exchange(&request))
             .await
-            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))??;
+            .map_err(|_| ClientError::Timeout(limit))??;
         match answer {
             None => Ok(None),
             Some(Response::Console { tab_id, part }) => Ok(Some((tab_id, part))),
@@ -207,9 +209,10 @@ impl TrowserClient {
     /// Returns an error when connecting, encoding, writing, reading, or decoding fails.
     pub async fn clear_console(&self, tab_id: Option<TabId>) -> ClientResult<bool> {
         let request = Request::ClearConsole { tab_id };
-        let answer = tokio::time::timeout(DAEMON_REQUEST_TIMEOUT, self.exchange(&request))
+        let limit = request.answer_timeout();
+        let answer = tokio::time::timeout(limit, self.exchange(&request))
             .await
-            .map_err(|_| ClientError::Timeout(DAEMON_REQUEST_TIMEOUT))??;
+            .map_err(|_| ClientError::Timeout(limit))??;
         match answer {
             None => Ok(false),
             Some(Response::Ok) => Ok(true),

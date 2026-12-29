@@ -6,6 +6,8 @@
 
 pub mod visual;
 
+use std::time::Duration;
+
 use bmux_html_models::InputEvent;
 use serde::{Deserialize, Serialize};
 use trowser_render::{SemanticPage, SemanticViewport};
@@ -300,6 +302,42 @@ pub enum Request {
     ClearConsole { tab_id: Option<TabId> },
 }
 
+/// Time the daemon gives a page to open.
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Time the daemon gives its native engine to open a page before an automatic choice moves to
+/// Chromium, which then has [`OPEN_TIMEOUT`] of its own.
+pub const NATIVE_FALLBACK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Time a client gives the daemon to answer a request that loads nothing.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Time a client gives the daemon to answer a request that may load a page: what the daemon
+/// gives the page, and some to tell how it went.
+const PAGE_ANSWER_TIMEOUT: Duration = OPEN_TIMEOUT
+    .saturating_add(NATIVE_FALLBACK_TIMEOUT)
+    .saturating_add(Duration::from_secs(10));
+
+impl Request {
+    /// How long a client waits for the answer before it takes the daemon for stuck. It is
+    /// longer than the daemon takes at most, so a slow page is told about by the daemon.
+    #[must_use]
+    pub const fn answer_timeout(&self) -> Duration {
+        match self {
+            Self::Hello(_)
+            | Self::Status
+            | Self::Cancel { .. }
+            | Self::ListTabs
+            | Self::SaveSession
+            | Self::VisualWait { .. }
+            | Self::Console { .. }
+            | Self::ClearConsole { .. } => ANSWER_TIMEOUT,
+            // (A tab that sleeps loads its page again for any of the others.)
+            _ => PAGE_ANSWER_TIMEOUT,
+        }
+    }
+}
+
 /// How [`Request::Settle`] left the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SettleState {
@@ -458,6 +496,28 @@ mod tests {
         ProtocolCapabilities, Request, Response, ServerHello, ServerStatus, decode_request,
         decode_response, encode_request, encode_response,
     };
+
+    /// The daemon tells about a page that takes too long before its client gives up on it.
+    #[test]
+    fn clients_wait_longer_than_a_page_may_take() {
+        let longest = super::OPEN_TIMEOUT + super::NATIVE_FALLBACK_TIMEOUT;
+        let viewport = None;
+        for request in [
+            Request::Open {
+                url: String::new(),
+                viewport,
+                backend: None,
+            },
+            Request::Reload { viewport },
+            Request::Settle {
+                tab_id: None,
+                max_wait_ms: 1000,
+            },
+        ] {
+            assert!(request.answer_timeout() > longest, "{request:?}");
+        }
+        assert!(Request::Status.answer_timeout() < longest);
+    }
 
     #[test]
     fn request_round_trips_with_bmux_codec() {
