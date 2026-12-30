@@ -64,7 +64,12 @@ hosted in the daemon without a browser process. The CLI builds it by default
 (features `native` and `native-scripts` for page scripts on the owned
 `bmux_js` engine; `native-scripts-quickjs` instead of `native-scripts` runs
 them on QuickJS, the fallback until it is removed; `native-images` adds SVG
-images and inline SVG; `trowser doctor` names the script engine). The backend is chosen per
+images and inline SVG; `trowser doctor` names the script engine).
+
+A page is shown as soon as some of it can be, while the rest of its HTML, its scripts and its
+images still come. If the connection breaks off, what came stays, and `trowser console` says so.
+
+The backend is chosen per
 command with `--backend auto|native|cdp` or in the config file:
 
 - `auto` (default): local files always use the native engine; `http(s)` pages

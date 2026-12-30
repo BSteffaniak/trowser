@@ -51,12 +51,12 @@ use bmux_html::models::{
     NetworkPolicy, NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy,
     Viewport,
 };
-use bmux_html::{EarlyLoads, HtmlEngine, NetworkHooks};
+use bmux_html::{HtmlEngine, NetworkHooks};
 use switchy_thread::sync::{Mutex, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
     BrowserBackend, BrowserBackendKind, BrowserCapabilities, BrowserError, BrowserResult,
-    ConsoleStore, ExtractedPage, InspectRequest, NavigateRequest, PageInspection,
+    ConsoleLevel, ConsoleStore, ExtractedPage, InspectRequest, NavigateRequest, PageInspection,
 };
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
@@ -80,7 +80,7 @@ pub mod print {
 }
 pub use extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page, page_is_empty};
 pub use fetch::{
-    ContentKind, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
+    ContentKind, EarlyPage, FetchLimits, FetchedDocument, Fetcher, file_url_to_path, is_local_url,
     path_to_file_url,
 };
 pub use form::{FormBody, FormEnctype, FormMethod, FormSubmission, get_submission_url};
@@ -260,7 +260,8 @@ struct History {
 pub struct NativeBrowser {
     fetcher: Fetcher,
     fetch_host: Arc<NativeFetchHost>,
-    host: Box<dyn TabHost>,
+    host: Arc<dyn TabHost>,
+    consoles: ConsoleStore,
     history: Mutex<BTreeMap<TabId, History>>,
 }
 
@@ -356,6 +357,7 @@ impl NativeBrowser {
             fetcher,
             fetch_host,
             host: host_for(config.isolation, engine, policy, config.consoles.clone())?,
+            consoles: config.consoles.clone(),
             history: Mutex::new(BTreeMap::new()),
         })
     }
@@ -396,7 +398,8 @@ impl NativeBrowser {
     }
 
     /// [`Self::fetch`] for a document that `tab` will show: what it asks for loads already
-    /// while the rest of it comes. Both go to [`Self::commit_begun`].
+    /// while the rest of it comes, and it is returned as soon as there is something to show
+    /// (without its source then). Both go to [`Self::commit_begun`].
     ///
     /// # Errors
     ///
@@ -405,10 +408,17 @@ impl NativeBrowser {
         &self,
         tab: &TabId,
         url: &str,
-    ) -> Result<(FetchedDocument, Option<EarlyLoads>), NativeError> {
+    ) -> Result<(FetchedDocument, Option<EarlyPage>), NativeError> {
         profiling::scope!("native_fetch");
-        let begin = |document: &FetchedDocument| self.host.begin(tab, &load_request(document));
-        self.fetcher.fetch_early(url, begin).await
+        let (host, for_tab) = (Arc::clone(&self.host), tab.clone());
+        let begin = move |document: &FetchedDocument| host.begin(&for_tab, &load_request(document));
+        let console = self.consoles.tab(tab);
+        let failed = move |error: &NativeError| {
+            let text = format!("the page is cut off: {error}");
+            let mut console = console.lock().unwrap_or_else(PoisonError::into_inner);
+            console.log(ConsoleLevel::Error, &text, None);
+        };
+        self.fetcher.fetch_early(url, begin, failed).await
     }
 
     /// Host `document` in `tab`, update its history, and extract the page.
@@ -436,7 +446,7 @@ impl NativeBrowser {
         &self,
         tab: &TabId,
         document: &FetchedDocument,
-        early: Option<EarlyLoads>,
+        early: Option<EarlyPage>,
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> Result<SemanticPage, NativeError> {

@@ -30,6 +30,7 @@ use trowser_session_models::{ActionId, TabId};
 
 use crate::NativeError;
 use crate::extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page};
+use crate::fetch::EarlyPage;
 use crate::inspect::{inspect_document, inspection_viewport};
 
 /// How tabs are isolated from each other and from the daemon.
@@ -141,7 +142,7 @@ pub trait TabHost: Send + Sync {
         &self,
         tab: &TabId,
         request: LoadRequest,
-        early: Option<EarlyLoads>,
+        early: Option<EarlyPage>,
     ) -> Result<(), NativeError>;
 
     /// Lay `tab`'s document out for `viewport` and extract its semantic page.
@@ -381,9 +382,9 @@ pub fn host_for(
     engine: HtmlEngine,
     policy: PagePolicy,
     consoles: ConsoleStore,
-) -> Result<Box<dyn TabHost>, NativeError> {
+) -> Result<Arc<dyn TabHost>, NativeError> {
     match mode {
-        IsolationMode::Thread => Ok(Box::new(ThreadTabHost::new(engine, policy, consoles))),
+        IsolationMode::Thread => Ok(Arc::new(ThreadTabHost::new(engine, policy, consoles))),
         IsolationMode::Process => Err(NativeError::Unsupported(
             "process isolation is not implemented yet; use thread isolation".to_string(),
         )),
@@ -690,13 +691,14 @@ impl TabHost for ThreadTabHost {
         &self,
         tab: &TabId,
         request: LoadRequest,
-        early: Option<EarlyLoads>,
+        early: Option<EarlyPage>,
     ) -> Result<(), NativeError> {
         profiling::scope!("native_load");
         let console = self.consoles.tab(tab);
         (console.lock().unwrap_or_else(PoisonError::into_inner)).navigated(&request.url);
         let document = match early {
-            Some(early) => early.load(&request.html),
+            Some(EarlyPage::Whole(early)) => early.load(&request.html),
+            Some(EarlyPage::Open(page)) => page.load(),
             None => self.engine_for(tab).load_response(
                 &request.html,
                 Some(&request.url),

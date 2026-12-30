@@ -12,12 +12,14 @@
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
-use bmux_html::EarlyLoads;
 use bmux_html::fetch::transport::Streaming;
 use bmux_html::fetch::{AddressKind, RedirectMode, Request, Response, Url};
+use bmux_html::{EarlyLoads, OpenDocument};
 
 use crate::NativeError;
 use crate::form::FormBody;
@@ -191,38 +193,70 @@ impl Fetcher {
         self.navigate_within_deadline(url, None).await
     }
 
-    /// [`Self::fetch`], which loads what the document asks for while the rest of it comes:
-    /// `begin` makes the loads when an HTML document has begun (it gets the document without
-    /// its source), and they are returned with it.
+    /// [`Self::fetch`], which loads what an HTML document asks for while the rest of it comes,
+    /// and returns as soon as there is something of it to show: then the document has no
+    /// source, which [`EarlyPage::Open`] gets as it comes. `begin` makes the loads when the
+    /// document has begun (it gets it without its source); `failed` is told what cut an open
+    /// document off.
     ///
     /// # Errors
     ///
-    /// * As [`Self::fetch`].
+    /// * As [`Self::fetch`], until the document is open.
     pub async fn fetch_early(
         &self,
         url: &str,
-        begin: impl Fn(&FetchedDocument) -> Option<EarlyLoads> + Send,
-    ) -> Result<(FetchedDocument, Option<EarlyLoads>), NativeError> {
+        begin: impl Fn(&FetchedDocument) -> Option<EarlyLoads> + Send + 'static,
+        failed: impl FnOnce(&NativeError) + Send + 'static,
+    ) -> Result<(FetchedDocument, Option<EarlyPage>), NativeError> {
         if classify(url) != Location::Http {
             return Ok((self.fetch(url).await?, None));
         }
+        let opened = Arc::new(Mutex::new(None));
         let mut early = Early {
             begin,
             loads: None,
+            head: None,
             has_begun: false,
             cut: Vec::new(),
+            opened: Arc::clone(&opened),
         };
-        let deadline = self.limits.timeout;
-        let fetched = switchy_async::time::timeout(deadline, async {
-            let request = navigation_request(url, None)?;
-            let came = |response: &Response, piece: &[u8]| early.came(url, response, piece);
-            let (response, body) = (self.streamed.fetch_pieces(request, came).await)
+        let (fetcher, url) = (self.streamed.clone(), url.to_string());
+        let mut fetching: Pin<Box<dyn Future<Output = _> + Send>> = Box::pin(async move {
+            let request = navigation_request(&url, None)?;
+            let came = |response: &Response, piece: &[u8]| early.came(&url, response, piece);
+            let (response, body) = (fetcher.fetch_pieces(request, came).await)
                 .map_err(|error| NativeError::Fetch(error.message))?;
-            http_response(url, &response, body).document()
-        })
-        .await
-        .map_err(|_| NativeError::Fetch(format!("timed out after {deadline:?}")))?;
-        Ok((fetched?, early.loads))
+            let document = http_response(&url, &response, body).document()?;
+            Ok((
+                document,
+                early.loads.map(|loads| EarlyPage::Whole(Box::new(loads))),
+            ))
+        });
+        let deadline = self.limits.timeout;
+        let shown = std::future::poll_fn(|cx| {
+            if let Poll::Ready(fetched) = fetching.as_mut().poll(cx) {
+                return Poll::Ready(fetched.map(|whole| (whole, false)));
+            }
+            let opened = opened.lock().unwrap_or_else(PoisonError::into_inner).take();
+            opened.map_or(Poll::Pending, |(document, page)| {
+                Poll::Ready(Ok((
+                    (document, Some(EarlyPage::Open(Box::new(page)))),
+                    true,
+                )))
+            })
+        });
+        let (page, is_open) = switchy_async::time::timeout(deadline, shown)
+            .await
+            .map_err(|_| NativeError::Fetch(format!("timed out after {deadline:?}")))??;
+        if is_open {
+            // (Its own time limit applies to the rest.)
+            (self.transport.spawner())(Box::pin(async move {
+                if let Err(error) = fetching.await {
+                    failed(&error);
+                }
+            }));
+        }
+        Ok(page)
     }
 
     /// Submit a form: POST `body` to `url` and fetch the document it answers
@@ -353,18 +387,31 @@ impl HttpResponse {
     }
 }
 
-/// Loads what a document asks for while its source comes.
+/// A page whose loads began before all of it was there ([`Fetcher::fetch_early`]).
+#[derive(Debug)]
+pub enum EarlyPage {
+    /// All of it came.
+    Whole(Box<EarlyLoads>),
+    /// The rest of it still comes.
+    Open(Box<OpenDocument>),
+}
+
+/// Loads what a document asks for while its source comes, and opens it once it has something
+/// to show.
 struct Early<F> {
     begin: F,
     loads: Option<EarlyLoads>,
+    /// The document without its source, until it is open.
+    head: Option<FetchedDocument>,
     has_begun: bool,
     /// The start of a character whose rest did not come yet.
     cut: Vec<u8>,
+    opened: Arc<Mutex<Option<(FetchedDocument, OpenDocument)>>>,
 }
 
 impl<F: Fn(&FetchedDocument) -> Option<EarlyLoads>> Early<F> {
     /// The next `piece` of the body of `response` to a navigation to `url` is there.
-    fn came(&mut self, url: &str, response: &Response, piece: &[u8]) {
+    fn came(&mut self, url: &str, response: &Response, mut piece: &[u8]) {
         if !std::mem::replace(&mut self.has_begun, true) {
             let head = http_response(url, response, Vec::new());
             // (Others are looked at once they are decoded.)
@@ -375,7 +422,9 @@ impl<F: Fn(&FetchedDocument) -> Option<EarlyLoads>> Early<F> {
                 && document.kind == ContentKind::Html
             {
                 self.loads = (self.begin)(&document);
+                self.head = Some(document);
             }
+            piece = piece.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(piece);
         }
         let Some(loads) = &mut self.loads else {
             return;
@@ -388,6 +437,13 @@ impl<F: Fn(&FetchedDocument) -> Option<EarlyLoads>> Early<F> {
         };
         loads.source_came(&String::from_utf8_lossy(&bytes[..whole]));
         self.cut = bytes[whole..].to_vec();
+        if loads.has_content()
+            && let Some(document) = self.head.take()
+            && let Some(page) = loads.open()
+        {
+            let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+            *opened = Some((document, page));
+        }
     }
 }
 
