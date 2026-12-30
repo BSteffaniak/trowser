@@ -64,7 +64,8 @@ hosted in the daemon without a browser process. The CLI builds it by default
 (features `native` and `native-scripts` for page scripts on the owned
 `bmux_js` engine; `native-scripts-quickjs` instead of `native-scripts` runs
 them on QuickJS, the fallback until it is removed; `native-images` adds SVG
-images and inline SVG; `trowser doctor` names the script engine).
+images and inline SVG; `native-http3`, also built by default, adds
+HTTP/3, which `http3 = false` under `[network]` turns off; `trowser doctor` names the script engine).
 
 A page is shown as soon as some of it can be, while the rest of its HTML, its scripts and its
 images still come. If the connection breaks off, what came stays, and `trowser console` says so.
@@ -105,6 +106,7 @@ timeout_secs = 30
 script_request_timeout_secs = 300 # until the response to a page's fetch() begins; pages can ask for less
 connect_timeout_secs = 10
 max_response_bytes = 16777216
+http3 = true                  # HTTP/3 (over UDP) with servers that announce it; false: HTTP/2 at most
 block_private_networks = true # keep page scripts out of your computer and network (below); false: allow all
 private_network_sites = []    # sites whose scripts may, such as ["example.com"], with the hosts under them
 

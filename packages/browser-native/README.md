@@ -32,7 +32,8 @@ Features: `native-engine` (default; the owned `bmux_html` engine,
 on the owned `bmux_js` engine), `native-scripts-quickjs` (page scripts on
 QuickJS instead, the fallback and comparison engine until it is removed; build
 it without `native-scripts`, since with both bmux_js runs them),
-`native-images` (inline SVG and SVG images as raster islands).
+`native-images` (inline SVG and SVG images as raster islands), `native-http3`
+(HTTP/3 with servers that announce it, where `FetchLimits::http3` allows it).
 
 Page scripts are bounded by `ScriptLimits` in `NativeBackendConfig` (the
 daemon fills it from `[resources]`): a heap bound per document (a page over it

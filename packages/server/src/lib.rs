@@ -1972,6 +1972,7 @@ impl TrowserServer {
                 connect_timeout: Duration::from_secs(network.connect_timeout_secs.max(1)),
                 max_bytes: network.max_response_bytes,
                 user_agent: network.user_agent.clone().unwrap_or(defaults.user_agent),
+                http3: network.http3,
             },
             isolation: match self.config.browser.isolation {
                 IsolationConfig::Thread => IsolationMode::Thread,

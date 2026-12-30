@@ -60,3 +60,5 @@ native-scripts-quickjs = [
 ]
 # Images and inline SVG in native tabs.
 native-images = ["native", "trowser_browser_native/native-images"]
+# HTTP/3 for native tabs, unless `network.http3` turns it off.
+native-http3 = ["native", "trowser_browser_native/native-http3"]

@@ -69,3 +69,5 @@ native-scripts-quickjs = [
 ]
 # Inline SVG and SVG images drawn for raster islands.
 native-images = ["bmux_html/svg-raster", "native-engine"]
+# HTTP/3 (over switchy_quic), used where `FetchLimits::http3` allows it.
+native-http3 = ["switchy_http/http3"]

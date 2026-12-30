@@ -171,6 +171,7 @@ impl HttpTransport {
                 interval: Duration::from_secs(15),
                 count: 4,
             })
+            .http3(limits.http3)
             .user_agent(&limits.user_agent)
             .build()
             .map_err(|error| format!("TLS is unavailable on this platform: {error}"));

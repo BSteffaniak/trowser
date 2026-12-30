@@ -70,8 +70,8 @@ tokio-tungstenite = { workspace = true }
 
 [features]
 # The native engine is the default backend (`auto`), so the binary carries it,
-# with page scripts.
-default = ["native", "native-scripts"]
+# with page scripts and HTTP/3.
+default = ["native", "native-http3", "native-scripts"]
 fail-on-warnings = [
     "bmux_html_models/fail-on-warnings",
     "bmux_image/fail-on-warnings",
@@ -103,3 +103,5 @@ native-scripts = ["native", "trowser_server/native-scripts"]
 native-scripts-quickjs = ["native", "trowser_server/native-scripts-quickjs"]
 # Images and inline SVG in native tabs.
 native-images = ["native", "trowser_server/native-images"]
+# HTTP/3 for native tabs, unless `network.http3` turns it off.
+native-http3 = ["native", "trowser_server/native-http3"]

@@ -319,6 +319,9 @@ pub struct NetworkConfig {
     pub max_response_bytes: u64,
     /// `User-Agent` header; `None` sends trowser's own.
     pub user_agent: Option<String>,
+    /// Ask servers that say they speak HTTP/3 over it: over QUIC, which is UDP. Where that does
+    /// not work, HTTP/2 is used as before.
+    pub http3: bool,
     /// Keep the scripts of pages from the internet from asking this computer and devices in the
     /// local network, and those of pages from the local network from asking this computer.
     /// Pages from this computer (localhost and files) may ask everything.
@@ -336,6 +339,7 @@ impl Default for NetworkConfig {
             connect_timeout_secs: 10,
             max_response_bytes: 16 * 1024 * 1024,
             user_agent: None,
+            http3: true,
             block_private_networks: true,
             private_network_sites: BTreeSet::new(),
         }
@@ -546,13 +550,15 @@ mod tests {
         assert_eq!(defaults.browser.isolation, IsolationConfig::Thread);
         assert_eq!(defaults.network, NetworkConfig::default());
         let config = toml::from_str::<TrowserConfig>(
-            "[browser]\nisolation = \"process\"\n[network]\nmax_redirects = 3\ntimeout_secs = 5\n",
+            "[browser]\nisolation = \"process\"\n[network]\nmax_redirects = 3\ntimeout_secs = 5\nhttp3 = false\n",
         )
         .expect("config should parse");
         assert_eq!(config.browser.isolation, IsolationConfig::Process);
         assert_eq!(config.network.max_redirects, 3);
         assert_eq!(config.network.timeout_secs, 5);
         assert_eq!(config.network.script_request_timeout_secs, 300);
+        assert!(!config.network.http3);
+        assert!(defaults.network.http3);
         assert!(config.network.block_private_networks);
         assert!(config.network.private_network_sites.is_empty());
         assert_eq!(

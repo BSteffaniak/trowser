@@ -72,6 +72,13 @@ native-images = [
     "trowser_cli?/native-images",
     "trowser_server?/native-images",
 ]
+# HTTP/3 for native tabs.
+native-http3 = [
+    "native",
+    "trowser_browser_native?/native-http3",
+    "trowser_cli?/native-http3",
+    "trowser_server?/native-http3",
+]
 # Page scripts (bmux_js) in native tabs.
 native-scripts = [
     "native",

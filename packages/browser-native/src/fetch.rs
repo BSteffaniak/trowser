@@ -46,6 +46,9 @@ pub struct FetchLimits {
     pub max_bytes: u64,
     /// `User-Agent` sent with HTTP requests.
     pub user_agent: String,
+    /// Whether servers that say they speak HTTP/3 are asked over it (when built with
+    /// `native-http3`).
+    pub http3: bool,
 }
 
 impl Default for FetchLimits {
@@ -57,6 +60,7 @@ impl Default for FetchLimits {
             connect_timeout: Duration::from_secs(10),
             max_bytes: 16 * 1024 * 1024,
             user_agent: concat!("trowser/", env!("CARGO_PKG_VERSION")).to_string(),
+            http3: true,
         }
     }
 }
