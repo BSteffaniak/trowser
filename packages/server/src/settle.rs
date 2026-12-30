@@ -36,6 +36,10 @@ const EMPTY_PAGE_WAIT: Duration = Duration::from_secs(1);
 /// The time between two looks at a page that loads.
 const LOAD_INTERVAL: Duration = Duration::from_millis(20);
 
+/// How long a page that has just loaded leaves its scripts for a client to ask how it looks,
+/// which one that shows it does at once. A long script would keep it waiting.
+const FIRST_LOOK_WAIT: Duration = Duration::from_millis(20);
+
 /// The time between two reads of a page that is empty while it loads.
 const EMPTY_READ_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -145,6 +149,7 @@ impl TrowserServer {
         let (server, tab) = (self.clone(), tab.clone());
         self.lifecycle.spawn(async move {
             let until = Instant::now() + OPEN_TIMEOUT;
+            tokio::time::sleep(FIRST_LOOK_WAIT).await;
             while Instant::now() < until && server.is_finishing(&tab, load).await {
                 match server.load_step(&native, &tab).await {
                     Ok(LoadStep::Ran) => {}

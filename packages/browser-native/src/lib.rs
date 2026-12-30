@@ -295,6 +295,8 @@ impl NativeBrowser {
         engine: HtmlEngine,
         config: &NativeBackendConfig,
     ) -> Result<Self, NativeError> {
+        #[cfg(feature = "native-engine")]
+        find_fonts();
         let fetcher = Fetcher::with_cookies(config.limits.clone(), Arc::clone(&config.cookies));
         let resolver = NativeAssets::new(config.limits.max_bytes, config.subresources);
         let fetch_host = Arc::new(NativeFetchHost::new(
@@ -1018,4 +1020,17 @@ impl BrowserBackend for NativeBrowser {
             page,
         })
     }
+}
+
+/// Finds the system's fonts beside the first page, which would wait for that else: it comes over
+/// the network meanwhile.
+#[cfg(feature = "native-engine")]
+fn find_fonts() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        // (Without the thread, the first page finds them itself.)
+        let _ = switchy_thread::thread::Builder::new()
+            .name("trowser-fonts".to_string())
+            .spawn(bmux_html::find_fonts);
+    });
 }

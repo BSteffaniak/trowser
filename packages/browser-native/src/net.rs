@@ -410,6 +410,18 @@ impl StreamingTransport for HttpTransport {
             Ok(response)
         })
     }
+
+    fn preconnect(&self, url: &Url) {
+        let (Ok(runtime), Ok(client)) = (self.runtime(), self.inner.client.clone()) else {
+            return;
+        };
+        let url = url.as_str().to_owned();
+        let limit = self.inner.limits.timeout;
+        // (A request that comes later tells what is wrong with the server.)
+        drop(runtime.handle.spawn(async move {
+            let _ = switchy_async::time::timeout(limit, client.preconnect(&url, |_| true)).await;
+        }));
+    }
 }
 
 /// A task on the network thread that opens a socket, and stops when this is dropped before that.

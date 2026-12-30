@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
-use trowser_browser_native::{FormSubmission, HistoryMode, NetworkWait};
+use trowser_browser_native::{
+    FormSubmission, HistoryMode, NativeBrowser, NetworkWait, TickOutcome,
+};
 use trowser_ipc::layout::{
     Activation, CellRect, InputEvent, LayoutSnapshot, NodeId, ScrollRequest,
 };
@@ -468,7 +470,10 @@ impl TrowserServer {
         mut result: InputResult,
     ) -> TabResult<VisualUpdate> {
         let native = self.native_awake(tab_id, None).await?;
-        let generation = self.state.lock().await.begin_frame();
+        let (generation, is_first) = {
+            let mut state = self.state.lock().await;
+            (state.begin_frame(), !state.visual.contains_key(tab_id))
+        };
         // Catch up on timers due since the last tick, then lay out.
         let find = result.find.clone().filter(|query| !query.is_empty());
         let (tick, snapshot, moved, found) = {
@@ -476,7 +481,7 @@ impl TrowserServer {
             let (cols, rows) = (viewport.width_cells, viewport.height_cells);
             let scroll_row = viewport.scroll_row;
             run_blocking(move || {
-                let tick = native.tick(&tab)?;
+                let tick = catch_up(&native, &tab, is_first)?;
                 // A single-page app may have moved to a new URL in place.
                 let moved = native.sync_script_location(&tab)?;
                 // Only the root content around the client's view.
@@ -502,11 +507,7 @@ impl TrowserServer {
         };
         let mut state = self.state.lock().await;
         // A layout that stopped below the view goes on at the next frame.
-        let next_wake = if snapshot.pending {
-            Some(Duration::ZERO)
-        } else {
-            tick.next_wake
-        };
+        let next_wake = (snapshot.pending.then_some(Duration::ZERO)).or(tick.next_wake);
         let wake_ms = settle_wake(&state, tab_id, next_wake, tick.network);
         let due = next_frame(&state, tab_id, next_wake);
         state.news.set_due(tab_id, due);
@@ -781,6 +782,23 @@ impl TrowserServer {
                 .await;
         }
     }
+}
+
+/// Runs what `tab` has due before a frame. But a page that still loads is shown (`is_first`)
+/// before more of its scripts run: it goes on by itself.
+fn catch_up(
+    native: &NativeBrowser,
+    tab: &TabId,
+    is_first: bool,
+) -> Result<TickOutcome, trowser_browser_native::NativeError> {
+    if is_first && native.network_wait(tab)? == NetworkWait::Document {
+        return Ok(TickOutcome {
+            next_wake: Some(Duration::ZERO),
+            network: NetworkWait::Document,
+            ..TickOutcome::default()
+        });
+    }
+    native.tick(tab)
 }
 
 /// The pixels of the islands `images` asks for, drawn on a blocking thread,
