@@ -108,6 +108,7 @@ script_memory_mb = 256 # heap per document; a page over it stops scripting, keep
 page_memory_mb = 256   # memory of a page outside its script heap (below); 0: no limit
 script_turn_ms = 10000 # CPU per script turn; an unresponsive script is interrupted
 script_code_cache_mb = 192 # compiled scripts shared by all tabs (bmux_js); 0 turns it off
+http_cache_mb = 64        # downloads of native pages, in memory, kept apart by site; 0 turns it off
 ```
 
 Scripts of pages from the internet cannot ask programs on your computer

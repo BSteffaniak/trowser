@@ -35,7 +35,9 @@
 //! layout data (and a script heap, bounded by [`ScriptLimits`], when scripts
 //! run), far less than a Chromium renderer process. The compiled-script cache
 //! and `bmux_js`'s definitions image are the process's, shared by every tab
-//! (the cache is bounded by [`ScriptLimits::code_cache_bytes`]). No browser
+//! (the cache is bounded by [`ScriptLimits::code_cache_bytes`]). What pages
+//! downloaded and may be used again is kept in memory for all tabs of a
+//! browser, at most [`NativeBackendConfig::http_cache_bytes`]. No browser
 //! process is started.
 
 use std::collections::BTreeMap;
@@ -43,6 +45,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use bmux_html::fetch::{AddressKind, PrivateNetworkRule};
+use bmux_html::fetch::{FetchConfig, SharedCache};
 use bmux_html::models::{
     CellPixels, CellRect, DispatchOutcome, InputEvent, IslandId, IslandSource, LayoutSnapshot,
     NetworkPolicy, NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy,
@@ -140,6 +143,9 @@ pub struct NativeBackendConfig {
     /// page that exceeds it stops running scripts and keeps its last render,
     /// and markup past it is left out. `0` sets no limit.
     pub page_memory_bytes: u64,
+    /// Most bytes the browser keeps of what its pages downloaded, for all tabs
+    /// together (see [`NativeBrowser`]). `0` keeps nothing.
+    pub http_cache_bytes: u64,
     /// Whether page scripts run (when built with `native-scripts` or
     /// `native-scripts-quickjs`).
     pub scripts: bool,
@@ -162,12 +168,18 @@ pub struct NativeBackendConfig {
     pub consoles: ConsoleStore,
 }
 
+impl NativeBackendConfig {
+    /// The default bound on the cache of downloads (64 MiB).
+    pub const DEFAULT_HTTP_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+}
+
 impl Default for NativeBackendConfig {
     fn default() -> Self {
         Self {
             limits: FetchLimits::default(),
             isolation: IsolationMode::Thread,
             page_memory_bytes: ResourceLimits::DEFAULT_PAGE_MEMORY_BYTES,
+            http_cache_bytes: Self::DEFAULT_HTTP_CACHE_BYTES,
             scripts: true,
             script_limits: ScriptLimits::default(),
             subresources: SubresourcePolicy::default(),
@@ -297,12 +309,20 @@ impl NativeBrowser {
                 wake: config.wake.as_ref().map(NetworkWake::hook),
                 spawn: Some(fetcher.transport().spawner()),
                 host: Some(Arc::clone(&fetch_host) as Arc<dyn bmux_html::fetch::FetchHost>),
-                config: Some(subresource_fetch_config(
-                    config.subresources,
-                    config.private_networks.clone(),
-                    &config.limits,
-                    &config.cookies,
-                )),
+                config: Some(FetchConfig {
+                    // The engine keeps the sites of pages apart in it.
+                    shared_cache: (config.http_cache_bytes > 0).then(|| {
+                        SharedCache::new(
+                            usize::try_from(config.http_cache_bytes).unwrap_or(usize::MAX),
+                        )
+                    }),
+                    ..subresource_fetch_config(
+                        config.subresources,
+                        config.private_networks.clone(),
+                        &config.limits,
+                        &config.cookies,
+                    )
+                }),
             });
         let policy = PagePolicy {
             script: if config.scripts {

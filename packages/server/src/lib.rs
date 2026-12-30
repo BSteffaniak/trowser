@@ -1978,6 +1978,7 @@ impl TrowserServer {
                 IsolationConfig::Process => IsolationMode::Process,
             },
             page_memory_bytes: resources.page_memory_mb.saturating_mul(MIB),
+            http_cache_bytes: resources.http_cache_mb.saturating_mul(MIB),
             scripts: self.config.browser.native_scripts,
             script_limits: ScriptLimits {
                 memory_bytes: resources.script_memory_mb.saturating_mul(MIB),

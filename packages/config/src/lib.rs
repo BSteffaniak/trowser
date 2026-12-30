@@ -257,6 +257,11 @@ pub struct ResourcePolicyConfig {
     /// compiling it). `0` turns the cache off. Only the `bmux_js` engine has a
     /// settable cache.
     pub script_code_cache_mb: u64,
+    /// Largest cache, in MiB, of what native pages downloaded (stylesheets,
+    /// scripts, images), kept in the daemon's memory for all native tabs
+    /// together, as far as servers allow it. Pages use only what pages of their
+    /// own site loaded. `0` turns the cache off.
+    pub http_cache_mb: u64,
 }
 
 impl ResourcePolicyConfig {
@@ -270,6 +275,9 @@ impl ResourcePolicyConfig {
     pub const DEFAULT_SCRIPT_TURN_MS: u64 = 10_000;
     /// The default compiled-script cache bound (192 MiB).
     pub const DEFAULT_SCRIPT_CODE_CACHE_MB: u64 = 192;
+    /// The default bound on the cache of downloads (64 MiB; the files of a page
+    /// of a large web application take about 8 MiB).
+    pub const DEFAULT_HTTP_CACHE_MB: u64 = 64;
 }
 
 impl Default for ResourcePolicyConfig {
@@ -286,6 +294,7 @@ impl Default for ResourcePolicyConfig {
             page_memory_mb: Self::DEFAULT_PAGE_MEMORY_MB,
             script_turn_ms: Self::DEFAULT_SCRIPT_TURN_MS,
             script_code_cache_mb: Self::DEFAULT_SCRIPT_CODE_CACHE_MB,
+            http_cache_mb: Self::DEFAULT_HTTP_CACHE_MB,
         }
     }
 }
@@ -582,6 +591,7 @@ mod tests {
         assert_eq!(defaults.page_memory_mb, 256);
         assert_eq!(defaults.script_turn_ms, 10_000);
         assert_eq!(defaults.script_code_cache_mb, 192);
+        assert_eq!(defaults.http_cache_mb, 64);
 
         // A config written before the fields existed keeps the defaults.
         let old = toml::from_str::<TrowserConfig>("[resources]\nmax_tabs = 2\n")
@@ -589,16 +599,18 @@ mod tests {
         assert_eq!(old.resources.script_memory_mb, 256);
         assert_eq!(old.resources.page_memory_mb, 256);
         assert_eq!(old.resources.script_code_cache_mb, 192);
+        assert_eq!(old.resources.http_cache_mb, 64);
 
         let config = toml::from_str::<TrowserConfig>(
             "[resources]\nscript_memory_mb = 64\npage_memory_mb = 0\nscript_turn_ms = 500\n\
-             script_code_cache_mb = 0\n",
+             script_code_cache_mb = 0\nhttp_cache_mb = 8\n",
         )
         .expect("config should parse");
         assert_eq!(config.resources.script_memory_mb, 64);
         assert_eq!(config.resources.page_memory_mb, 0);
         assert_eq!(config.resources.script_turn_ms, 500);
         assert_eq!(config.resources.script_code_cache_mb, 0);
+        assert_eq!(config.resources.http_cache_mb, 8);
 
         let written = toml::to_string(&config).expect("config should serialize");
         let read = toml::from_str::<TrowserConfig>(&written).expect("config should parse");
