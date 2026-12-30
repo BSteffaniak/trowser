@@ -405,7 +405,11 @@ impl bmux_html::ConsoleSink for DocumentConsole {
             Level::Error => ConsoleLevel::Error,
         };
         let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        log.log(level, &message.text, None);
+        let source = message
+            .source
+            .as_ref()
+            .map(|place| format!("{}:{}", place.url, place.line));
+        log.log(level, &message.text, source.as_deref());
     }
 }
 

@@ -1,6 +1,6 @@
 # The console panel (F12) shows what a page logged, spells out control
-# characters, marks lines that follow a line break, and goes on while it is
-# open. `trowser console` prints the same.
+# characters, marks lines that follow a line break, says where messages come
+# from, and goes on while it is open. `trowser console` prints the same.
 #
 #   bmux drive run tests/drive/console.drive --size 100x30,60x20
 start --size 100x30 --env TROWSER_CONFIG=tests/drive/config.toml -- tests/drive/fresh-profile.sh target/release/trowser --backend native open tests/drive/pages/console.html
@@ -13,11 +13,18 @@ wait --text '> file://' --timeout 10
 press j j
 # (The page's text on one row each: no control character acts, no entry is made up.)
 wait --text '\n.{0,4}W clear \\x1b\[2J\\u\{9b\}2J the screen' --timeout 10
+press j j j
 wait --text 'I one *\n.{0,4}  \| E not an entry' --timeout 10
 press e
 wait --text 'Console · errors' --timeout 10
+press g
 wait --text 'E \(3x\) again' --timeout 10
 wait --text 'missing is not defined' --timeout 10
+press j j j j
+# (Lines of the document for its own scripts. A long address goes on in the next row.)
+wait --text 'at file:[^|]*console\.\s*html\s*:\s*1\s*2\b' --timeout 10
+press shift+g
+wait --text 'E outside *\n[^|]*console\.\s*js\s*:\s*2\b' --timeout 10
 press e
 press c
 wait --text 'D late [3-9]' --timeout 30

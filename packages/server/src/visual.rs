@@ -1920,6 +1920,24 @@ mod native_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// What the page logged, each with where it comes from.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    async fn said(server: &TrowserServer) -> Vec<(String, String)> {
+        let request = Request::Console {
+            tab_id: Some(TabId::new("tab-0")),
+            after: None,
+            limit: 100,
+        };
+        let Response::Console { part, .. } = server.handle_request(request).await else {
+            panic!("no console");
+        };
+        part.entries
+            .into_iter()
+            .filter(|entry| entry.kind == trowser_browser::ConsoleKind::Message)
+            .map(|entry| (entry.text, entry.source.unwrap_or_default()))
+            .collect()
+    }
+
     /// A page is there before its scripts are, which then run though nobody looks at it, and
     /// settling waits for them longer than a page may take for work of its own.
     #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
@@ -1932,7 +1950,8 @@ mod native_tests {
         let (server, dir) = native_server(
             "early",
             &format!(
-                "<p id=a>first</p><script src='http://{address}/slow.js'></script><p>last</p>"
+                "<p id=a>first</p><script src='http://{address}/slow.js'></script><p>last</p>\n\
+                 <script>console.warn('inline')</script>"
             ),
             true,
         )
@@ -1945,7 +1964,8 @@ mod native_tests {
             native.network_wait(&tab).unwrap(),
             trowser_browser_native::NetworkWait::Document
         );
-        let script = "document.getElementById('a').textContent = 'changed';";
+        assert_eq!(said(&server).await.len(), 0);
+        let script = "document.getElementById('a').textContent = 'changed';\nconsole.log('late');";
         let settling = server.handle_request(Request::Settle {
             tab_id: Some(tab.clone()),
             max_wait_ms: 100,
@@ -1973,6 +1993,15 @@ mod native_tests {
         );
         let text = page_text(&native, &tab);
         assert!(text.contains("changed last"), "{text}");
+        // What was logged after the page was shown is there, too, with where it comes from.
+        let said = said(&server).await;
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert_eq!((&*said[0].0, &*said[1].0), ("late", "inline"));
+        // (QuickJS does not tell.)
+        if cfg!(feature = "native-scripts") {
+            assert_eq!(said[0].1, format!("http://{address}/slow.js:2"));
+            assert!(said[1].1.ends_with("index.html:2"), "{said:?}");
+        }
         assert!(server.state.lock().await.finishing.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }

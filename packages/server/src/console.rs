@@ -131,7 +131,7 @@ mod tests {
         let first = page(
             "first.html",
             "console.log('hi', 1); console.warn('\\x1b[2Jcareful'); console.error('same'); \
-             console.error('same'); missing();",
+             console.error('same');\nmissing();",
         );
         let second = page("second.html", "console.debug('second')");
         let server = TrowserServer::new(ConfigPaths::rooted(&dir), TrowserConfig::default());
@@ -147,6 +147,12 @@ mod tests {
         assert_eq!(part.entries[2].level, ConsoleLevel::Warn);
         assert_eq!(part.entries[3].repeated, 2);
         assert_eq!(part.entries[4].level, ConsoleLevel::Error);
+        let from = |entry: usize, line: &str| {
+            let source = part.entries[entry].source.as_deref();
+            source.is_some_and(|source| source.ends_with(line))
+        };
+        assert!(from(1, "first.html:1"), "{part:?}");
+        assert!(from(4, "first.html:2"), "{part:?}");
 
         // The next page adds to it, and so does a tab that sleeps and wakes.
         let navigate = Request::NavigateActive {
