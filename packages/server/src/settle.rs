@@ -17,13 +17,13 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot};
 use trowser_browser::settle::{SettleStep, Settling};
 use trowser_browser_native::{NativeBrowser, NetworkWait, page_is_empty};
-use trowser_ipc::{Response, SettleState};
+use trowser_ipc::{NATIVE_FALLBACK_TIMEOUT, OPEN_TIMEOUT, Response, SettleState};
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::TabId;
 
 use crate::{TabEngine, TabError, TabResult, TrowserServer, run_blocking};
 
-/// The longest a page is given in all, slow script turns and fetches included.
+/// The longest a page is given in all once it has loaded, slow script turns and fetches included.
 const SETTLE_LIMIT: Duration = Duration::from_secs(10);
 
 /// When a page in Chromium is read again at the latest: [`SETTLE_LIMIT`] includes that.
@@ -32,6 +32,12 @@ const READ_AT: Duration = Duration::from_secs(9);
 /// How long a page that is empty at its load may take to render something before its tab moves
 /// to Chromium: time by the clock, slow script turns and fetches included.
 const EMPTY_PAGE_WAIT: Duration = Duration::from_secs(1);
+
+/// The time between two looks at a page that loads.
+const LOAD_INTERVAL: Duration = Duration::from_millis(20);
+
+/// The time between two reads of a page that is empty while it loads.
+const EMPTY_READ_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Tells whoever waits for a tab that it closes.
 #[derive(Debug, Clone)]
@@ -72,6 +78,14 @@ enum Step {
     Done(SettleState),
 }
 
+/// What a step of a page that loads came to.
+enum LoadStep {
+    /// Its due work ran.
+    Ran,
+    /// All it needs is there.
+    Loaded,
+}
+
 impl<'a> SettlingTab<'a> {
     /// Asks before the first tick: a page with nothing due (no scripts, or scripts that were
     /// stopped at a bound) is never ticked.
@@ -97,7 +111,7 @@ impl<'a> SettlingTab<'a> {
     /// Waits for the page's next work and runs it, unless the page has settled.
     async fn step(&mut self) -> TabResult<Step> {
         // (A response that is read as it comes may have no end.)
-        let next = if self.network == NetworkWait::Response {
+        let next = if self.network.is_loading() {
             self.settling.next_loading(self.next_wake)
         } else {
             self.settling.next(self.next_wake)
@@ -119,6 +133,66 @@ impl<'a> SettlingTab<'a> {
 }
 
 impl TrowserServer {
+    /// Has the page `tab` just loaded in `native` go on with what still loads (its scripts,
+    /// and stylesheets and images that took long), whether or not a client looks at it.
+    pub(crate) async fn finish_page(&self, tab: &TabId, native: Arc<NativeBrowser>) {
+        let load = {
+            let mut state = self.state.lock().await;
+            let load = state.next_activity_seq();
+            state.finishing.insert(tab.clone(), load);
+            load
+        };
+        let (server, tab) = (self.clone(), tab.clone());
+        self.lifecycle.spawn(async move {
+            let until = Instant::now() + OPEN_TIMEOUT;
+            while Instant::now() < until && server.is_finishing(&tab, load).await {
+                match server.load_step(&native, &tab).await {
+                    Ok(LoadStep::Ran) => {}
+                    Ok(LoadStep::Loaded) | Err(_) => break,
+                }
+            }
+            let mut state = server.state.lock().await;
+            if state.finishing.get(&tab) == Some(&load) {
+                state.finishing.remove(&tab);
+            }
+        });
+    }
+
+    /// Whether `load` is the latest of `tab`, and not all there yet.
+    async fn is_finishing(&self, tab: &TabId, load: u64) -> bool {
+        self.state.lock().await.finishing.get(tab) == Some(&load)
+    }
+
+    /// Runs what `tab`'s page has due while it loads, after a moment.
+    async fn load_step(&self, native: &Arc<NativeBrowser>, tab: &TabId) -> TabResult<LoadStep> {
+        let (engine, asked) = (Arc::clone(native), tab.clone());
+        let (next_wake, network) = run_blocking(move || {
+            if engine.has_tab(&asked) {
+                Ok((engine.next_wake(&asked)?, engine.network_wait(&asked)?))
+            } else {
+                Ok((None, NetworkWait::Nothing))
+            }
+        })
+        .await?;
+        if network != NetworkWait::Document {
+            return Ok(LoadStep::Loaded);
+        }
+        let wait = next_wake.map_or(LOAD_INTERVAL, |wake| wake.min(LOAD_INTERVAL));
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+        self.tick_to_its_end(tab).await?;
+        Ok(LoadStep::Ran)
+    }
+
+    /// Waits until the page of the native `tab` has loaded, at most for `limit`.
+    async fn loaded(&self, tab: &TabId, limit: Duration) {
+        let until = Instant::now() + limit;
+        while Instant::now() < until && self.state.lock().await.finishing.contains_key(tab) {
+            tokio::time::sleep(LOAD_INTERVAL).await;
+        }
+    }
+
     pub(crate) async fn handle_settle(&self, tab: Option<TabId>, max_wait_ms: u32) -> Response {
         let started = Instant::now();
         // (Before the look at the tab, so no closing goes unnoticed.)
@@ -130,7 +204,8 @@ impl TrowserServer {
         let result = match active {
             Some(tab) => {
                 let max_wait = Duration::from_millis(u64::from(max_wait_ms)).min(SETTLE_LIMIT);
-                self.while_open(closing, &tab, SETTLE_LIMIT, self.settle(&tab, max_wait))
+                let limit = OPEN_TIMEOUT + SETTLE_LIMIT;
+                self.while_open(closing, &tab, limit, self.settle(&tab, max_wait))
                     .await
                     .map(|settled| settled.unwrap_or(SettleState::Running))
             }
@@ -166,12 +241,16 @@ impl TrowserServer {
             Some((TabEngine::Native, _)) => {}
         }
         let native = self.native_awake(tab, None).await?;
-        let mut settling = SettlingTab::new(self, native, tab, max_wait).await?;
-        loop {
-            if let Step::Done(state) = settling.step().await? {
-                return Ok(state);
+        self.loaded(tab, OPEN_TIMEOUT).await;
+        let settled = tokio::time::timeout(SETTLE_LIMIT, async {
+            let mut settling = SettlingTab::new(self, native, tab, max_wait).await?;
+            loop {
+                if let Step::Done(state) = settling.step().await? {
+                    return Ok(state);
+                }
             }
-        }
+        });
+        settled.await.unwrap_or(Ok(SettleState::Running))
     }
 
     /// Waits until `tab`'s page in Chromium has settled and reads it again if it did anything.
@@ -225,8 +304,8 @@ impl TrowserServer {
     }
 
     /// `page` of the native `tab`, which has just loaded it. If it is empty, the page is first
-    /// given [`EMPTY_PAGE_WAIT`] to render something (many sites render all they have from a
-    /// timer), and is returned as soon as it has.
+    /// given the time to load its scripts, and then [`EMPTY_PAGE_WAIT`] to render something
+    /// (many sites render all they have from a timer), and is returned as soon as it has.
     ///
     /// # Errors
     ///
@@ -241,14 +320,46 @@ impl TrowserServer {
         if !page_is_empty(&page) {
             return Ok(page);
         }
-        let closing = self.closing.0.subscribe();
         let native = self.native_browser().await?;
-        if !native.has_tab(tab) {
-            return Err(TabError::Interrupted(format!(
+        // (Listened to before the look at the tab, so no closing goes unnoticed.)
+        let while_open = || {
+            let closing = self.closing.0.subscribe();
+            if native.has_tab(tab) {
+                return Ok(closing);
+            }
+            Err(TabError::Interrupted(format!(
                 "tab {} was closed while its page settled",
                 tab.as_str()
-            )));
+            )))
+        };
+        let extract = || {
+            let (native, tab) = (Arc::clone(&native), tab.clone());
+            run_blocking(move || native.extract(&tab, viewport))
+        };
+        let loading = async {
+            let mut read_at = Instant::now() + EMPTY_READ_INTERVAL;
+            loop {
+                match self.load_step(&native, tab).await? {
+                    LoadStep::Loaded => return Ok(None),
+                    LoadStep::Ran if Instant::now() < read_at => {}
+                    // (Whether it changed or not: something else may have ticked the page.)
+                    LoadStep::Ran => {
+                        let page = extract().await?;
+                        if !page_is_empty(&page) {
+                            return Ok(Some(page));
+                        }
+                        read_at = Instant::now() + EMPTY_READ_INTERVAL;
+                    }
+                }
+            }
+        };
+        let loaded = self
+            .while_open(while_open()?, tab, NATIVE_FALLBACK_TIMEOUT, loading)
+            .await?;
+        if let Some(page) = loaded.flatten() {
+            return Ok(page);
         }
+        let closing = while_open()?;
         let rendered = async {
             let mut settling =
                 SettlingTab::new(self, Arc::clone(&native), tab, EMPTY_PAGE_WAIT).await?;
@@ -259,8 +370,7 @@ impl TrowserServer {
                 }
                 // (Read at the end as well: a tab in visual mode is ticked for that too, so
                 // what changed its page may have run there.)
-                let (native, tab) = (Arc::clone(&native), tab.clone());
-                let page = run_blocking(move || native.extract(&tab, viewport)).await?;
+                let page = extract().await?;
                 if matches!(step, Step::Done(_)) || !page_is_empty(&page) {
                     return Ok(page);
                 }

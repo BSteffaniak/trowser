@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bmux_html::fetch::{AddressKind, RedirectMode, Request, Url};
+use bmux_html::EarlyLoads;
+use bmux_html::fetch::transport::Streaming;
+use bmux_html::fetch::{AddressKind, RedirectMode, Request, Response, Url};
 
 use crate::NativeError;
 use crate::form::FormBody;
@@ -23,6 +25,9 @@ use crate::net::{HttpTransport, ProfileCookies, document_fetch_config};
 
 /// What navigations accept.
 const DOCUMENT_ACCEPT: &str = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5";
+
+/// Documents that are read at once while they come.
+const MAX_STREAMED: usize = 16;
 
 /// Bounds applied to every fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +120,8 @@ pub struct Fetcher {
     transport: HttpTransport,
     cookies: Arc<ProfileCookies>,
     documents: bmux_html::fetch::Fetcher<HttpTransport>,
+    /// The same, for documents that are read while they come.
+    streamed: bmux_html::fetch::Fetcher<Streaming>,
 }
 
 impl std::fmt::Debug for Fetcher {
@@ -144,11 +151,13 @@ impl Fetcher {
             Arc::new(crate::net::NativeFetchHost::new(false, limits.max_bytes)),
             document_fetch_config(&limits, &cookies),
         );
+        let streamed = documents.streaming(Streaming(Arc::new(transport.clone())), MAX_STREAMED);
         Self {
             limits,
             transport,
             cookies,
             documents,
+            streamed,
         }
     }
 
@@ -180,6 +189,40 @@ impl Fetcher {
     /// * The response is not HTML or text.
     pub async fn fetch(&self, url: &str) -> Result<FetchedDocument, NativeError> {
         self.navigate_within_deadline(url, None).await
+    }
+
+    /// [`Self::fetch`], which loads what the document asks for while the rest of it comes:
+    /// `begin` makes the loads when an HTML document has begun (it gets the document without
+    /// its source), and they are returned with it.
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::fetch`].
+    pub async fn fetch_early(
+        &self,
+        url: &str,
+        begin: impl Fn(&FetchedDocument) -> Option<EarlyLoads> + Send,
+    ) -> Result<(FetchedDocument, Option<EarlyLoads>), NativeError> {
+        if classify(url) != Location::Http {
+            return Ok((self.fetch(url).await?, None));
+        }
+        let mut early = Early {
+            begin,
+            loads: None,
+            has_begun: false,
+            cut: Vec::new(),
+        };
+        let deadline = self.limits.timeout;
+        let fetched = switchy_async::time::timeout(deadline, async {
+            let request = navigation_request(url, None)?;
+            let came = |response: &Response, piece: &[u8]| early.came(url, response, piece);
+            let (response, body) = (self.streamed.fetch_pieces(request, came).await)
+                .map_err(|error| NativeError::Fetch(error.message))?;
+            http_response(url, &response, body).document()
+        })
+        .await
+        .map_err(|_| NativeError::Fetch(format!("timed out after {deadline:?}")))?;
+        Ok((fetched?, early.loads))
     }
 
     /// Submit a form: POST `body` to `url` and fetch the document it answers
@@ -214,24 +257,10 @@ impl Fetcher {
         match classify(url) {
             Location::Local(path) => read_local(&path, self.limits.max_bytes),
             Location::Http => {
-                let response = self.fetch_http(url, body).await?;
-                let kind = content_kind(&response.content_type).ok_or_else(|| {
-                    NativeError::UnsupportedContent(response.content_type.clone())
-                })?;
-                if response.body.is_empty() && response.status >= 400 {
-                    return Err(NativeError::Fetch(format!(
-                        "HTTP status {}",
-                        response.status
-                    )));
-                }
-                Ok(FetchedDocument {
-                    url: response.url,
-                    status: response.status,
-                    kind,
-                    source: decode(&response.body, charset(&response.content_type)),
-                    headers: response.headers,
-                    address: response.address,
-                })
+                let request = navigation_request(url, body)?;
+                let (response, body) = (self.documents.fetch_bytes(request).await)
+                    .map_err(|error| NativeError::Fetch(error.message))?;
+                http_response(url, &response, body).document()
             }
             Location::Unsupported => Err(NativeError::UnsupportedUrl(url.to_string())),
         }
@@ -247,57 +276,52 @@ impl Fetcher {
     pub fn fetch_blocking(&self, url: &str) -> Result<FetchedDocument, NativeError> {
         bmux_html::fetch::block_on(self.navigate(url, None))
     }
+}
 
-    /// One navigation request through fetch (a POST when `body` is given),
-    /// following redirects.
-    async fn fetch_http(
-        &self,
-        url: &str,
-        body: Option<FormBody>,
-    ) -> Result<HttpResponse, NativeError> {
-        let parsed = Url::parse(url)
-            .map_err(|error| NativeError::Fetch(format!("invalid URL {url}: {error:?}")))?;
-        let mut request = Request::navigation(parsed, None).with_header("accept", DOCUMENT_ACCEPT);
-        request.redirect_mode = RedirectMode::Follow;
-        if let Some(body) = body {
-            request = request
-                .with_method("POST")
-                .with_header("content-type", &body.content_type)
-                .with_body(body.bytes);
-            request.form_submission = true;
-        }
-        let (response, body) = self
-            .documents
-            .fetch_bytes(request)
-            .await
-            .map_err(|error| NativeError::Fetch(error.message))?;
-        let headers = response
-            .header_list
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.to_string(),
-                    String::from_utf8_lossy(value).into_owned(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let content_type = headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
-            .map_or_else(
-                || "text/html".to_string(),
-                |(_, value)| value.to_ascii_lowercase(),
-            );
-        Ok(HttpResponse {
-            url: response
-                .url()
-                .map_or_else(|| url.to_string(), ToString::to_string),
-            status: response.status,
-            address: response.address,
-            content_type,
-            headers,
-            body,
+/// One navigation request (a POST when `body` is given), which follows redirects.
+fn navigation_request(url: &str, body: Option<FormBody>) -> Result<Request, NativeError> {
+    let parsed = Url::parse(url)
+        .map_err(|error| NativeError::Fetch(format!("invalid URL {url}: {error:?}")))?;
+    let mut request = Request::navigation(parsed, None).with_header("accept", DOCUMENT_ACCEPT);
+    request.redirect_mode = RedirectMode::Follow;
+    if let Some(body) = body {
+        request = request
+            .with_method("POST")
+            .with_header("content-type", &body.content_type)
+            .with_body(body.bytes);
+        request.form_submission = true;
+    }
+    Ok(request)
+}
+
+/// What answered a navigation to `url`, with `body`.
+fn http_response(url: &str, response: &Response, body: Vec<u8>) -> HttpResponse {
+    let headers = response
+        .header_list
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.to_string(),
+                String::from_utf8_lossy(value).into_owned(),
+            )
         })
+        .collect::<Vec<_>>();
+    let content_type = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map_or_else(
+            || "text/html".to_string(),
+            |(_, value)| value.to_ascii_lowercase(),
+        );
+    HttpResponse {
+        url: response
+            .url()
+            .map_or_else(|| url.to_string(), ToString::to_string),
+        status: response.status,
+        address: response.address,
+        content_type,
+        headers,
+        body,
     }
 }
 
@@ -309,6 +333,62 @@ struct HttpResponse {
     content_type: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+}
+
+impl HttpResponse {
+    fn document(self) -> Result<FetchedDocument, NativeError> {
+        let kind = content_kind(&self.content_type)
+            .ok_or_else(|| NativeError::UnsupportedContent(self.content_type.clone()))?;
+        if self.body.is_empty() && self.status >= 400 {
+            return Err(NativeError::Fetch(format!("HTTP status {}", self.status)));
+        }
+        Ok(FetchedDocument {
+            url: self.url,
+            status: self.status,
+            kind,
+            source: decode(&self.body, charset(&self.content_type)),
+            headers: self.headers,
+            address: self.address,
+        })
+    }
+}
+
+/// Loads what a document asks for while its source comes.
+struct Early<F> {
+    begin: F,
+    loads: Option<EarlyLoads>,
+    has_begun: bool,
+    /// The start of a character whose rest did not come yet.
+    cut: Vec<u8>,
+}
+
+impl<F: Fn(&FetchedDocument) -> Option<EarlyLoads>> Early<F> {
+    /// The next `piece` of the body of `response` to a navigation to `url` is there.
+    fn came(&mut self, url: &str, response: &Response, piece: &[u8]) {
+        if !std::mem::replace(&mut self.has_begun, true) {
+            let head = http_response(url, response, Vec::new());
+            // (Others are looked at once they are decoded.)
+            let is_utf8 = charset(&head.content_type).is_none_or(|charset| charset == "utf-8");
+            if is_utf8
+                && head.status < 400
+                && let Ok(document) = head.document()
+                && document.kind == ContentKind::Html
+            {
+                self.loads = (self.begin)(&document);
+            }
+        }
+        let Some(loads) = &mut self.loads else {
+            return;
+        };
+        self.cut.extend_from_slice(piece);
+        let bytes = std::mem::take(&mut self.cut);
+        let whole = match std::str::from_utf8(&bytes) {
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            _ => bytes.len(),
+        };
+        loads.source_came(&String::from_utf8_lossy(&bytes[..whole]));
+        self.cut = bytes[whole..].to_vec();
+    }
 }
 
 /// Where a URL points.

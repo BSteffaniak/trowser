@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bmux_html::Spawn;
 use bmux_html::fetch::body::BoxFuture;
 use bmux_html::fetch::cookies::CookieStore;
 use bmux_html::fetch::socket::{SocketAnswer, SocketRequest};
@@ -186,6 +187,24 @@ impl HttpTransport {
     #[must_use]
     pub fn limits(&self) -> &FetchLimits {
         &self.inner.limits
+    }
+
+    /// Runs futures on the network thread, for what a document loads beside its page. One that
+    /// takes longer than the time limit of a whole exchange is dropped, which its document
+    /// takes for a failed load. (The limits of the transport itself are for scripts, whose
+    /// responses may last.)
+    #[must_use]
+    pub fn spawner(&self) -> Spawn {
+        let transport = self.clone();
+        Arc::new(move |task| {
+            // (Without a network thread the task is dropped, and the load fails.)
+            if let Ok(runtime) = transport.runtime() {
+                let limit = transport.inner.limits.timeout;
+                drop(runtime.handle.spawn(async move {
+                    let _ = switchy_async::time::timeout(limit, task).await;
+                }));
+            }
+        })
     }
 
     fn runtime(&self) -> Result<Arc<NetRuntime>, NetworkError> {

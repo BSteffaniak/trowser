@@ -817,12 +817,14 @@ impl BrowserProgram {
         }
     }
 
-    /// Lets the page of the active tab settle while it is shown. (A native page runs in visual
-    /// mode, by the frames it is asked for.)
+    /// Lets the page of the active tab settle while it is shown. (In visual mode a native page
+    /// is shown by the frames it is asked for.)
     fn settle_in_background(&mut self, update: Update<BrowserMessage>) -> Update<BrowserMessage> {
         let tab = self.tabs.iter().find(|tab| tab.active);
         let Some(tab) = tab.filter(|tab| {
-            tab.backend == Some(trowser_session_models::TabBackend::Cdp) && !self.page.failed
+            let is_visual = self.render_mode == RenderMode::Visual
+                && tab.backend == Some(trowser_session_models::TabBackend::Native);
+            tab.backend.is_some() && !is_visual && !self.page.failed
         }) else {
             return update;
         };
@@ -2545,6 +2547,7 @@ impl PartialEq for VisualView {
 
 #[cfg(test)]
 mod tests {
+    use crate::RenderMode;
     use bmux_keyboard::{KeyCode, KeyStroke, Modifiers};
     use bmux_tui::buffer::Buffer;
     use bmux_tui::frame::Frame;
@@ -2861,6 +2864,34 @@ mod tests {
         // What comes later is not for this page.
         settled(&mut program, cdp_page(1..=5), generation, false);
         assert_eq!(program.page.blocks.len(), 4);
+    }
+
+    /// Nothing asks for the frames of a native page outside visual mode: what its scripts make
+    /// of it is read again there, too.
+    #[test]
+    fn a_native_page_settles_unless_it_is_shown_visually() {
+        for (mode, settles) in [
+            (RenderMode::Reader, true),
+            (RenderMode::Page, true),
+            (RenderMode::Visual, false),
+        ] {
+            let (mut program, recorded) = program_with(1);
+            program.render_mode = mode;
+            program.preferred_mode = mode;
+            let generation = program.begin_request("opening URL");
+            let mut tabs = cdp_tab();
+            tabs[0].backend = Some(trowser_session_models::TabBackend::Native);
+            program
+                .update(RuntimeEvent::Message(BrowserMessage::PageLoaded {
+                    page: Box::new(page(2)),
+                    tabs,
+                    generation,
+                }))
+                .unwrap();
+            let settle = BrowserAction::Settle(trowser_session_models::TabId::new("tab-0"));
+            let asked = recorded.lock().unwrap().contains(&settle);
+            assert_eq!(asked, settles, "{mode:?}");
+        }
     }
 
     #[test]

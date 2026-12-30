@@ -449,11 +449,12 @@ impl TrowserServer {
     ) -> TabResult<trowser_render::SemanticPage> {
         let native = self.native_browser().await?;
         let document = native.submit(submission).await?;
-        let tab = tab_id.clone();
+        let (tab, engine) = (tab_id.clone(), Arc::clone(&native));
         let page =
-            run_blocking(move || native.commit(&tab, &document, HistoryMode::Push, viewport))
+            run_blocking(move || engine.commit(&tab, &document, HistoryMode::Push, viewport))
                 .await?;
         self.relink_opened(tab_id).await;
+        self.finish_page(tab_id, native).await;
         Ok(page)
     }
 
@@ -1916,6 +1917,63 @@ mod native_tests {
         drop(client);
         let ended = tokio::time::timeout(Duration::from_secs(2), answering).await;
         assert!(ended.expect("the wait ends").unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A page is there before its scripts are, which then run though nobody looks at it, and
+    /// settling waits for them longer than a page may take for work of its own.
+    #[cfg(any(feature = "native-scripts", feature = "native-scripts-quickjs"))]
+    #[tokio::test]
+    async fn a_page_opens_before_its_scripts_come() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (server, dir) = native_server(
+            "early",
+            &format!(
+                "<p id=a>first</p><script src='http://{address}/slow.js'></script><p>last</p>"
+            ),
+            true,
+        )
+        .await;
+        let tab = TabId::new("tab-0");
+        let native = server.native_browser().await.unwrap();
+        let text = page_text(&native, &tab);
+        assert!(text.contains("first") && !text.contains("last"), "{text}");
+        assert_eq!(
+            native.network_wait(&tab).unwrap(),
+            trowser_browser_native::NetworkWait::Document
+        );
+        let script = "document.getElementById('a').textContent = 'changed';";
+        let settling = server.handle_request(Request::Settle {
+            tab_id: Some(tab.clone()),
+            max_wait_ms: 100,
+        });
+        let answering = async {
+            let head = format!(
+                "content-type: text/javascript\r\ncontent-length: {}",
+                script.len()
+            );
+            let mut slow = answer(&listener, &head).await;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            slow.write_all(script.as_bytes()).await.unwrap();
+            slow
+        };
+        let (settled, _slow) = tokio::join!(settling, answering);
+        assert!(
+            matches!(
+                settled,
+                Response::Settled {
+                    state: SettleState::Settled,
+                    waited_ms: 400..,
+                }
+            ),
+            "{settled:?}"
+        );
+        let text = page_text(&native, &tab);
+        assert!(text.contains("changed last"), "{text}");
+        assert!(server.state.lock().await.finishing.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

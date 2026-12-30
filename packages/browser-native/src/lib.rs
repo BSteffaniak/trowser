@@ -48,7 +48,7 @@ use bmux_html::models::{
     NetworkPolicy, NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy,
     Viewport,
 };
-use bmux_html::{HtmlEngine, NetworkHooks};
+use bmux_html::{EarlyLoads, HtmlEngine, NetworkHooks};
 use switchy_thread::sync::{Mutex, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
@@ -295,6 +295,7 @@ impl NativeBrowser {
                 streaming: Some(Arc::new(fetcher.transport().clone())),
                 sockets: Some(Arc::new(fetcher.transport().clone())),
                 wake: config.wake.as_ref().map(NetworkWake::hook),
+                spawn: Some(fetcher.transport().spawner()),
                 host: Some(Arc::clone(&fetch_host) as Arc<dyn bmux_html::fetch::FetchHost>),
                 config: Some(subresource_fetch_config(
                     config.subresources,
@@ -374,6 +375,22 @@ impl NativeBrowser {
         self.fetcher.fetch(url).await
     }
 
+    /// [`Self::fetch`] for a document that `tab` will show: what it asks for loads already
+    /// while the rest of it comes. Both go to [`Self::commit_begun`].
+    ///
+    /// # Errors
+    ///
+    /// * As [`Fetcher::fetch`].
+    pub async fn fetch_for(
+        &self,
+        tab: &TabId,
+        url: &str,
+    ) -> Result<(FetchedDocument, Option<EarlyLoads>), NativeError> {
+        profiling::scope!("native_fetch");
+        let begin = |document: &FetchedDocument| self.host.begin(tab, &load_request(document));
+        self.fetcher.fetch_early(url, begin).await
+    }
+
     /// Host `document` in `tab`, update its history, and extract the page.
     /// Blocks on the document worker.
     ///
@@ -387,7 +404,24 @@ impl NativeBrowser {
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> Result<SemanticPage, NativeError> {
-        self.load(tab, document, history)?;
+        self.commit_begun(tab, document, None, history, viewport)
+    }
+
+    /// [`Self::commit`] of a document that loads since it came ([`Self::fetch_for`]).
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::commit`].
+    pub fn commit_begun(
+        &self,
+        tab: &TabId,
+        document: &FetchedDocument,
+        early: Option<EarlyLoads>,
+        history: HistoryMode,
+        viewport: Option<SemanticViewport>,
+    ) -> Result<SemanticPage, NativeError> {
+        (self.host).load_begun(tab, load_request(document), early)?;
+        self.record(tab, &document.url, history);
         self.extract(tab, viewport)
     }
 
@@ -397,16 +431,7 @@ impl NativeBrowser {
         document: &FetchedDocument,
         history: HistoryMode,
     ) -> Result<(), NativeError> {
-        self.host.load(
-            tab,
-            LoadRequest {
-                url: document.url.clone(),
-                html: document.html(),
-                headers: document.headers.clone(),
-                status: document.status,
-                address: document.address,
-            },
-        )?;
+        self.host.load(tab, load_request(document))?;
         self.record(tab, &document.url, history);
         Ok(())
     }
@@ -572,6 +597,16 @@ impl NativeBrowser {
         let entry = history.entry(tab.clone()).or_default();
         record_entry(entry, url, mode);
         drop(history);
+    }
+}
+
+fn load_request(document: &FetchedDocument) -> LoadRequest {
+    LoadRequest {
+        url: document.url.clone(),
+        html: document.html(),
+        headers: document.headers.clone(),
+        status: document.status,
+        address: document.address,
     }
 }
 

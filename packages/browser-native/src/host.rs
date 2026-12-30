@@ -20,7 +20,8 @@ use bmux_html::models::{
     WindowEvent,
 };
 use bmux_html::{
-    Document, DocumentMatch, DocumentResponse, HtmlEngine, Page, SnapshotOffsets, SnapshotRequest,
+    Document, DocumentMatch, DocumentResponse, EarlyLoads, HtmlEngine, Page, SnapshotOffsets,
+    SnapshotRequest,
 };
 use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_browser::{ConsoleLevel, ConsoleStore, InspectRequest, InspectedElement, TabConsole};
@@ -72,7 +73,7 @@ pub enum DomEdit {
     },
 }
 
-/// What the scripts of a document wait for from the network.
+/// What a document waits for from the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetworkWait {
     /// Nothing.
@@ -82,6 +83,16 @@ pub enum NetworkWait {
     Piece,
     /// A response, or all of its body.
     Response,
+    /// The document's own scripts and stylesheets: it is not all there yet.
+    Document,
+}
+
+impl NetworkWait {
+    /// Whether something is on its way that has an end.
+    #[must_use]
+    pub const fn is_loading(self) -> bool {
+        matches!(self, Self::Response | Self::Document)
+    }
 }
 
 /// What running a document's due timers did.
@@ -112,7 +123,26 @@ pub trait TabHost: Send + Sync {
     /// # Errors
     ///
     /// * The engine cannot load the document.
-    fn load(&self, tab: &TabId, request: LoadRequest) -> Result<(), NativeError>;
+    fn load(&self, tab: &TabId, request: LoadRequest) -> Result<(), NativeError> {
+        self.load_begun(tab, request, None)
+    }
+
+    /// Begins to load the document of `request`, whose source still comes, for `tab`: the
+    /// result takes the source as it comes, and [`Self::load_begun`] the result. `None` when
+    /// this host loads nothing before all of the source is there.
+    fn begin(&self, tab: &TabId, request: &LoadRequest) -> Option<EarlyLoads>;
+
+    /// [`Self::load`] of a document that loads since its source came ([`Self::begin`]).
+    ///
+    /// # Errors
+    ///
+    /// * As [`Self::load`].
+    fn load_begun(
+        &self,
+        tab: &TabId,
+        request: LoadRequest,
+        early: Option<EarlyLoads>,
+    ) -> Result<(), NativeError>;
 
     /// Lay `tab`'s document out for `viewport` and extract its semantic page.
     ///
@@ -416,6 +446,10 @@ impl HostedTab {
     }
 
     fn network_wait(&self) -> Result<NetworkWait, NativeError> {
+        let is_unfinished = self.document.is_unfinished();
+        if is_unfinished.map_err(|error| engine_error(&error))? {
+            return Ok(NetworkWait::Document);
+        }
         let is_loading = self.document.is_loading();
         if is_loading.map_err(|error| engine_error(&error))? {
             return Ok(NetworkWait::Response);
@@ -437,7 +471,7 @@ impl HostedTab {
         while ticks < MAX_SETTLE_TICKS {
             let wake = (self.document.next_wake()).map_err(|error| engine_error(&error))?;
             if wake.is_none_or(|wake| wake > now)
-                && self.network_wait()? == NetworkWait::Response
+                && self.network_wait()?.is_loading()
                 && Instant::now() < deadline
             {
                 switchy_thread::thread::sleep(REQUEST_INTERVAL);
@@ -447,8 +481,12 @@ impl HostedTab {
                 break;
             };
             now = now.max(wake);
+            // (The ticks that load the document's scripts are not its timers'.)
+            let is_loading = self.network_wait()? == NetworkWait::Document;
             (self.document.tick(wake)).map_err(|error| engine_error(&error))?;
-            ticks += 1;
+            if !is_loading || Instant::now() >= deadline {
+                ticks += 1;
+            }
         }
         Ok(())
     }
@@ -519,6 +557,12 @@ impl ThreadTabHost {
             consoles,
             tabs: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// The engine for the documents of `tab`, which log to its console.
+    fn engine_for(&self, tab: &TabId) -> HtmlEngine {
+        let console = DocumentConsole(self.consoles.tab(tab));
+        self.engine.clone().with_console(Arc::new(console))
     }
 
     fn tab(&self, tab: &TabId) -> Result<Arc<HostedTab>, NativeError> {
@@ -630,21 +674,38 @@ impl TabHost for ThreadTabHost {
         IsolationMode::Thread
     }
 
-    fn load(&self, tab: &TabId, request: LoadRequest) -> Result<(), NativeError> {
+    fn begin(&self, tab: &TabId, request: &LoadRequest) -> Option<EarlyLoads> {
+        // (One that cannot begin says why when it is loaded.)
+        self.engine_for(tab)
+            .begin_response(
+                Some(&request.url),
+                self.policy.clone(),
+                &DocumentResponse::new(request.status, request.headers.clone())
+                    .with_address(request.address),
+            )
+            .ok()
+    }
+
+    fn load_begun(
+        &self,
+        tab: &TabId,
+        request: LoadRequest,
+        early: Option<EarlyLoads>,
+    ) -> Result<(), NativeError> {
         profiling::scope!("native_load");
         let console = self.consoles.tab(tab);
         (console.lock().unwrap_or_else(PoisonError::into_inner)).navigated(&request.url);
-        let engine = self.engine.clone();
-        let document = engine
-            .with_console(Arc::new(DocumentConsole(console)))
-            .load_response(
+        let document = match early {
+            Some(early) => early.load(&request.html),
+            None => self.engine_for(tab).load_response(
                 &request.html,
                 Some(&request.url),
                 self.policy.clone(),
                 &DocumentResponse::new(request.status, request.headers)
                     .with_address(request.address),
-            )
-            .map_err(|error| engine_error(&error))?;
+            ),
+        };
+        let document = document.map_err(|error| engine_error(&error))?;
         let scripts = document
             .scripts_running()
             .map_err(|error| engine_error(&error))?;

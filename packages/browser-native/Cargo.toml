@@ -13,18 +13,24 @@ version     = { workspace = true }
 [dependencies]
 bmux_html = { workspace = true }
 # Serves the sockets of pages over the client of `HttpTransport`.
-bmux_web_fetch         = { workspace = true, features = ["switchy-http-tokio"] }
-profiling              = { workspace = true }
-serde                  = { workspace = true, features = ["derive"] }
-serde_json             = { workspace = true, features = ["std"] }
-switchy_async          = { workspace = true, features = ["sync", "time", "tokio"] }
-switchy_http           = { workspace = true, features = ["net-tokio"] }
-switchy_http_cookie    = { workspace = true, features = ["serde"] }
-switchy_thread         = { workspace = true, features = ["std"] }
-thiserror              = { workspace = true }
-trowser_browser        = { workspace = true, features = ["console-store"] }
-trowser_private_files  = { workspace = true }
-trowser_render         = { workspace = true }
+bmux_web_fetch = { workspace = true, features = ["switchy-http-tokio"] }
+profiling = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["std"] }
+switchy_async = { workspace = true, features = ["sync", "time", "tokio"] }
+switchy_http = { workspace = true, features = [
+    "brotli",
+    "deflate",
+    "gzip",
+    "net-tokio",
+    "zstd",
+] }
+switchy_http_cookie = { workspace = true, features = ["serde"] }
+switchy_thread = { workspace = true, features = ["std"] }
+thiserror = { workspace = true }
+trowser_browser = { workspace = true, features = ["console-store"] }
+trowser_private_files = { workspace = true }
+trowser_render = { workspace = true }
 trowser_session_models = { workspace = true }
 
 [dev-dependencies]

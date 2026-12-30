@@ -36,8 +36,8 @@ use trowser_config::{
     TrowserConfig,
 };
 use trowser_ipc::{
-    BackendPreference, ClientHello, PROTOCOL_VERSION, ProtocolCapabilities, Request, Response,
-    ServerHello, ServerStatus, ViewportHint,
+    BackendPreference, ClientHello, NATIVE_FALLBACK_TIMEOUT, OPEN_TIMEOUT, PROTOCOL_VERSION,
+    ProtocolCapabilities, Request, Response, ServerHello, ServerStatus, ViewportHint,
 };
 use trowser_render::{
     Block, BlockId, BlockKind, PageNotice, SemanticPage, SemanticRegion, SemanticViewport,
@@ -130,11 +130,6 @@ impl TabEngine {
         }
     }
 }
-
-/// Time a page may take to open.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
-/// Time the native engine gets before an automatic choice falls back to CDP.
-const NATIVE_FALLBACK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Who wants a page opened in Chromium.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,6 +341,9 @@ struct ServerState {
     tabs: BTreeMap<TabId, TabEntry>,
     /// Tabs whose first page is still loading (not in `tabs` yet).
     loading: BTreeMap<TabId, loading::LoadingTab>,
+    /// Native tabs whose page is there while more of it loads, and which load of the tab that
+    /// is.
+    finishing: BTreeMap<TabId, u64>,
     active_tab: Option<TabId>,
     next_tab_id: u64,
     activity_seq: u64,
@@ -1927,10 +1925,11 @@ impl TrowserServer {
         // (Taken before the fetch: a tab that is closed is not among the loading ones any more.)
         let closed = self.loading_closed(tab_id).await;
         let native = self.native_browser().await?;
-        let document = native.fetch(url).await?;
-        let tab = tab_id.clone();
+        let (document, early) = native.fetch_for(tab_id, url).await?;
+        let (tab, engine) = (tab_id.clone(), Arc::clone(&native));
         let page = run_blocking(move || {
-            let page = native.commit(&tab, &document, history, viewport);
+            let native = engine;
+            let page = native.commit_begun(&tab, &document, early, history, viewport);
             // (Closed before the document was there to close.)
             if closed.is_some_and(|closed| closed.is_closed()) {
                 native.close_tab(&tab);
@@ -1939,6 +1938,7 @@ impl TrowserServer {
         })
         .await?;
         self.relink_opened(tab_id).await;
+        self.finish_page(tab_id, native).await;
         Ok(page)
     }
 

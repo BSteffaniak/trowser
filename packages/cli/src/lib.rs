@@ -295,6 +295,7 @@ async fn run_maybe_navigation(
     let client = ensure_server(paths).await?;
     match client.send(&request).await? {
         Response::Opened { tab_id } => {
+            settle(&client, Some(tab_id.clone())).await?;
             let viewport = Some(config_viewport_hint(config));
             let page = snapshot_tab(&client, tab_id, viewport).await?;
             print_page(config, &page, json)?;
