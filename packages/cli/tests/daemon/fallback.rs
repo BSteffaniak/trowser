@@ -245,7 +245,11 @@ fn closing_the_tab_or_the_daemon_ends_the_wait_for_an_empty_page() {
     let refusal = while_waiting(&mut daemon, open(site.url("endless")), |daemon| {
         wait_until("the page is asked for", || site.asked("/endless") == 1);
         let list = output(daemon, &["tabs", "list"]).0;
-        assert!(list.contains("tab-0 Loading: http:"), "{list}");
+        // (The page may be there by now; it is waited for because it is empty.)
+        let is_listed = ["tab-0 Loading: http:", "tab-0 Endless http:"]
+            .iter()
+            .any(|line| list.contains(line));
+        assert!(is_listed, "{list}");
         output(daemon, &["tabs", "close", "tab-0"]);
     });
     assert!(refusal.contains("closed while"), "{refusal}");
