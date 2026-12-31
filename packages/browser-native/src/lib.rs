@@ -131,6 +131,16 @@ impl From<NativeError> for BrowserError {
     }
 }
 
+/// The files of the cache of downloads. They tell what the user visited, as far as
+/// servers allow it to be kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpCacheFiles {
+    /// The directory, which is created for the user only.
+    pub directory: std::path::PathBuf,
+    /// Most bytes the files may take.
+    pub bytes: u64,
+}
+
 /// Native backend configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeBackendConfig {
@@ -146,6 +156,8 @@ pub struct NativeBackendConfig {
     /// Most bytes the browser keeps of what its pages downloaded, for all tabs
     /// together (see [`NativeBrowser`]). `0` keeps nothing.
     pub http_cache_bytes: u64,
+    /// Where it keeps them for the next run, too; `None`: in memory only.
+    pub http_cache_files: Option<HttpCacheFiles>,
     /// Whether page scripts run (when built with `native-scripts` or
     /// `native-scripts-quickjs`).
     pub scripts: bool,
@@ -173,6 +185,24 @@ impl NativeBackendConfig {
     pub const DEFAULT_HTTP_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 }
 
+/// The cache of downloads that `config` asks for.
+fn shared_cache(config: &NativeBackendConfig) -> Option<SharedCache> {
+    let bytes = usize::try_from(config.http_cache_bytes).unwrap_or(usize::MAX);
+    if bytes == 0 {
+        return None;
+    }
+    let on_disk = config
+        .http_cache_files
+        .as_ref()
+        .filter(|files| files.bytes > 0)
+        .and_then(|files| {
+            trowser_private_files::create_dir_all(&files.directory).ok()?;
+            SharedCache::on_disk(&files.directory, files.bytes, bytes).ok()
+        });
+    // (Where no files can be, pages go without them.)
+    Some(on_disk.unwrap_or_else(|| SharedCache::new(bytes)))
+}
+
 impl Default for NativeBackendConfig {
     fn default() -> Self {
         Self {
@@ -180,6 +210,7 @@ impl Default for NativeBackendConfig {
             isolation: IsolationMode::Thread,
             page_memory_bytes: ResourceLimits::DEFAULT_PAGE_MEMORY_BYTES,
             http_cache_bytes: Self::DEFAULT_HTTP_CACHE_BYTES,
+            http_cache_files: None,
             scripts: true,
             script_limits: ScriptLimits::default(),
             subresources: SubresourcePolicy::default(),
@@ -314,11 +345,7 @@ impl NativeBrowser {
                 host: Some(Arc::clone(&fetch_host) as Arc<dyn bmux_html::fetch::FetchHost>),
                 config: Some(FetchConfig {
                     // The engine keeps the sites of pages apart in it.
-                    shared_cache: (config.http_cache_bytes > 0).then(|| {
-                        SharedCache::new(
-                            usize::try_from(config.http_cache_bytes).unwrap_or(usize::MAX),
-                        )
-                    }),
+                    shared_cache: shared_cache(config),
                     ..subresource_fetch_config(
                         config.subresources,
                         config.private_networks.clone(),

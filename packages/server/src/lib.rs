@@ -27,9 +27,9 @@ use tokio::sync::Mutex;
 use trowser_browser::ConsoleStore;
 use trowser_browser_cdp::{CdpBackendConfig, CdpBrowser, CdpError, CdpResourcePolicy};
 use trowser_browser_native::{
-    Activation, FetchLimits, HistoryMode, IsolationMode, NativeBackendConfig, NativeBrowser,
-    NativeError, NetworkWake, PrivateNetworkRule, ProfileCookies, ScriptLimits, SubresourcePolicy,
-    page_is_empty,
+    Activation, FetchLimits, HistoryMode, HttpCacheFiles, IsolationMode, NativeBackendConfig,
+    NativeBrowser, NativeError, NetworkWake, PrivateNetworkRule, ProfileCookies, ScriptLimits,
+    SubresourcePolicy, page_is_empty,
 };
 use trowser_config::{
     BackendSelection, BrowserConfig, ConfigPaths, IsolationConfig, TROWSER_DAEMON_READY_FILE_ENV,
@@ -1980,6 +1980,13 @@ impl TrowserServer {
             },
             page_memory_bytes: resources.page_memory_mb.saturating_mul(MIB),
             http_cache_bytes: resources.http_cache_mb.saturating_mul(MIB),
+            http_cache_files: match self.config.browser.profile.as_str() {
+                "temporary" | "private" => None,
+                profile => Some(HttpCacheFiles {
+                    directory: self.paths.http_cache_dir(profile),
+                    bytes: resources.http_disk_cache_mb.saturating_mul(MIB),
+                }),
+            },
             scripts: self.config.browser.native_scripts,
             script_limits: ScriptLimits {
                 memory_bytes: resources.script_memory_mb.saturating_mul(MIB),

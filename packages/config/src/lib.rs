@@ -262,6 +262,10 @@ pub struct ResourcePolicyConfig {
     /// together, as far as servers allow it. Pages use only what pages of their
     /// own site loaded. `0` turns the cache off.
     pub http_cache_mb: u64,
+    /// Largest cache, in MiB, of the same downloads in files of the profile, which
+    /// are still there when the daemon is started again. `0` keeps none, as do the
+    /// profiles `temporary` and `private`, and `http_cache_mb = 0`.
+    pub http_disk_cache_mb: u64,
 }
 
 impl ResourcePolicyConfig {
@@ -278,6 +282,8 @@ impl ResourcePolicyConfig {
     /// The default bound on the cache of downloads (64 MiB; the files of a page
     /// of a large web application take about 8 MiB).
     pub const DEFAULT_HTTP_CACHE_MB: u64 = 64;
+    /// The default bound on the files of the cache of downloads (320 MiB).
+    pub const DEFAULT_HTTP_DISK_CACHE_MB: u64 = 320;
 }
 
 impl Default for ResourcePolicyConfig {
@@ -295,6 +301,7 @@ impl Default for ResourcePolicyConfig {
             script_turn_ms: Self::DEFAULT_SCRIPT_TURN_MS,
             script_code_cache_mb: Self::DEFAULT_SCRIPT_CODE_CACHE_MB,
             http_cache_mb: Self::DEFAULT_HTTP_CACHE_MB,
+            http_disk_cache_mb: Self::DEFAULT_HTTP_DISK_CACHE_MB,
         }
     }
 }
@@ -598,6 +605,7 @@ mod tests {
         assert_eq!(defaults.script_turn_ms, 10_000);
         assert_eq!(defaults.script_code_cache_mb, 192);
         assert_eq!(defaults.http_cache_mb, 64);
+        assert_eq!(defaults.http_disk_cache_mb, 320);
 
         // A config written before the fields existed keeps the defaults.
         let old = toml::from_str::<TrowserConfig>("[resources]\nmax_tabs = 2\n")
@@ -606,10 +614,11 @@ mod tests {
         assert_eq!(old.resources.page_memory_mb, 256);
         assert_eq!(old.resources.script_code_cache_mb, 192);
         assert_eq!(old.resources.http_cache_mb, 64);
+        assert_eq!(old.resources.http_disk_cache_mb, 320);
 
         let config = toml::from_str::<TrowserConfig>(
             "[resources]\nscript_memory_mb = 64\npage_memory_mb = 0\nscript_turn_ms = 500\n\
-             script_code_cache_mb = 0\nhttp_cache_mb = 8\n",
+             script_code_cache_mb = 0\nhttp_cache_mb = 8\nhttp_disk_cache_mb = 9\n",
         )
         .expect("config should parse");
         assert_eq!(config.resources.script_memory_mb, 64);
@@ -617,6 +626,7 @@ mod tests {
         assert_eq!(config.resources.script_turn_ms, 500);
         assert_eq!(config.resources.script_code_cache_mb, 0);
         assert_eq!(config.resources.http_cache_mb, 8);
+        assert_eq!(config.resources.http_disk_cache_mb, 9);
 
         let written = toml::to_string(&config).expect("config should serialize");
         let read = toml::from_str::<TrowserConfig>(&written).expect("config should parse");
@@ -669,6 +679,10 @@ mod tests {
         assert_eq!(
             paths.cookie_file("work"),
             root.join("state/profiles/work/cookies.json")
+        );
+        assert_eq!(
+            paths.http_cache_dir("work"),
+            root.join("state/profiles/work/http-cache")
         );
     }
 }
@@ -846,6 +860,12 @@ impl ConfigPaths {
     #[must_use]
     pub fn cookie_file(&self, profile: &str) -> PathBuf {
         self.profile_state_dir(profile).join("cookies.json")
+    }
+
+    /// Returns the directory of what pages of browser profile `profile` downloaded.
+    #[must_use]
+    pub fn http_cache_dir(&self, profile: &str) -> PathBuf {
+        self.profile_state_dir(profile).join("http-cache")
     }
 }
 

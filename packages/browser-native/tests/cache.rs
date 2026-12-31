@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, channel};
 
 use bmux_html::HtmlEngine;
-use trowser_browser_native::{HistoryMode, NativeBackendConfig, NativeBrowser};
+use trowser_browser_native::{HistoryMode, HttpCacheFiles, NativeBackendConfig, NativeBrowser};
 use trowser_session_models::TabId;
 
 /// A site whose pages have a stylesheet that may be kept, and what it is asked for.
@@ -54,7 +54,13 @@ fn asked_by_two_tabs(http_cache_bytes: u64) -> Vec<String> {
         http_cache_bytes,
         ..NativeBackendConfig::default()
     };
-    let native = NativeBrowser::with_engine(HtmlEngine::native(), &config).expect("native");
+    open_two_tabs(&config, &base);
+    asks.try_iter().collect()
+}
+
+/// Opens a page in two tabs of a new browser.
+fn open_two_tabs(config: &NativeBackendConfig, base: &str) {
+    let native = NativeBrowser::with_engine(HtmlEngine::native(), config).expect("native");
     let runtime = switchy_async::runtime::Builder::new()
         .build()
         .expect("runtime");
@@ -70,7 +76,6 @@ fn asked_by_two_tabs(http_cache_bytes: u64) -> Vec<String> {
         let text: String = (page.blocks.iter().map(trowser_render::Block::plain_text)).collect();
         assert!(text.contains("shown") && !text.contains("hidden"), "{text}");
     }
-    asks.try_iter().collect()
 }
 
 #[test]
@@ -79,4 +84,39 @@ fn tabs_share_what_they_downloaded() {
     // (Pages themselves are always asked for.)
     assert_eq!(asked_by_two_tabs(shared), ["/one", "/a.css", "/two"]);
     assert_eq!(asked_by_two_tabs(0), ["/one", "/a.css", "/two", "/a.css"]);
+}
+
+#[test]
+fn what_was_downloaded_is_there_for_the_next_browser() {
+    let root = std::env::temp_dir().join(format!("trowser-http-cache-{}", std::process::id()));
+    let config = NativeBackendConfig {
+        http_cache_files: Some(HttpCacheFiles {
+            directory: root.join("profile").join("http-cache"),
+            bytes: 1 << 20,
+        }),
+        ..NativeBackendConfig::default()
+    };
+    let (base, asks) = site();
+    open_two_tabs(&config, &base);
+    assert_eq!(
+        asks.try_iter().collect::<Vec<_>>(),
+        ["/one", "/a.css", "/two"]
+    );
+    open_two_tabs(&config, &base);
+    assert_eq!(asks.try_iter().collect::<Vec<_>>(), ["/one", "/two"]);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(root.join("profile"))
+            .expect("made")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    std::fs::remove_dir_all(&root).expect("clean up");
+    // Where it cannot be, pages load all the same.
+    std::fs::write(&root, "no directory").expect("a file");
+    open_two_tabs(&config, &base);
+    std::fs::remove_file(&root).expect("clean up");
 }

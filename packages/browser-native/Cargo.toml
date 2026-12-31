@@ -13,7 +13,11 @@ version     = { workspace = true }
 [dependencies]
 bmux_html = { workspace = true }
 # Serves the sockets of pages over the client of `HttpTransport`.
-bmux_web_fetch = { workspace = true, features = ["psl", "switchy-http-tokio"] }
+bmux_web_fetch = { workspace = true, features = [
+    "disk-cache",
+    "psl",
+    "switchy-http-tokio",
+] }
 profiling = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["std"] }

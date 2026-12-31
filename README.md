@@ -116,6 +116,7 @@ page_memory_mb = 256   # memory of a page outside its script heap (below); 0: no
 script_turn_ms = 10000 # CPU per script turn; an unresponsive script is interrupted
 script_code_cache_mb = 192 # compiled scripts shared by all tabs (bmux_js); 0 turns it off
 http_cache_mb = 64        # downloads of native pages, in memory, kept apart by site; 0 turns it off
+http_disk_cache_mb = 320  # the same in files, for the next start; 0: in memory only
 ```
 
 Scripts of pages from the internet cannot ask programs on your computer
@@ -137,6 +138,10 @@ Unix), in the directories that `trowser paths` prints:
 
 - The native engine's cookies (`profiles/<name>/cookies.json` in the state
   directory) and the open tabs of the session, as plain text.
+- What the native engine's pages downloaded (stylesheets, scripts, images), as far
+  as servers allow it, in `profiles/<name>/http-cache` in the state directory. The
+  files name the sites you visited. They can be deleted while no daemon runs, and
+  `http_disk_cache_mb = 0` keeps none.
 - Chromium's profile (`profiles/<name>` in the data directory), whose cookies
   Chromium encrypts. In a profile that trowser creates it does so with a fixed
   key that is no secret (`--password-store=basic`, recorded in the profile's
