@@ -15,6 +15,7 @@
 //! stable across extractions of the same document.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use bmux_html::models::{CellRect, LayoutSnapshot, NodeId, TextRunKind};
 use bmux_html::{NodeKind, Page};
@@ -214,6 +215,7 @@ pub fn extract_page(
         cell: geometry.cell,
         marked: &geometry.marked,
         styles: BTreeMap::new(),
+        shared_styles: BTreeMap::new(),
         blocks: Vec::new(),
         body_font_px: 16.0,
         base_url: url.clone(),
@@ -254,8 +256,7 @@ struct Style {
     display: String,
     visibility: String,
     overflow_hidden: bool,
-    offscreen: bool,
-    tiny: bool,
+    positioned: bool,
     clipped: bool,
     bold: bool,
     italic: bool,
@@ -266,9 +267,31 @@ struct Style {
     list_style_type: String,
     flex_row: bool,
     grid_columns: usize,
-    space_before: bool,
-    space_after: bool,
+    space_before: Space,
+    space_after: Space,
 }
+
+/// Whether there is space at a side of an inline element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Space {
+    #[default]
+    No,
+    Yes,
+    /// A margin is a share of what is around the element: its layout tells.
+    Laid,
+}
+
+/// Elements that have the same [`Style`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StyleKey {
+    /// Those with this `StyleEngine::style_identity`.
+    Identity(u64),
+    /// One element.
+    Node(NodeId),
+}
+
+const BEFORE: [&str; 3] = ["margin-left", "padding-left", "border-left-width"];
+const AFTER: [&str; 3] = ["margin-right", "padding-right", "border-right-width"];
 
 #[derive(Debug, Clone)]
 struct Ctx {
@@ -329,7 +352,8 @@ struct Walker<'a> {
     ids: &'a mut TabIds,
     cell: CellSize,
     marked: &'a BTreeSet<NodeId>,
-    styles: BTreeMap<NodeId, Style>,
+    styles: BTreeMap<NodeId, Rc<Style>>,
+    shared_styles: BTreeMap<StyleKey, Rc<Style>>,
     blocks: Vec<Block>,
     body_font_px: f64,
     base_url: String,
@@ -420,17 +444,42 @@ impl Walker<'_> {
 
     // ---- style -------------------------------------------------------------
 
+    /// A property as the style has it (sizes and margins too: see [`Self::laid_px`]).
     fn property(&mut self, node: NodeId, name: &str) -> String {
-        self.page
-            .computed_property(node, name)
-            .unwrap_or_default()
-            .to_ascii_lowercase()
+        let mut value = self
+            .page
+            .property_before_layout(node, name)
+            .unwrap_or_default();
+        value.make_ascii_lowercase();
+        value
     }
 
-    fn style(&mut self, node: NodeId) -> Style {
+    /// A size or a margin as the element was laid out with.
+    fn laid_px(&mut self, node: NodeId, name: &str) -> Option<f64> {
+        parse_px(&self.page.computed_property(node, name)?)
+    }
+
+    fn style(&mut self, node: NodeId) -> Rc<Style> {
         if let Some(style) = self.styles.get(&node) {
-            return style.clone();
+            return Rc::clone(style);
         }
+        // (Most elements share their style with others.)
+        let key = self
+            .page
+            .style_identity(node)
+            .map_or(StyleKey::Node(node), StyleKey::Identity);
+        let style = if let Some(style) = self.shared_styles.get(&key) {
+            Rc::clone(style)
+        } else {
+            let style = Rc::new(self.read_style(node));
+            self.shared_styles.insert(key, Rc::clone(&style));
+            style
+        };
+        self.styles.insert(node, Rc::clone(&style));
+        style
+    }
+
+    fn read_style(&mut self, node: NodeId) -> Style {
         let display = self.property(node, "display");
         let visibility = self.property(node, "visibility");
         let overflow_hidden = ["overflow-x", "overflow-y"]
@@ -438,10 +487,6 @@ impl Walker<'_> {
             .any(|name| !matches!(self.property(node, name).as_str(), "visible" | ""));
         let position = self.property(node, "position");
         let positioned = matches!(position.as_str(), "absolute" | "fixed");
-        let offscreen = positioned && self.offscreen(node);
-        let tiny = ["width", "height"]
-            .iter()
-            .all(|name| parse_px(&self.property(node, name)).is_some_and(|value| value <= 1.0));
         let clip = self.property(node, "clip");
         let clipped = positioned && clip.starts_with("rect(") && {
             let numbers = clip
@@ -484,27 +529,19 @@ impl Walker<'_> {
         } else {
             0
         };
-        let side = |walker: &mut Self, names: [&str; 3]| {
-            names
-                .iter()
-                .filter_map(|name| parse_px(&walker.property(node, name)))
-                .sum::<f64>()
-                >= 4.0
-        };
         let inline = display.starts_with("inline");
-        let space_before =
-            inline && side(self, ["margin-left", "padding-left", "border-left-width"]);
-        let space_after = inline
-            && side(
-                self,
-                ["margin-right", "padding-right", "border-right-width"],
-            );
-        let style = Style {
+        let [space_before, space_after] = [BEFORE, AFTER].map(|names| {
+            if inline {
+                self.space(node, names)
+            } else {
+                Space::No
+            }
+        });
+        Style {
             display,
             visibility,
             overflow_hidden,
-            offscreen,
-            tiny,
+            positioned,
             clipped,
             bold,
             italic,
@@ -517,9 +554,40 @@ impl Walker<'_> {
             grid_columns,
             space_before,
             space_after,
-        };
-        self.styles.insert(node, style.clone());
-        style
+        }
+    }
+
+    fn space(&mut self, node: NodeId, names: [&str; 3]) -> Space {
+        let mut sum = 0.0;
+        for name in names {
+            let value = self.property(node, name);
+            if name.starts_with("margin") && value != "auto" && parse_px(&value).is_none() {
+                return Space::Laid;
+            }
+            sum += parse_px(&value).unwrap_or_default();
+        }
+        if sum >= 4.0 { Space::Yes } else { Space::No }
+    }
+
+    fn has_space(&mut self, node: NodeId, space: Space, names: [&str; 3]) -> bool {
+        match space {
+            Space::No => false,
+            Space::Yes => true,
+            Space::Laid => {
+                names
+                    .iter()
+                    .filter_map(|name| self.laid_px(node, name))
+                    .sum::<f64>()
+                    >= 4.0
+            }
+        }
+    }
+
+    /// Whether an element was laid out as at most one pixel wide and high.
+    fn is_tiny(&mut self, node: NodeId) -> bool {
+        ["width", "height"]
+            .iter()
+            .all(|name| self.laid_px(node, name).is_some_and(|value| value <= 1.0))
     }
 
     fn style_flags(&mut self, node: NodeId, inherited: u8) -> u8 {
@@ -552,8 +620,8 @@ impl Walker<'_> {
     }
 
     fn is_inline_level(&mut self, node: NodeId) -> bool {
-        let display = self.style(node).display;
-        display.starts_with("inline") || display == "ruby"
+        let style = self.style(node);
+        style.display.starts_with("inline") || style.display == "ruby"
     }
 
     /// Whether a positioned element sits entirely above or left of the page.
@@ -617,14 +685,16 @@ impl Walker<'_> {
             return false;
         }
         // Visually hidden (screen-reader only) content is not shown.
-        if (style.overflow_hidden && style.tiny) || style.clipped {
+        if style.clipped {
             return true;
         }
-        if style.tiny && self.page.children(node).is_empty() && tag != "img" {
+        if (style.overflow_hidden || (tag != "img" && self.page.children(node).is_empty()))
+            && self.is_tiny(node)
+        {
             return true;
         }
         // Positioned far off the page (skip links, off-canvas menus).
-        style.offscreen
+        style.positioned && self.offscreen(node)
     }
 
     // ---- geometry ----------------------------------------------------------
@@ -965,7 +1035,7 @@ impl Walker<'_> {
         let style = self.style(node);
         // Inline neighbours the page separates with margins or padding rather
         // than whitespace get a space.
-        if style.space_before {
+        if self.has_space(node, style.space_before, BEFORE) {
             acc.runs.push(RawRun::text(" ", flags, None));
         }
         let child_link = match self.attr(node, "href") {
@@ -993,7 +1063,7 @@ impl Walker<'_> {
         if block {
             acc.runs.push(RawRun::text(" ", flags, link.cloned()));
         }
-        if style.space_after {
+        if self.has_space(node, style.space_after, AFTER) {
             acc.runs.push(RawRun::text(" ", flags, None));
         }
         let added = acc.runs[before..]
@@ -1617,7 +1687,7 @@ impl Walker<'_> {
         depth: usize,
     ) -> String {
         let (index, count) = position;
-        let style = self.style(list).list_style_type;
+        let style = self.style(list).list_style_type.clone();
         // An engine that does not serialize `list-style-type` shows whether
         // the item has a marker by painting one.
         if style == "none" || (style.is_empty() && !self.marked.contains(&item)) {

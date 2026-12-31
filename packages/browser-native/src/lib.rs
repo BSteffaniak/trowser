@@ -413,7 +413,8 @@ impl NativeBrowser {
     ) -> Result<(FetchedDocument, Option<EarlyPage>), NativeError> {
         profiling::scope!("native_fetch");
         let (host, for_tab) = (Arc::clone(&self.host), tab.clone());
-        let begin = move |document: &FetchedDocument| host.begin(&for_tab, &load_request(document));
+        let begin =
+            move |document: &FetchedDocument| host.begin(&for_tab, &load_request(document, None));
         let console = self.consoles.tab(tab);
         let failed = move |error: &NativeError| {
             let text = format!("the page is cut off: {error}");
@@ -452,7 +453,7 @@ impl NativeBrowser {
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> Result<SemanticPage, NativeError> {
-        (self.host).load_begun(tab, load_request(document), early)?;
+        (self.host).load_begun(tab, load_request(document, viewport), early)?;
         self.record(tab, &document.url, history);
         self.extract(tab, viewport)
     }
@@ -463,7 +464,7 @@ impl NativeBrowser {
         document: &FetchedDocument,
         history: HistoryMode,
     ) -> Result<(), NativeError> {
-        self.host.load(tab, load_request(document))?;
+        self.host.load(tab, load_request(document, None))?;
         self.record(tab, &document.url, history);
         Ok(())
     }
@@ -632,13 +633,14 @@ impl NativeBrowser {
     }
 }
 
-fn load_request(document: &FetchedDocument) -> LoadRequest {
+fn load_request(document: &FetchedDocument, viewport: Option<SemanticViewport>) -> LoadRequest {
     LoadRequest {
         url: document.url.clone(),
         html: document.html(),
         headers: document.headers.clone(),
         status: document.status,
         address: document.address,
+        viewport,
     }
 }
 

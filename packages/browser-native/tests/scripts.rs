@@ -226,3 +226,48 @@ fn deep_trees_are_extracted() {
         assert!(native.close_tab(&tab));
     }
 }
+
+/// Scripts that run while a page is loaded see what it is shown in, as those that run later do.
+#[test]
+fn the_first_scripts_see_the_viewport() {
+    let native = browser(ScriptLimits::default());
+    let html = "<p id=out></p><script>
+        let at = document.getElementById('out');
+        at.textContent = [innerWidth, innerHeight, matchMedia('(min-width: 900px)').matches].join();
+        addEventListener('load', () => at.append(' ', [innerWidth, innerHeight].join()));
+        </script>";
+    let shown = |name: &str, cells: (u16, u16)| {
+        let document = FetchedDocument {
+            headers: Vec::new(),
+            address: None,
+            url: format!("https://fixtures.test/{name}.html"),
+            status: 200,
+            kind: ContentKind::Html,
+            source: html.to_string(),
+        };
+        let viewport = SemanticViewport::from_terminal_cells(cells.0, cells.1);
+        let page = native
+            .commit(
+                &TabId::new(name),
+                &document,
+                HistoryMode::Push,
+                Some(viewport),
+            )
+            .expect("commit");
+        page.blocks[0].plain_text()
+    };
+    let (narrow, wide) = (shown("narrow", (50, 20)), shown("wide", (200, 60)));
+    let numbers = |text: &str| -> Vec<u32> {
+        text.split([',', ' '])
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    };
+    let (small, large) = (numbers(&narrow), numbers(&wide));
+    assert_eq!(small[0] * 4, large[0], "{narrow} | {wide}");
+    assert_eq!(small[1] * 3, large[1], "{narrow} | {wide}");
+    assert!(
+        narrow.contains("false") && wide.contains("true"),
+        "{narrow} | {wide}"
+    );
+    assert_eq!(small[..2], small[2..], "{narrow}");
+}

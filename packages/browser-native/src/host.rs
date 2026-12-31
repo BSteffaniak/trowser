@@ -57,6 +57,9 @@ pub struct LoadRequest {
     pub status: u16,
     /// Where it came from, if that is known (else its URL counts, and then the internet).
     pub address: Option<AddressKind>,
+    /// What it will be shown in, if that is known: its scripts see it, and what can be done
+    /// before its stylesheets are all there is done for it.
+    pub viewport: Option<SemanticViewport>,
 }
 
 /// A change made to a hosted document on the user's behalf.
@@ -698,6 +701,7 @@ impl TabHost for ThreadTabHost {
         early: Option<EarlyPage>,
     ) -> Result<(), NativeError> {
         profiling::scope!("native_load");
+        let viewport = request.viewport;
         let console = self.consoles.tab(tab);
         (console.lock().unwrap_or_else(PoisonError::into_inner)).navigated(&request.url);
         let document = match early {
@@ -713,7 +717,7 @@ impl TabHost for ThreadTabHost {
         };
         let document = document.map_err(|error| engine_error(&error))?;
         let scripts = document
-            .scripts_running()
+            .start(engine_viewport(viewport))
             .map_err(|error| engine_error(&error))?;
         let hosted = Arc::new(HostedTab {
             document,
