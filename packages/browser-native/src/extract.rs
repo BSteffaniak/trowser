@@ -456,7 +456,7 @@ impl Walker<'_> {
 
     /// A size or a margin as the element was laid out with.
     fn laid_px(&mut self, node: NodeId, name: &str) -> Option<f64> {
-        parse_px(&self.page.computed_property(node, name)?)
+        parse_px(&self.page.property_as_laid_out(node, name)?)
     }
 
     fn style(&mut self, node: NodeId) -> Rc<Style> {
@@ -629,7 +629,7 @@ impl Walker<'_> {
     /// cell grid clamps negative offsets to the first column); otherwise the
     /// computed insets tell.
     fn offscreen(&mut self, node: NodeId) -> bool {
-        self.page.node_rect_px(node).map_or_else(
+        self.page.node_rect_px_as_laid_out(node).map_or_else(
             || {
                 ["left", "top"].iter().any(|name| {
                     parse_px(&self.property(node, name)).is_some_and(|value| value <= -500.0)
