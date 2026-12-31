@@ -1852,6 +1852,8 @@ impl Walker<'_> {
 
     fn data_table(&mut self, node: NodeId, ctx: &Ctx) {
         let mut rows = Vec::new();
+        // The controls in the cells, which hold text only: they are listed below the table.
+        let mut controls = Vec::new();
         for row in self.table_rows(node).into_iter().take(MAX_TABLE_ROWS) {
             if self.hidden(row) {
                 continue;
@@ -1865,7 +1867,8 @@ impl Walker<'_> {
                 if self.hidden(cell) {
                     continue;
                 }
-                let (runs, _) = self.inline_runs(cell, ctx, 0);
+                let (runs, deferred) = self.inline_runs(cell, ctx, 0);
+                controls.extend(deferred);
                 let text = trowser_render::runs_text(&runs);
                 let colspan = self
                     .attr(cell, "colspan")
@@ -1885,17 +1888,22 @@ impl Walker<'_> {
             let header = in_head || cells.iter().all(|cell| cell.header);
             rows.push(TableRow { header, cells });
         }
+        controls.retain(|block| matches!(block.kind, BlockKind::Control(_)));
         if rows.is_empty() {
+            self.push_deferred(controls);
             return;
         }
-        let caption = self
+        let (caption, mut deferred) = self
             .element_children(node)
             .into_iter()
             .find(|&child| self.tag(child) == "caption")
-            .map_or_default(|caption| self.inline_runs(caption, ctx, 0).0);
+            .map_or_default(|caption| self.inline_runs(caption, ctx, 0));
+        deferred.retain(|block| matches!(block.kind, BlockKind::Control(_)));
         let id = self.ids.block(node);
         let layout = self.layout_of(node);
         self.emit(id, BlockKind::Table(Table { caption, rows }), ctx, layout);
+        self.push_deferred(deferred);
+        self.push_deferred(controls);
     }
 
     /// A table used for page layout: each row reads as one line of its

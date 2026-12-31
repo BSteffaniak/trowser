@@ -233,7 +233,7 @@ fn the_first_scripts_see_the_viewport() {
     let native = browser(ScriptLimits::default());
     let html = "<p id=out></p><script>
         let at = document.getElementById('out');
-        at.textContent = [innerWidth, innerHeight, matchMedia('(min-width: 900px)').matches].join();
+        at.textContent = [innerWidth, innerHeight, matchMedia('(width >= 900px)').matches].join();
         addEventListener('load', () => at.append(' ', [innerWidth, innerHeight].join()));
         </script>";
     let shown = |name: &str, cells: (u16, u16)| {

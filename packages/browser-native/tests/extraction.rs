@@ -444,3 +444,41 @@ fn list_markers_inside_a_scrolled_pane_are_kept() {
     let scrolled = markers(&page);
     assert_eq!(scrolled, first);
 }
+
+/// A table's cells are text only, so the controls in it are listed below it: without them a
+/// page's button to unfold a table could not be reached.
+#[test]
+fn controls_inside_a_data_table_are_listed_below_it() {
+    let document = FetchedDocument {
+        headers: Vec::new(),
+        address: None,
+        url: "https://fixtures.test/table.html".to_string(),
+        status: 200,
+        kind: ContentKind::Html,
+        source: "<!doctype html><title>Table</title><table>\
+                 <caption>Browsers <button>Help</button></caption>\
+                 <tr><th>Name<th><button>show</button>Share<tr><td>Chrome<td>63%</table><p>After"
+            .to_string(),
+    };
+    let page = browser()
+        .commit(
+            &TabId::new("tab-0"),
+            &document,
+            HistoryMode::Push,
+            Some(SemanticViewport::from_terminal_cells(100, 40)),
+        )
+        .expect("commit");
+    let kinds: Vec<String> = page
+        .blocks
+        .iter()
+        .map(|block| match &block.kind {
+            BlockKind::Table(table) => format!("table of {}", table.rows.len()),
+            BlockKind::Control(control) => format!("control {}", control.label),
+            _ => block.plain_text(),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["table of 2", "control Help", "control show", "After"]
+    );
+}
