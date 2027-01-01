@@ -664,7 +664,7 @@ impl TrowserServer {
         viewport: Option<ViewportHint>,
         backend: Option<BackendPreference>,
     ) -> Response {
-        self.open_url(url, None, viewport, backend).await
+        self.open_url(url, None, viewport, backend, None).await
     }
 
     async fn handle_navigate(
@@ -674,7 +674,7 @@ impl TrowserServer {
         viewport: Option<ViewportHint>,
         backend: Option<BackendPreference>,
     ) -> Response {
-        self.open_url(url, Some(request_id), viewport, backend)
+        self.open_url(url, Some(request_id), viewport, backend, None)
             .await
     }
 
@@ -686,7 +686,7 @@ impl TrowserServer {
         viewport: Option<ViewportHint>,
     ) -> Response {
         let Some(tab_id) = self.active_tab_id().await else {
-            return self.open_url(url, None, viewport, None).await;
+            return self.open_url(url, None, viewport, None, None).await;
         };
         self.navigate_and_store(tab_id, &normalize_target(&url), viewport)
             .await
@@ -725,6 +725,7 @@ impl TrowserServer {
         request_id: Option<String>,
         viewport: Option<ViewportHint>,
         backend: Option<BackendPreference>,
+        from: Option<&TabId>,
     ) -> Response {
         if let Some(request_id) = request_id.as_ref()
             && self.is_request_canceled(request_id).await
@@ -744,6 +745,11 @@ impl TrowserServer {
         let url = normalize_target(&url);
         let selection = backend.map_or(self.config.browser.backend, backend_selection);
         let engine = TabEngine::select(&self.config.browser, selection, &url);
+        if let (Some(from), TabEngine::Native) = (from, engine)
+            && let Ok(native) = self.native_browser().await
+        {
+            native.open_from(from, &tab_id);
+        }
         let fallback = self.may_fall_back(selection, engine, &url);
         let closed = self.begin_loading(&tab_id, &url, engine, fallback).await;
         let opened = tokio::select! {
@@ -2060,6 +2066,10 @@ impl TrowserServer {
                 "temporary" | "private" => None,
                 _ if resources.http_disk_cache_mb == 0 => None,
                 profile => Some(self.paths.http3_file(profile)),
+            },
+            local_storage_dir: match self.config.browser.profile.as_str() {
+                "temporary" | "private" => None,
+                profile => Some(self.paths.local_storage_dir(profile)),
             },
             http_cache_files: match self.config.browser.profile.as_str() {
                 "temporary" | "private" => None,

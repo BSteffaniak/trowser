@@ -70,7 +70,8 @@ impl TrowserServer {
             // On the opener's engine: linked pages message each other in native tabs.
             let backend = (self.tab_engine(opener).await == crate::TabEngine::Native)
                 .then_some(trowser_ipc::BackendPreference::Native);
-            match Box::pin(self.open_url(url.clone(), None, None, backend)).await {
+            let opener_session = (!noopener).then_some(opener);
+            match Box::pin(self.open_url(url.clone(), None, None, backend, opener_session)).await {
                 Response::Opened { tab_id } => tab_id,
                 Response::Error { message } => {
                     return format!("could not open {url} in a new tab: {message}");

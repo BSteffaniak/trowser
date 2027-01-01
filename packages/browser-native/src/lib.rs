@@ -52,7 +52,7 @@ use bmux_html::models::{
     NetworkPolicy, NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy,
     Viewport,
 };
-use bmux_html::{HistoryPlace, HtmlEngine, NetworkHooks};
+use bmux_html::{HistoryPlace, HtmlEngine, NetworkHooks, WebStorage};
 use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
@@ -74,11 +74,13 @@ pub mod host;
 mod http3_servers;
 pub mod inspect;
 mod kept;
+mod local_storage;
 pub mod net;
 pub mod visual;
 
 pub use assets::{NativeAssets, SubresourcePolicy};
 pub use bmux_html::{DocumentMatch, FindMatch, ScrollTarget};
+use local_storage::{LocalStorageFiles, SaveAtEnd};
 
 /// What printing a tab takes and gives ([`NativeBrowser::print`]).
 pub mod print {
@@ -170,6 +172,9 @@ pub struct NativeBackendConfig {
     /// its first request on (when built with `native-http3`); `None`: in memory only. It tells
     /// what the user visited.
     pub http3_file: Option<std::path::PathBuf>,
+    /// The directory where pages' `localStorage` is kept; without it, it lasts as long as the
+    /// browser.
+    pub local_storage_dir: Option<std::path::PathBuf>,
     /// Most pages that are kept once they are not shown any more, of all tabs together: going
     /// back to them shows them at once, as they were left. Each takes as much memory as a page
     /// in a tab. `0` keeps none.
@@ -230,6 +235,7 @@ impl Default for NativeBackendConfig {
             http_cache_bytes: Self::DEFAULT_HTTP_CACHE_BYTES,
             http_cache_files: None,
             http3_file: None,
+            local_storage_dir: None,
             kept_pages: Self::DEFAULT_KEPT_PAGES,
             scripts: true,
             script_limits: ScriptLimits::default(),
@@ -300,6 +306,8 @@ pub struct NativeBrowser {
     next_document: AtomicU64,
     /// The tabs whose pages are shown in a view that scrolls.
     viewed: Mutex<BTreeSet<TabId>>,
+    /// Writes what pages stored when this ends.
+    _local_storage: Option<SaveAtEnd>,
 }
 
 impl std::fmt::Debug for NativeBrowser {
@@ -342,7 +350,12 @@ impl NativeBrowser {
             config.subresources.local,
             config.limits.max_bytes,
         ));
+        let files = config.local_storage_dir.clone().map(LocalStorageFiles::new);
+        let local_storage = files.as_ref().map_or_else(WebStorage::in_memory, |files| {
+            WebStorage::kept_by(Arc::clone(files) as Arc<dyn bmux_html::StorageHook>)
+        });
         let engine = engine
+            .with_web_storage(Arc::new(local_storage))
             .with_resolver(Arc::new(resolver))
             .with_network(NetworkHooks {
                 transport: Some(Arc::new(fetcher.transport().clone())),
@@ -406,6 +419,7 @@ impl NativeBrowser {
             history: Mutex::new(BTreeMap::new()),
             next_document: AtomicU64::new(0),
             viewed: Mutex::default(),
+            _local_storage: files.map(SaveAtEnd),
         })
     }
 
@@ -1155,11 +1169,19 @@ impl NativeBrowser {
         rasters
     }
 
-    /// Drop `tab`'s document and history. Returns whether it had a document.
+    /// Drop `tab`'s document, history and session. Returns whether it had a document.
     pub fn close_tab(&self, tab: &TabId) -> bool {
         self.history().remove(tab);
         self.viewed().remove(tab);
-        self.sleep_tab(tab)
+        let had_document = self.sleep_tab(tab);
+        self.host.end_session(tab);
+        had_document
+    }
+
+    /// `opener` opens `tab`, which is about to load: it starts with a copy of its
+    /// `sessionStorage`.
+    pub fn open_from(&self, opener: &TabId, tab: &TabId) {
+        self.host.copy_session(opener, tab);
     }
 
     /// Drop `tab`'s document, and those kept for it, but not its history: it can be loaded again

@@ -146,6 +146,10 @@ Unix), in the directories that `trowser paths` prints:
 - Which of those sites speak HTTP/3 (`profiles/<name>/http3.json` in the state
   directory), so that the next start connects to them faster. Kept under the
   same terms.
+- What pages keep in `localStorage` (`profiles/<name>/local-storage` in the state
+  directory), one plain-text file for each site, which says whose it is. They can
+  be deleted while no daemon runs. (`sessionStorage` lasts as long as its tab, in
+  memory.)
 - Chromium's profile (`profiles/<name>` in the data directory), whose cookies
   Chromium encrypts. In a profile that trowser creates it does so with a fixed
   key that is no secret (`--password-store=basic`, recorded in the profile's

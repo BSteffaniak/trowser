@@ -21,9 +21,9 @@ use bmux_html::models::{
 };
 use bmux_html::{
     Document, DocumentMatch, DocumentResponse, EarlyLoads, HistoryPlace, HtmlEngine, Page,
-    PageHistory, SavedState, SnapshotOffsets, SnapshotRequest,
+    PageHistory, SavedState, SnapshotOffsets, SnapshotRequest, WebStorage,
 };
-use switchy_thread::sync::{Mutex, PoisonError};
+use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 use trowser_browser::{ConsoleLevel, ConsoleStore, InspectRequest, InspectedElement, TabConsole};
 use trowser_render::{PageNotice, SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
@@ -433,6 +433,13 @@ pub trait TabHost: Send + Sync {
     /// Drop `tab`'s document. Returns whether it had one.
     fn close(&self, tab: &TabId) -> bool;
 
+    /// The documents of `tab` start with the `sessionStorage` that those of `opener` have: a
+    /// window that another opens does.
+    fn copy_session(&self, opener: &TabId, tab: &TabId);
+
+    /// Forgets the `sessionStorage` of `tab`, which outlives its documents.
+    fn end_session(&self, tab: &TabId);
+
     /// The tabs that currently hold a document.
     fn tabs(&self) -> Vec<TabId>;
 }
@@ -646,6 +653,8 @@ pub struct ThreadTabHost {
     consoles: ConsoleStore,
     tabs: Mutex<BTreeMap<TabId, Arc<HostedTab>>>,
     kept: KeptDocuments,
+    /// The `sessionStorage` of each tab.
+    sessions: Mutex<BTreeMap<TabId, Arc<WebStorage>>>,
 }
 
 impl std::fmt::Debug for ThreadTabHost {
@@ -673,6 +682,7 @@ impl ThreadTabHost {
             consoles,
             tabs: Mutex::new(BTreeMap::new()),
             kept: KeptDocuments::new(kept_pages),
+            sessions: Mutex::default(),
         }
     }
 
@@ -686,10 +696,17 @@ impl ThreadTabHost {
         }
     }
 
-    /// The engine for the documents of `tab`, which log to its console.
+    /// The engine for the documents of `tab`, which log to its console and share its session.
     fn engine_for(&self, tab: &TabId) -> HtmlEngine {
         let console = DocumentConsole(self.consoles.tab(tab));
-        self.engine.clone().with_console(Arc::new(console))
+        let session = Arc::clone(self.sessions().entry(tab.clone()).or_default());
+        (self.engine.clone())
+            .with_console(Arc::new(console))
+            .with_session_storage(session)
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, BTreeMap<TabId, Arc<WebStorage>>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn tab(&self, tab: &TabId) -> Result<Arc<HostedTab>, NativeError> {
@@ -1233,6 +1250,17 @@ impl TabHost for ThreadTabHost {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(tab)
             .is_some()
+    }
+
+    fn copy_session(&self, opener: &TabId, tab: &TabId) {
+        let mut sessions = self.sessions();
+        if let Some(copy) = sessions.get(opener).map(|session| session.copied()) {
+            sessions.insert(tab.clone(), Arc::new(copy));
+        }
+    }
+
+    fn end_session(&self, tab: &TabId) {
+        self.sessions().remove(tab);
     }
 
     fn tabs(&self) -> Vec<TabId> {
