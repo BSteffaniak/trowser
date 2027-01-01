@@ -20,8 +20,8 @@ use bmux_html::models::{
     WindowEvent,
 };
 use bmux_html::{
-    Document, DocumentMatch, DocumentResponse, EarlyLoads, HtmlEngine, Page, PageHistory,
-    SnapshotOffsets, SnapshotRequest,
+    Document, DocumentMatch, DocumentResponse, EarlyLoads, HistoryPlace, HtmlEngine, Page,
+    PageHistory, SavedState, SnapshotOffsets, SnapshotRequest,
 };
 use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_browser::{ConsoleLevel, ConsoleStore, InspectRequest, InspectedElement, TabConsole};
@@ -65,6 +65,8 @@ pub struct LoadRequest {
     /// Whether the viewport shows a part of it that scrolls: pages load what is in view first then,
     /// and the rest once it comes near. Else someone reads all of it.
     pub is_viewed: bool,
+    /// Where it is in the history of its tab.
+    pub place: HistoryPlace,
 }
 
 /// A change made to a hosted document on the user's behalf.
@@ -168,8 +170,9 @@ pub trait TabHost: Send + Sync {
         tab: &TabId,
         id: DocumentId,
         keep: Option<DocumentId>,
+        place: HistoryPlace,
     ) -> Result<bool, NativeError> {
-        let _ = (tab, id, keep);
+        let _ = (tab, id, keep, place);
         Ok(false)
     }
 
@@ -192,6 +195,13 @@ pub trait TabHost: Send + Sync {
     ///
     /// * The tab has no document, or the engine has crashed.
     fn history_since(&self, tab: &TabId, changes: u64) -> Result<Option<PageHistory>, NativeError>;
+
+    /// What `tab`'s document keeps with each of its entries.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn saved_states(&self, tab: &TabId) -> Result<Vec<SavedState>, NativeError>;
 
     /// Go `delta` entries in the history of `tab`'s document itself.
     ///
@@ -827,6 +837,7 @@ impl TabHost for ThreadTabHost {
             ),
         };
         let document = document.map_err(|error| engine_error(&error))?;
+        (document.set_history(request.place)).map_err(|error| engine_error(&error))?;
         let scripts = document
             .start(engine_viewport(viewport), request.is_viewed.then_some(0))
             .map_err(|error| engine_error(&error))?;
@@ -849,6 +860,7 @@ impl TabHost for ThreadTabHost {
         tab: &TabId,
         id: DocumentId,
         keep: Option<DocumentId>,
+        place: HistoryPlace,
     ) -> Result<bool, NativeError> {
         profiling::scope!("native_come_back");
         let Some(hosted) = self.kept.take(tab, id) else {
@@ -858,6 +870,7 @@ impl TabHost for ThreadTabHost {
         (hosted.document.take_activations()).map_err(|error| engine_error(&error))?;
         let console = self.consoles.tab(tab);
         (console.lock().unwrap_or_else(PoisonError::into_inner)).navigated(&hosted.url);
+        (hosted.document.set_history(place)).map_err(|error| engine_error(&error))?;
         (hosted.document.come_back()).map_err(|error| engine_error(&error))?;
         self.show(tab, hosted, keep);
         Ok(true)
@@ -875,6 +888,11 @@ impl TabHost for ThreadTabHost {
     fn history_since(&self, tab: &TabId, changes: u64) -> Result<Option<PageHistory>, NativeError> {
         let hosted = self.tab(tab)?;
         (hosted.document.history_since(changes)).map_err(|error| engine_error(&error))
+    }
+
+    fn saved_states(&self, tab: &TabId) -> Result<Vec<SavedState>, NativeError> {
+        let hosted = self.tab(tab)?;
+        (hosted.document.saved_states()).map_err(|error| engine_error(&error))
     }
 
     fn traverse(&self, tab: &TabId, delta: i32) -> Result<(), NativeError> {

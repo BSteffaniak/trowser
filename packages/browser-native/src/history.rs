@@ -1,10 +1,9 @@
 //! The session history of tabs: what Back and Forward go through.
 
 use std::collections::BTreeMap;
-use std::iter::repeat;
 use std::ops::Range;
 
-use bmux_html::PageHistory;
+use bmux_html::{HistoryPlace, PageHistory, SavedState};
 
 /// How a committed document changes the tab's history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +20,7 @@ pub enum HistoryMode {
 pub type DocumentId = u64;
 
 /// A place in the history.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entry {
     /// The URL to load when the document is not there any more.
     pub url: String,
@@ -30,6 +29,19 @@ pub struct Entry {
     pub document: DocumentId,
     /// The row of the document that was at the top of the view.
     pub scroll_row: u32,
+    /// What the document kept with it when it was left.
+    pub saved: SavedState,
+}
+
+impl Entry {
+    /// Where the view starts again when the tab comes back to it.
+    pub const fn restored_row(&self) -> u32 {
+        if self.saved.restores_scroll {
+            self.scroll_row
+        } else {
+            0
+        }
+    }
 }
 
 /// What is known of the entries that a document made.
@@ -73,12 +85,61 @@ impl History {
         self.entries.iter().any(|entry| entry.document == document)
     }
 
+    /// Where a document that loads from `url` will be.
+    pub fn place(&self, url: &str, mode: HistoryMode) -> HistoryPlace {
+        let index = match mode {
+            HistoryMode::Push => None,
+            HistoryMode::Replace => Some(self.index),
+            HistoryMode::Traverse(index) => Some(index),
+        };
+        let Some((index, entry)) =
+            index.and_then(|index| self.entries.get(index).map(|entry| (index, entry)))
+        else {
+            return HistoryPlace {
+                before: self.entries.len().min(self.index + 1),
+                ..HistoryPlace::default()
+            };
+        };
+        HistoryPlace {
+            before: index,
+            after: self.entries.len() - index - 1,
+            // (Another page knows nothing of it.)
+            saved: if entry.url == url {
+                entry.saved.clone()
+            } else {
+                SavedState::default()
+            },
+        }
+    }
+
+    /// Where `document` is when the tab comes back to its entry `target`.
+    pub fn place_of(&self, document: DocumentId, target: usize) -> HistoryPlace {
+        let run = self.run(document, target);
+        HistoryPlace {
+            before: run.start,
+            after: self.entries.len() - run.end,
+            ..HistoryPlace::default()
+        }
+    }
+
+    /// The current document keeps `saved` with its entries.
+    pub fn save(&mut self, saved: Vec<SavedState>) {
+        let Some(document) = self.current().map(|entry| entry.document) else {
+            return;
+        };
+        let run = self.run(document, self.index);
+        for (entry, saved) in self.entries[run].iter_mut().zip(saved) {
+            entry.saved = saved;
+        }
+    }
+
     /// The tab shows `document`, which was loaded from `url`.
     pub fn record(&mut self, url: &str, document: DocumentId, mode: HistoryMode) {
         let entry = Entry {
             url: url.to_string(),
             document,
             scroll_row: 0,
+            saved: self.place(url, mode).saved,
         };
         match mode {
             HistoryMode::Replace if self.index < self.entries.len() => {
@@ -125,13 +186,12 @@ impl History {
         }
         self.index = run.start + page.index;
         // (Entries it had already are still where they were left.)
-        let rows = self.entries[run.clone()].iter().take(known);
-        let rows = rows.map(|entry| entry.scroll_row).chain(repeat(0));
-        let entries = (page.urls.into_iter().zip(rows))
-            .map(|(url, scroll_row)| Entry {
+        let mut left = self.entries[run.clone()].iter().take(known).cloned();
+        let entries = (page.urls.into_iter())
+            .map(|url| Entry {
                 url,
                 document,
-                scroll_row,
+                ..left.next().unwrap_or_default()
             })
             .collect::<Vec<_>>();
         self.entries.splice(run, entries);
@@ -196,6 +256,41 @@ mod tests {
         assert_eq!(urls(&history), (vec!["a", "b3", "d"], 2));
         assert!(history.at(1).is_none() && history.at(-3).is_none());
         assert_eq!(history.at(-2).map(|(index, _)| index), Some(0));
+    }
+
+    #[test]
+    fn what_a_document_kept_is_there_when_its_entry_loads_again() {
+        let saved = |state: &str| SavedState {
+            state: Some(state.to_string()),
+            restores_scroll: false,
+        };
+        let mut history = History::default();
+        assert_eq!(history.place("a", HistoryMode::Push).before, 0);
+        history.record("a", 1, HistoryMode::Push);
+        history.follow(page(&["a", "a1"], 1, 1, 1));
+        history.scrolled_to(9);
+        history.save(vec![saved("1"), saved("2")]);
+        let next = history.place("b", HistoryMode::Push);
+        assert_eq!((next.before, next.after), (2, 0));
+        history.record("b", 2, HistoryMode::Push);
+        let back = history.place("a1", HistoryMode::Traverse(1));
+        assert_eq!((back.before, back.after), (1, 1));
+        assert_eq!(back.saved, saved("2"));
+        // It led to another page, which knows nothing of it.
+        let moved = history.place("c", HistoryMode::Traverse(1));
+        assert_eq!(moved.saved, SavedState::default());
+        let kept = history.place_of(1, 1);
+        assert_eq!((kept.before, kept.after), (0, 1));
+        history.record("a1", 3, HistoryMode::Traverse(1));
+        assert_eq!(
+            history.current().map(|entry| entry.saved.clone()),
+            Some(saved("2"))
+        );
+        assert_eq!(
+            history.at(-1).map(|(_, entry)| entry.saved.clone()),
+            Some(saved("1"))
+        );
+        assert_eq!(history.entries[1].restored_row(), 0);
     }
 
     #[test]

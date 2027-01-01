@@ -157,3 +157,42 @@ fn a_tab_that_slept_still_has_its_history() {
     assert_eq!(back, (0, "https://site.test/a".to_string()));
     assert_eq!(url(&native), "https://site.test/b");
 }
+
+#[test]
+fn a_page_that_loads_again_has_its_state() {
+    let native = browser(0);
+    let script =
+        "tell(`${history.length} ${JSON.stringify(history.state)} ${history.scrollRestoration}`);";
+    open_with(&native, "a", script, &[]);
+    open_with(
+        &native,
+        "b",
+        "history.replaceState({ at: new Date(5), list: [1, 2] }, ''); history.scrollRestoration = 'manual';
+         history.pushState('second', '', 'b2');",
+        &[],
+    );
+    native.scrolled_to(&tab(), 7);
+    open_with(&native, "c", script, &[]);
+    let shown = |name: &str, entry: isize| {
+        let (index, url) = native.history_entry(&tab(), entry).expect("an entry");
+        assert_eq!(url, format!("https://site.test/{name}"));
+        let document = FetchedDocument {
+            headers: Vec::new(),
+            address: None,
+            url,
+            status: 200,
+            kind: ContentKind::Html,
+            source: format!("{SOURCE}<script>{script}</script>"),
+        };
+        let mode = HistoryMode::Traverse(index);
+        text(&(native.commit(&tab(), &document, mode, None)).expect("commit"))
+    };
+    assert_eq!(shown("c", 0), "[/c][4 null auto]");
+    assert_eq!(shown("b2", -1), "[/b2][4 \"second\" manual]");
+    assert_eq!(native.restored_row(&tab(), 7), 0);
+    assert!(native.sleep_tab(&tab()));
+    let first = "[/b][4 {\"at\":\"1970-01-01T00:00:00.005Z\",\"list\":[1,2]} manual]";
+    assert_eq!(shown("b", -1), first);
+    assert_eq!(shown("a", -1), "[/a][4 null auto]");
+    assert_eq!(native.restored_row(&tab(), 7), 7);
+}

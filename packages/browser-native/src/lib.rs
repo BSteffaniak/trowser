@@ -52,7 +52,7 @@ use bmux_html::models::{
     NetworkPolicy, NodeId, PagePolicy, PixelSize, RasterImage, ResourceLimits, ScriptPolicy,
     Viewport,
 };
-use bmux_html::{HtmlEngine, NetworkHooks};
+use bmux_html::{HistoryPlace, HtmlEngine, NetworkHooks};
 use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
@@ -62,7 +62,7 @@ use trowser_browser::{
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
 
-use history::{DocumentId, History};
+use history::{DocumentId, Entry, History};
 
 mod assets;
 pub mod extract;
@@ -501,14 +501,16 @@ impl NativeBrowser {
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> Result<(), NativeError> {
+        let left = self.left_document(tab);
+        // (A page that is loaded again is not come back to as it was before.)
+        let keep = left.filter(|_| history != HistoryMode::Replace);
+        let place = (self.history().get(tab))
+            .map(|entries| entries.place(&document.url, history))
+            .unwrap_or_default();
         let request = LoadRequest {
             is_viewed: self.viewed().contains(tab),
+            place,
             ..load_request(document, viewport)
-        };
-        // (A page that is loaded again is not come back to as it was before.)
-        let keep = match history {
-            HistoryMode::Push | HistoryMode::Traverse(_) => self.left_document(tab),
-            HistoryMode::Replace => None,
         };
         (self.host).load_begun(tab, request, early, keep)?;
         let id = self.next_document.fetch_add(1, Ordering::Relaxed);
@@ -724,7 +726,10 @@ impl NativeBrowser {
         };
         let mut steps = delta;
         if current != Some(document) {
-            if !self.host.come_back(tab, document, current)? {
+            let place = (self.history().get(tab))
+                .map(|history| history.place_of(document, target))
+                .unwrap_or_default();
+            if !self.host.come_back(tab, document, current, place)? {
                 return Ok(None);
             }
             steps = 0;
@@ -747,21 +752,32 @@ impl NativeBrowser {
         }
     }
 
-    /// Where the view of `tab` was when it was at its current entry last.
+    /// Where the view of `tab` was when it was at its current entry last; at the start if its page
+    /// scrolls by itself (`history.scrollRestoration`).
     #[must_use]
     pub fn scroll_row(&self, tab: &TabId) -> u32 {
         (self.history().get(tab))
             .and_then(History::current)
-            .map_or(0, |entry| entry.scroll_row)
+            .map_or(0, Entry::restored_row)
     }
 
-    /// Where the view of `tab` was when it was at the entry `delta` steps from its current one
-    /// last ([`Self::history_entry`]).
+    /// [`Self::scroll_row`] of the entry `delta` steps from `tab`'s current one
+    /// ([`Self::history_entry`]), as far as is known: its page may have more to say until it is left.
     #[must_use]
     pub fn entry_scroll_row(&self, tab: &TabId, delta: isize) -> u32 {
         (self.history().get(tab))
             .and_then(|history| history.at(delta))
             .map_or(0, |(_, entry)| entry.scroll_row)
+    }
+
+    /// Where the view of `tab`, which was at `row` of its current entry before that was loaded
+    /// again, starts: at the start if its page scrolls by itself (`history.scrollRestoration`).
+    #[must_use]
+    pub fn restored_row(&self, tab: &TabId, row: u32) -> u32 {
+        let restores = (self.history().get(tab))
+            .and_then(History::current)
+            .is_some_and(|entry| entry.saved.restores_scroll);
+        if restores { row } else { 0 }
     }
 
     /// Let go of the pages kept since they were left longer than `age` ago. Returns how many are
@@ -785,14 +801,19 @@ impl NativeBrowser {
             .retain_kept(tab, &|document| history.leads_to(document));
     }
 
-    /// Takes the entries that `tab`'s document has now into its history. Returns whether they
+    /// Takes the entries that `tab`'s document has now, and what it keeps with them, into its history. Returns whether they
     /// changed.
     fn follow_document(&self, tab: &TabId) -> Result<bool, NativeError> {
         let seen = (self.history().get(tab)).map_or(0, History::seen_changes);
         let Some(page) = self.host.history_since(tab, seen)? else {
             return Ok(false);
         };
-        self.change_history(tab, |history| history.follow(page));
+        // (Now, so that nobody has to wait for the page when it goes.)
+        let saved = self.host.saved_states(tab)?;
+        self.change_history(tab, |history| {
+            history.follow(page);
+            history.save(saved);
+        });
         Ok(true)
     }
 }
@@ -806,6 +827,7 @@ fn load_request(document: &FetchedDocument, viewport: Option<SemanticViewport>) 
         address: document.address,
         viewport,
         is_viewed: false,
+        place: HistoryPlace::default(),
     }
 }
 

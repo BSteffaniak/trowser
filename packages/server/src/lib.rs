@@ -1765,7 +1765,7 @@ impl TrowserServer {
         let page = self
             .load_or_fall_back(tab_id, &url, history, viewport, Attempt::Asked)
             .await?;
-        self.show_at(tab_id, row).await;
+        self.show_at(tab_id, native.restored_row(tab_id, row)).await;
         Ok(page)
     }
 
@@ -1785,7 +1785,7 @@ impl TrowserServer {
                 );
                 let row = native.scroll_row(tab_id);
                 let page = self.native_load(tab_id, &url, history, viewport).await?;
-                self.show_at(tab_id, row).await;
+                self.show_at(tab_id, native.restored_row(tab_id, row)).await;
                 Ok(page)
             }
         }
@@ -2011,7 +2011,7 @@ impl TrowserServer {
         let page = self
             .native_load(tab_id, &url, HistoryMode::Traverse(index), viewport)
             .await?;
-        self.show_at(tab_id, row).await;
+        self.show_at(tab_id, native.restored_row(tab_id, row)).await;
         Ok(page)
     }
 
