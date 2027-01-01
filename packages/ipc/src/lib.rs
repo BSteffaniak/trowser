@@ -83,6 +83,9 @@ pub struct ViewportHint {
     /// daemon then lays out and lists the root content the view shows, with a margin
     /// (`LayoutSnapshot::root_rows`), instead of the whole document; ask again (with the new
     /// row) before scrolling past it. `None`: the whole document.
+    ///
+    /// For navigations: where the client's view of the page that it leaves starts, to show it
+    /// there again once it goes back.
     pub scroll_row: Option<u32>,
 }
 

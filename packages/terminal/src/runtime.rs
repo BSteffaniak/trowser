@@ -109,7 +109,16 @@ const HINT_KEYS: &str = "asdfghjklqwertyuiopzxcvbnm";
 /// [`SCROLL_SYNC_DELAY`] under its own replaceable command key and answer with
 /// [`BrowserMessage::ScrollSynced`] rather than [`BrowserMessage::PageLoaded`].
 pub type BrowserEffect =
-    std::sync::Arc<dyn Fn(BrowserAction, u64, Size) -> Command<BrowserMessage> + Send + Sync>;
+    std::sync::Arc<dyn Fn(BrowserAction, u64, ClientView) -> Command<BrowserMessage> + Send + Sync>;
+
+/// What the client shows while an effect runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientView {
+    /// The terminal.
+    pub size: Size,
+    /// The document row at the top of a page in visual mode: where the page is when it is left.
+    pub scroll_row: Option<u32>,
+}
 
 /// Application messages produced by asynchronous browser/daemon commands.
 #[derive(Debug, Clone)]
@@ -833,17 +842,17 @@ impl BrowserProgram {
         };
         let generation = self.request_generation;
         self.settling = Some(generation);
-        let size = self.terminal_size;
+        let view = self.client_view();
         update
             .with_command(effect(
                 BrowserAction::Settle(tab.id.clone()),
                 generation,
-                size,
+                view,
             ))
             .with_command(effect(
                 BrowserAction::LookAgain(tab.id.clone()),
                 generation,
-                size,
+                view,
             ))
     }
 
@@ -869,7 +878,7 @@ impl BrowserProgram {
             self.tabs.iter().find(|tab| tab.active),
         ) {
             let again = BrowserAction::LookAgain(tab.id.clone());
-            return update.with_command(effect(again, generation, self.terminal_size));
+            return update.with_command(effect(again, generation, self.client_view()));
         }
         update
     }
@@ -1629,8 +1638,15 @@ impl BrowserProgram {
         Update::redraw().with_command(effect(
             BrowserAction::ScrollTo(y_px),
             self.request_generation,
-            self.terminal_size,
+            self.client_view(),
         ))
+    }
+
+    pub(crate) fn client_view(&self) -> ClientView {
+        ClientView {
+            size: self.terminal_size,
+            scroll_row: self.visual.as_ref().map(|visual| visual.state.scroll_row),
+        }
     }
 
     fn action(&mut self, action: BrowserAction) -> Update<BrowserMessage> {
@@ -1649,7 +1665,7 @@ impl BrowserProgram {
         }
         let generation = self.begin_request(action_status(&action));
         Update::redraw()
-            .with_command(effect(action, generation, self.terminal_size))
+            .with_command(effect(action, generation, self.client_view()))
             .with_subscription(loading_subscription(generation, self.spinner.interval()))
     }
 }
@@ -1764,7 +1780,7 @@ impl BrowserProgram {
         self.sync.generation = self.sync.generation.saturating_add(1);
         self.sync.in_flight = true;
         self.sync.refresh = false;
-        draw.with_command(effect(action, self.sync.generation, self.terminal_size))
+        draw.with_command(effect(action, self.sync.generation, self.client_view()))
     }
 
     fn visual_input(&mut self, event: InputEvent) -> Update<BrowserMessage> {
@@ -1848,7 +1864,7 @@ impl BrowserProgram {
             };
             return redraw.with_command(self.effect.as_ref().map_or_else(
                 || visual_tick(wake, generation),
-                |effect| effect(action, generation, self.terminal_size),
+                |effect| effect(action, generation, self.client_view()),
             ));
         }
         redraw

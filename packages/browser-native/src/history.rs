@@ -1,6 +1,7 @@
 //! The session history of tabs: what Back and Forward go through.
 
 use std::collections::BTreeMap;
+use std::iter::repeat;
 use std::ops::Range;
 
 use bmux_html::PageHistory;
@@ -27,6 +28,8 @@ pub struct Entry {
     /// The document that made it. Those it made itself, with the History API, are next to each
     /// other.
     pub document: DocumentId,
+    /// The row of the document that was at the top of the view.
+    pub scroll_row: u32,
 }
 
 /// What is known of the entries that a document made.
@@ -52,6 +55,13 @@ impl History {
         self.entries.get(self.index)
     }
 
+    /// The view of the tab starts at `row` of its document.
+    pub fn scrolled_to(&mut self, row: u32) {
+        if let Some(entry) = self.entries.get_mut(self.index) {
+            entry.scroll_row = row;
+        }
+    }
+
     /// The entry `delta` steps from the current one, and its index.
     pub fn at(&self, delta: isize) -> Option<(usize, &Entry)> {
         let index = self.index.checked_add_signed(delta)?;
@@ -68,6 +78,7 @@ impl History {
         let entry = Entry {
             url: url.to_string(),
             document,
+            scroll_row: 0,
         };
         match mode {
             HistoryMode::Replace if self.index < self.entries.len() => {
@@ -106,14 +117,24 @@ impl History {
             return;
         };
         let mut run = self.run(document, self.index);
+        let mut known = run.len();
         if page.pushes > self.seen(document).pushes {
-            // What came after the document is not ahead any more.
+            // What came after the document is not ahead any more, nor what came after where it was.
             run.end = self.entries.len();
+            known = known.min(self.seen(document).index + 1);
         }
         self.index = run.start + page.index;
-        let urls = page.urls.into_iter();
-        self.entries
-            .splice(run, urls.map(|url| Entry { url, document }));
+        // (Entries it had already are still where they were left.)
+        let rows = self.entries[run.clone()].iter().take(known);
+        let rows = rows.map(|entry| entry.scroll_row).chain(repeat(0));
+        let entries = (page.urls.into_iter().zip(rows))
+            .map(|(url, scroll_row)| Entry {
+                url,
+                document,
+                scroll_row,
+            })
+            .collect::<Vec<_>>();
+        self.entries.splice(run, entries);
         let seen = Seen {
             changes: page.changes,
             pushes: page.pushes,
@@ -184,6 +205,7 @@ mod tests {
         history.record("b", 2, HistoryMode::Push);
         history.follow(page(&["b", "b1", "b2"], 2, 2, 2));
         assert_eq!(urls(&history), (vec!["a", "b", "b1", "b2"], 3));
+        history.scrolled_to(9);
         history.record("c", 3, HistoryMode::Push);
         // Two back is the second of the entries of `b`, which was left at its third.
         assert_eq!(history.come_back(2, 2), -1);
@@ -191,9 +213,11 @@ mod tests {
         // (It goes there: what comes after it stays.)
         history.follow(page(&["b", "b1", "b2"], 1, 2, 3));
         assert_eq!(urls(&history), (vec!["a", "b", "b1", "b2", "c"], 2));
+        assert_eq!(history.entries[3].scroll_row, 9);
         // It goes on somewhere else: that does not.
         history.follow(page(&["b", "b1", "b3"], 2, 3, 4));
         assert_eq!(urls(&history), (vec!["a", "b", "b1", "b3"], 3));
+        assert_eq!(history.entries[3].scroll_row, 0);
         assert_eq!(history.seen_changes(), 4);
         // It is gone, and one of its entries loads again: the others are still there.
         history.record("b1", 4, HistoryMode::Traverse(2));

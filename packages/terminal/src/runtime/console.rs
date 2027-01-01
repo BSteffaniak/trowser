@@ -257,7 +257,7 @@ impl BrowserProgram {
             clear,
             delay,
         };
-        update.with_command(effect(action, self.request_generation, self.terminal_size))
+        update.with_command(effect(action, self.request_generation, self.client_view()))
     }
 
     pub(super) fn console_read(
@@ -343,7 +343,7 @@ impl BrowserProgram {
             Some(effect) => update.with_command(effect(
                 BrowserAction::Copy(text),
                 self.request_generation,
-                self.terminal_size,
+                self.client_view(),
             )),
             None => update,
         }

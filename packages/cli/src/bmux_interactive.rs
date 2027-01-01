@@ -22,7 +22,8 @@ use trowser_terminal::icons::IconSet;
 use trowser_terminal::keymap::Keymap;
 use trowser_terminal::layout::{BrowserLayout, document_width};
 use trowser_terminal::runtime::{
-    BrowserAction, BrowserEffect, BrowserMessage, BrowserProgram, SCROLL_SYNC_DELAY, UiOptions,
+    BrowserAction, BrowserEffect, BrowserMessage, BrowserProgram, ClientView, SCROLL_SYNC_DELAY,
+    UiOptions,
 };
 use trowser_terminal::theme::{ChromeTheme, ThemeVariant};
 use trowser_terminal::visual::{
@@ -253,7 +254,7 @@ fn effect_factory(
 ) -> BrowserEffect {
     // Whether the daemon knows how to wait.
     let waits = Arc::new(AtomicBool::new(true));
-    Arc::new(move |action, generation, size| {
+    Arc::new(move |action, generation, view| {
         let client = client.clone();
         if let BrowserAction::VisualWait { tab, frame, wake } = action {
             return visual_wait_command(client, Arc::clone(&waits), (tab, frame), wake, generation);
@@ -272,7 +273,7 @@ fn effect_factory(
             return console_command(client, tab, (after, clear), delay);
         }
         if let BrowserAction::ScrollTo(y_px) = action {
-            return scroll_sync_command(client, y_px, generation, size);
+            return scroll_sync_command(client, y_px, generation, view.size);
         }
         if let BrowserAction::Visual {
             request,
@@ -329,7 +330,7 @@ fn effect_factory(
         bmux_tui_runtime::Command::replace(
             bmux_tui_runtime::CommandKey::new("browser.navigation"),
             async move {
-                let result = execute_action(&client, action, size, backend).await;
+                let result = execute_action(&client, action, view, backend).await;
                 Some(match result {
                     Ok(page) => {
                         let tabs = list_tabs(&client).await.unwrap_or_default();
@@ -660,10 +661,13 @@ fn viewport_for(size: bmux_tui::geometry::Size) -> ViewportHint {
 async fn execute_action(
     client: &TrowserClient,
     action: BrowserAction,
-    size: bmux_tui::geometry::Size,
+    view: ClientView,
     backend: Option<BackendPreference>,
 ) -> Result<trowser_render::SemanticPage> {
-    let viewport = Some(viewport_for(size));
+    let viewport = Some(ViewportHint {
+        scroll_row: view.scroll_row,
+        ..viewport_for(view.size)
+    });
     match action {
         BrowserAction::LoadActiveSnapshot => active_snapshot_for(client, viewport).await,
         BrowserAction::OpenUrl(url) => {

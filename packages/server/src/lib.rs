@@ -362,6 +362,9 @@ struct ServerState {
     /// Activations timers requested per tab, carried out at its next visual
     /// request.
     visual_pending: BTreeMap<TabId, Vec<trowser_ipc::layout::Activation>>,
+    /// The row at which the view of a page starts that a tab came back to, until a client was
+    /// told.
+    show_at: BTreeMap<TabId, u32>,
     /// Until when each tab keeps being polled after visual input, so work the
     /// input started without a timer (a script's `fetch`, say) is ticked and
     /// shown.
@@ -499,6 +502,13 @@ impl TrowserServer {
     }
 
     async fn handle_request(&self, request: Request) -> Response {
+        if let Some(row) = left_at(&request) {
+            self.note_scroll(row).await;
+        }
+        self.answer(request).await
+    }
+
+    async fn answer(&self, request: Request) -> Response {
         match request {
             Request::Hello(hello) => Self::handle_hello(&hello),
             Request::Status => Response::Status(self.status()),
@@ -1741,13 +1751,17 @@ impl TrowserServer {
         if !self.state.lock().await.auto_tabs.contains(tab_id) {
             return self.reload_page(tab_id, url, viewport).await;
         }
-        let current = self.native_browser().await?.current_url(tab_id);
-        let (url, history) = current.map_or_else(
+        let native = self.native_browser().await?;
+        let (url, history) = native.current_url(tab_id).map_or_else(
             || (url.to_string(), HistoryMode::Push),
             |url| (url, HistoryMode::Replace),
         );
-        self.load_or_fall_back(tab_id, &url, history, viewport, Attempt::Asked)
-            .await
+        let row = native.scroll_row(tab_id);
+        let page = self
+            .load_or_fall_back(tab_id, &url, history, viewport, Attempt::Asked)
+            .await?;
+        self.show_at(tab_id, row).await;
+        Ok(page)
     }
 
     async fn reload_page(
@@ -1764,7 +1778,10 @@ impl TrowserServer {
                     || (fallback_url.to_string(), HistoryMode::Push),
                     |url| (url, HistoryMode::Replace),
                 );
-                self.native_load(tab_id, &url, history, viewport).await
+                let row = native.scroll_row(tab_id);
+                let page = self.native_load(tab_id, &url, history, viewport).await?;
+                self.show_at(tab_id, row).await;
+                Ok(page)
             }
         }
     }
@@ -1891,6 +1908,7 @@ impl TrowserServer {
         for tab_id in tab_ids {
             state.visual.remove(tab_id);
             state.news.forget(tab_id);
+            state.show_at.remove(tab_id);
         }
     }
 
@@ -1939,6 +1957,7 @@ impl TrowserServer {
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> TabResult<SemanticPage> {
+        self.state.lock().await.show_at.remove(tab_id);
         // (Taken before the fetch: a tab that is closed is not among the loading ones any more.)
         let closed = self.loading_closed(tab_id).await;
         let native = self.native_browser().await?;
@@ -1971,14 +1990,34 @@ impl TrowserServer {
         let (engine, tab) = (Arc::clone(&native), tab_id.clone());
         let there = run_blocking(move || engine.traverse(&tab, delta, viewport)).await?;
         if let Some(page) = there {
+            self.show_at(tab_id, native.scroll_row(tab_id)).await;
             self.finish_page(tab_id, native).await;
             return Ok(page);
         }
         let (index, url) = native
             .history_entry(tab_id, delta)
             .ok_or(TabError::Cdp(CdpError::NavigationHistory))?;
-        self.native_load(tab_id, &url, HistoryMode::Traverse(index), viewport)
-            .await
+        let row = native.entry_scroll_row(tab_id, delta);
+        let page = self
+            .native_load(tab_id, &url, HistoryMode::Traverse(index), viewport)
+            .await?;
+        self.show_at(tab_id, row).await;
+        Ok(page)
+    }
+
+    /// The view of the active tab's page starts at `row`.
+    async fn note_scroll(&self, row: u32) {
+        let native = self.native.lock().await.clone();
+        if let (Some(native), Some(tab)) = (native, self.active_tab_id().await)
+            && !self.state.lock().await.show_at.contains_key(&tab)
+        {
+            native.scrolled_to(&tab, row);
+        }
+    }
+
+    /// Has the next frame of `tab`, which shows another page now, start at `row`.
+    async fn show_at(&self, tab: &TabId, row: u32) {
+        self.state.lock().await.show_at.insert(tab.clone(), row);
     }
 
     fn native_config(&self) -> NativeBackendConfig {
@@ -2189,6 +2228,36 @@ impl TrowserServer {
         tabs.extend(loading);
         tabs.sort_by(|a, b| a.id.cmp(&b.id));
         SessionSnapshot { tabs, active_tab }
+    }
+}
+
+/// Where the client's view of the page is that `request` leaves, or loads again.
+const fn left_at(request: &Request) -> Option<u32> {
+    match request {
+        Request::NavigateActive {
+            viewport: Some(viewport),
+            ..
+        }
+        | Request::FollowLink {
+            viewport: Some(viewport),
+            ..
+        }
+        | Request::ActivateAction {
+            viewport: Some(viewport),
+            ..
+        }
+        | Request::Reload {
+            viewport: Some(viewport),
+        }
+        | Request::Back {
+            viewport: Some(viewport),
+        }
+        | Request::Forward {
+            viewport: Some(viewport),
+        }
+        | Request::VisualSnapshot { viewport, .. }
+        | Request::VisualInput { viewport, .. } => viewport.scroll_row,
+        _ => None,
     }
 }
 

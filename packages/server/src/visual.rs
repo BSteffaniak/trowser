@@ -504,16 +504,15 @@ impl TrowserServer {
         mut result: InputResult,
     ) -> TabResult<VisualUpdate> {
         let native = self.native_awake(tab_id, None).await?;
-        let (generation, is_first) = {
-            let mut state = self.state.lock().await;
-            (state.begin_frame(), !state.visual.contains_key(tab_id))
-        };
+        // (A view that is not where the page that was left was has been scrolled since.)
+        let scroll_row = viewport.scroll_row.filter(|_| !result.navigated);
+        let begun = (self.state.lock().await).begin_frame_of(tab_id, scroll_row);
+        let (generation, is_first, show_at) = begun;
         // Catch up on timers due since the last tick, then lay out.
         let find = result.find.clone().filter(|query| !query.is_empty());
         let (tick, snapshot, moved, found) = {
             let (native, tab) = (Arc::clone(&native), tab_id.clone());
             let (cols, rows) = (viewport.width_cells, viewport.height_cells);
-            let scroll_row = viewport.scroll_row;
             run_blocking(move || {
                 let tick = catch_up(&native, &tab, is_first)?;
                 // A single-page app may have moved to a new URL in place.
@@ -521,14 +520,13 @@ impl TrowserServer {
                 // Only the root content around the client's view.
                 native.set_root_window(
                     &tab,
-                    scroll_row.map(|row| row..row.saturating_add(u32::from(rows))),
+                    scroll_row
+                        .map(|row| row..show_at.unwrap_or(row).saturating_add(u32::from(rows))),
                 )?;
                 let snapshot = native.visual_layout(&tab, cols, rows)?;
                 // Matches anywhere in the document, inside scroll panes too.
-                let found = match &find {
-                    Some(query) => native.find(&tab, query)?,
-                    None => Vec::new(),
-                };
+                let found =
+                    find.map_or_else(|| Ok(Vec::new()), |query| native.find(&tab, &query))?;
                 Ok((tick, snapshot, moved, found))
             })
             .await?
@@ -541,6 +539,10 @@ impl TrowserServer {
             None => Vec::new(),
         };
         let mut state = self.state.lock().await;
+        let left = show_at.and_then(|row| {
+            state.show_where_left(tab_id, row, snapshot.rows, viewport.height_cells)
+        });
+        result.reveal = result.reveal.or(left);
         // A layout that stopped below the view goes on at the next frame.
         let next_wake = (snapshot.pending.then_some(Duration::ZERO)).or(tick.next_wake);
         let wake_ms = settle_wake(&state, tab_id, next_wake, tick.network);
@@ -945,6 +947,37 @@ fn follow_moved_location(
             title.clone_into(&mut tab.title);
         }
         tab.semantic_stale = true;
+    }
+}
+
+impl ServerState {
+    /// The number of the next frame of `tab`, whether it is the first of its page, and the row it
+    /// starts at if the tab came back to the page: not once the client's view, which starts at
+    /// `scroll_row`, was scrolled.
+    fn begin_frame_of(&mut self, tab: &TabId, scroll_row: Option<u32>) -> (u64, bool, Option<u32>) {
+        if scroll_row.is_some_and(|row| row > 0) {
+            self.show_at.remove(tab);
+        }
+        let show_at = self.show_at.get(tab).copied();
+        (self.begin_frame(), !self.visual.contains_key(tab), show_at)
+    }
+
+    /// What a client whose view has `height` rows has to scroll to, so that it starts at `row`.
+    /// `None` while the page, which has `rows` by now, still loads and is not that long.
+    fn show_where_left(
+        &mut self,
+        tab: &TabId,
+        row: u32,
+        rows: u32,
+        height: u16,
+    ) -> Option<CellRect> {
+        let height = u32::from(height);
+        if rows < row.saturating_add(height) && self.finishing.contains_key(tab) {
+            return None;
+        }
+        self.show_at.remove(tab);
+        // (Higher than the view, so that it starts there.)
+        (row > 0).then(|| CellRect::new(0, row, 1, height.saturating_add(1)))
     }
 }
 
@@ -2114,6 +2147,53 @@ mod native_tests {
         let native = server.native_browser().await.unwrap();
         assert!(page_text(&native, &tab).contains("arrived"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Going back and loading a page again show it where it was left.
+    #[tokio::test]
+    async fn a_page_is_shown_where_it_was_left() {
+        for kept_pages in [4, 0] {
+            let mut config = TrowserConfig::default();
+            config.resources.kept_pages = kept_pages;
+            let long = "<p>A paragraph.</p>".repeat(200);
+            let name = format!("left-at-{kept_pages}");
+            let (server, dir) = native_server_with(&name, &long, config).await;
+            let at = |scroll_row| ViewportHint {
+                scroll_row,
+                ..ViewportHint::from_terminal_cells(60, 10)
+            };
+            let show = |scroll_row| Request::VisualSnapshot {
+                viewport: at(scroll_row),
+                base: None,
+                find: None,
+                images: None,
+            };
+            let frame = visual(&server, show(None)).await;
+            assert_eq!(frame.reveal, None);
+            let go = async |request| {
+                let response = server.handle_request(request).await;
+                assert!(matches!(response, Response::Opened { .. }), "{response:?}");
+                let frame = visual(&server, show(None)).await;
+                // (It is said once.)
+                let again = visual(&server, show(Some(0))).await;
+                assert_eq!(again.reveal, None);
+                frame.reveal.map(|rect| (rect.row, rect.height > 10))
+            };
+            let reload = Request::Reload {
+                viewport: Some(at(Some(30))),
+            };
+            assert_eq!(go(reload).await, Some((30, true)), "{kept_pages}");
+            let next = Request::NavigateActive {
+                url: path_to_file_url(&dir.join("next.html")),
+                viewport: Some(at(Some(50))),
+            };
+            assert_eq!(go(next).await, None, "{kept_pages}");
+            let back = Request::Back {
+                viewport: Some(at(Some(0))),
+            };
+            assert_eq!(go(back).await, Some((50, true)), "{kept_pages}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// A background tab stuck in a long script turn delays neither switching to another

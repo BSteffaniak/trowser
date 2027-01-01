@@ -717,6 +717,31 @@ impl NativeBrowser {
         self.extract(tab, viewport).map(Some)
     }
 
+    /// The view of `tab` starts at `row` of its document, where it starts again once the tab comes
+    /// back to it.
+    pub fn scrolled_to(&self, tab: &TabId, row: u32) {
+        if let Some(history) = self.history().get_mut(tab) {
+            history.scrolled_to(row);
+        }
+    }
+
+    /// Where the view of `tab` was when it was at its current entry last.
+    #[must_use]
+    pub fn scroll_row(&self, tab: &TabId) -> u32 {
+        (self.history().get(tab))
+            .and_then(History::current)
+            .map_or(0, |entry| entry.scroll_row)
+    }
+
+    /// Where the view of `tab` was when it was at the entry `delta` steps from its current one
+    /// last ([`Self::history_entry`]).
+    #[must_use]
+    pub fn entry_scroll_row(&self, tab: &TabId, delta: isize) -> u32 {
+        (self.history().get(tab))
+            .and_then(|history| history.at(delta))
+            .map_or(0, |(_, entry)| entry.scroll_row)
+    }
+
     /// Let go of the pages kept since they were left longer than `age` ago. Returns how many are
     /// still kept.
     pub fn forget_kept_pages(&self, age: Duration) -> usize {
