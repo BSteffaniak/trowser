@@ -143,6 +143,9 @@ Unix), in the directories that `trowser paths` prints:
   as servers allow it, in `profiles/<name>/http-cache` in the state directory. The
   files name the sites you visited. They can be deleted while no daemon runs, and
   `http_disk_cache_mb = 0` keeps none.
+- Which of those sites speak HTTP/3 (`profiles/<name>/http3.json` in the state
+  directory), so that the next start connects to them faster. Kept under the
+  same terms.
 - Chromium's profile (`profiles/<name>` in the data directory), whose cookies
   Chromium encrypts. In a profile that trowser creates it does so with a fixed
   key that is no secret (`--password-store=basic`, recorded in the profile's

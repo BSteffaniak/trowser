@@ -2055,6 +2055,12 @@ impl TrowserServer {
             page_memory_bytes: resources.page_memory_mb.saturating_mul(MIB),
             kept_pages: resources.kept_pages,
             http_cache_bytes: resources.http_cache_mb.saturating_mul(MIB),
+            // (Who wants no downloads in files does not want to read there what was visited.)
+            http3_file: match self.config.browser.profile.as_str() {
+                "temporary" | "private" => None,
+                _ if resources.http_disk_cache_mb == 0 => None,
+                profile => Some(self.paths.http3_file(profile)),
+            },
             http_cache_files: match self.config.browser.profile.as_str() {
                 "temporary" | "private" => None,
                 profile => Some(HttpCacheFiles {

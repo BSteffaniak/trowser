@@ -151,7 +151,13 @@ impl Fetcher {
     /// work and HTTP fetches report the failure.
     #[must_use]
     pub fn with_cookies(limits: FetchLimits, cookies: Arc<ProfileCookies>) -> Self {
-        let transport = HttpTransport::new(limits.clone());
+        Self::over(HttpTransport::new(limits), cookies)
+    }
+
+    /// A fetcher over `transport`, with its limits, sending and storing `cookies`.
+    #[must_use]
+    pub fn over(transport: HttpTransport, cookies: Arc<ProfileCookies>) -> Self {
+        let limits = transport.limits().clone();
         let documents = bmux_html::fetch::Fetcher::new(
             transport.clone(),
             Arc::new(crate::net::NativeFetchHost::new(false, limits.max_bytes)),

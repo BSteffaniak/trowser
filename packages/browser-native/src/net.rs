@@ -133,6 +133,8 @@ struct TransportInner {
     client: Result<Client, String>,
     limits: FetchLimits,
     runtime: Mutex<Option<Arc<NetRuntime>>>,
+    #[cfg(feature = "native-http3")]
+    http3_servers: Option<Arc<crate::http3_servers::Http3Servers>>,
 }
 
 /// `switchy_http`'s native client as a fetch transport.
@@ -160,6 +162,13 @@ impl HttpTransport {
     /// platform's TLS setup fails, every exchange reports that failure.
     #[must_use]
     pub fn new(limits: FetchLimits) -> Self {
+        Self::with_http3_file(limits, None)
+    }
+
+    /// Like [`Self::new`], with the servers known to speak HTTP/3 in `file`, so that they are
+    /// known at the next start (when built with `native-http3`). They tell what the user visited.
+    #[must_use]
+    pub fn with_http3_file(limits: FetchLimits, file: Option<PathBuf>) -> Self {
         let client = Client::builder()
             // Fetch follows redirects itself, checking every hop.
             .redirect_limit(0)
@@ -175,11 +184,20 @@ impl HttpTransport {
             .user_agent(&limits.user_agent)
             .build()
             .map_err(|error| format!("TLS is unavailable on this platform: {error}"));
+        #[cfg(feature = "native-http3")]
+        let http3_servers = (client.as_ref().ok())
+            .zip(file.filter(|_| limits.http3))
+            .map(|(client, file)| crate::http3_servers::Http3Servers::open(client.clone(), file))
+            .map(Arc::new);
+        #[cfg(not(feature = "native-http3"))]
+        drop(file);
         Self {
             inner: Arc::new(TransportInner {
                 client,
                 limits,
                 runtime: Mutex::new(None),
+                #[cfg(feature = "native-http3")]
+                http3_servers,
             }),
         }
     }
@@ -248,8 +266,24 @@ impl HttpTransport {
         let client = self.inner.client.clone().map_err(transport_error)?;
         let timeout = at_most(self.inner.limits.timeout, &request);
         let max_bytes = self.inner.limits.max_bytes;
-        Ok(within(timeout, send(client, request, max_bytes)))
+        let exchange = within(timeout, send(client, request, max_bytes));
+        #[cfg(feature = "native-http3")]
+        let exchange = noting(self.inner.http3_servers.clone(), exchange);
+        Ok(exchange)
     }
+}
+
+/// Waits for `exchange`, and then keeps what the client learned from it in `servers`.
+#[cfg(feature = "native-http3")]
+async fn noting<T>(
+    servers: Option<Arc<crate::http3_servers::Http3Servers>>,
+    exchange: impl Future<Output = T>,
+) -> T {
+    let result = Box::pin(exchange).await;
+    if let Some(servers) = servers {
+        servers.note();
+    }
+    result
 }
 
 /// `limit`, or the time `request` has if that is shorter.
@@ -409,7 +443,10 @@ impl StreamingTransport for HttpTransport {
             let timeout = at_most(self.inner.limits.script_request_timeout, &request);
             let (head_tx, head) = oneshot::channel();
             let (pieces_tx, pieces) = bounded::channel(PIECES_AHEAD);
-            let task = (runtime.handle).spawn(stream(client, request, timeout, head_tx, pieces_tx));
+            let exchange = stream(client, request, timeout, head_tx, pieces_tx);
+            #[cfg(feature = "native-http3")]
+            let exchange = noting(self.inner.http3_servers.clone(), exchange);
+            let task = (runtime.handle).spawn(exchange);
             Ok((head, pieces, Exchange(task.abort_handle())))
         });
         Box::pin(async move {

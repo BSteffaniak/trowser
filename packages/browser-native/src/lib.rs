@@ -70,6 +70,8 @@ pub mod fetch;
 pub mod form;
 mod history;
 pub mod host;
+#[cfg(feature = "native-http3")]
+mod http3_servers;
 pub mod inspect;
 mod kept;
 pub mod net;
@@ -164,6 +166,10 @@ pub struct NativeBackendConfig {
     pub http_cache_bytes: u64,
     /// Where it keeps them for the next run, too; `None`: in memory only.
     pub http_cache_files: Option<HttpCacheFiles>,
+    /// The file of the servers known to speak HTTP/3, so that the next run uses it with them from
+    /// its first request on (when built with `native-http3`); `None`: in memory only. It tells
+    /// what the user visited.
+    pub http3_file: Option<std::path::PathBuf>,
     /// Most pages that are kept once they are not shown any more, of all tabs together: going
     /// back to them shows them at once, as they were left. Each takes as much memory as a page
     /// in a tab. `0` keeps none.
@@ -223,6 +229,7 @@ impl Default for NativeBackendConfig {
             page_memory_bytes: ResourceLimits::DEFAULT_PAGE_MEMORY_BYTES,
             http_cache_bytes: Self::DEFAULT_HTTP_CACHE_BYTES,
             http_cache_files: None,
+            http3_file: None,
             kept_pages: Self::DEFAULT_KEPT_PAGES,
             scripts: true,
             script_limits: ScriptLimits::default(),
@@ -327,7 +334,9 @@ impl NativeBrowser {
     ) -> Result<Self, NativeError> {
         #[cfg(feature = "native-engine")]
         find_fonts();
-        let fetcher = Fetcher::with_cookies(config.limits.clone(), Arc::clone(&config.cookies));
+        let transport =
+            HttpTransport::with_http3_file(config.limits.clone(), config.http3_file.clone());
+        let fetcher = Fetcher::over(transport, Arc::clone(&config.cookies));
         let resolver = NativeAssets::new(config.limits.max_bytes, config.subresources);
         let fetch_host = Arc::new(NativeFetchHost::new(
             config.subresources.local,

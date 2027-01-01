@@ -870,6 +870,12 @@ impl ConfigPaths {
         self.profile_state_dir(profile).join("cookies.json")
     }
 
+    /// Returns the file of the servers known to speak HTTP/3 of browser profile `profile`.
+    #[must_use]
+    pub fn http3_file(&self, profile: &str) -> PathBuf {
+        self.profile_state_dir(profile).join("http3.json")
+    }
+
     /// Returns the directory of what pages of browser profile `profile` downloaded.
     #[must_use]
     pub fn http_cache_dir(&self, profile: &str) -> PathBuf {
