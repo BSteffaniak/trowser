@@ -837,7 +837,7 @@ fn container_scrollbar(
 }
 
 /// The DOM key value a terminal key stroke types into a focused control, or
-/// `None` for strokes the document does not take (Escape and Tab leave the
+/// `None` for strokes the document does not take (Tab leaves the
 /// control; function keys are not forwarded).
 #[must_use]
 pub fn dom_key(stroke: KeyStroke) -> Option<InputEvent> {
@@ -855,7 +855,8 @@ pub fn dom_key(stroke: KeyStroke) -> Option<InputEvent> {
         KeyCode::End => "End".to_string(),
         KeyCode::PageUp => "PageUp".to_string(),
         KeyCode::PageDown => "PageDown".to_string(),
-        KeyCode::Escape | KeyCode::Tab | KeyCode::Insert | KeyCode::F(_) => return None,
+        KeyCode::Escape => "Escape".to_string(),
+        KeyCode::Tab | KeyCode::Insert | KeyCode::F(_) => return None,
     };
     Some(InputEvent::Key {
         key,
@@ -942,7 +943,10 @@ mod tests {
             matches!(key(KeyCode::Left), Some(InputEvent::Key { key, .. }) if key == "ArrowLeft")
         );
         assert!(matches!(key(KeyCode::Space), Some(InputEvent::Key { key, .. }) if key == " "));
-        assert_eq!(key(KeyCode::Escape), None);
+        assert!(
+            matches!(key(KeyCode::Escape), Some(InputEvent::Key { key, .. }) if key == "Escape")
+        );
+        assert_eq!(key(KeyCode::Tab), None);
         assert_eq!(key(KeyCode::Tab), None);
     }
 

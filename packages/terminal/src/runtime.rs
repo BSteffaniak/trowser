@@ -1087,7 +1087,11 @@ impl BrowserProgram {
                 && let Some(visual) = self.visual.as_mut()
                 && visual.state.focus.take().is_some()
             {
-                return self.visual_input(InputEvent::Focus { node: None });
+                // (The page may close a dialog or a menu with it first.)
+                let events = dom_key(stroke).into_iter();
+                return self.visual_request(VisualRequest::Input(
+                    events.chain([InputEvent::Focus { node: None }]).collect(),
+                ));
             }
             if self.focus.take().is_some() || !self.search_query.is_empty() {
                 self.search_query.clear();
@@ -1097,6 +1101,12 @@ impl BrowserProgram {
                 self.search_position = None;
                 self.refresh_search_marks();
                 return Update::redraw();
+            }
+            if self.render_mode == RenderMode::Visual
+                && self.visual.is_some()
+                && let Some(event) = dom_key(stroke)
+            {
+                return self.visual_input(event);
             }
             return Update::none();
         }
@@ -2080,7 +2090,7 @@ impl BrowserProgram {
                     visual.typing = false;
                 }
                 self.status = "visual mode".to_string();
-                Update::redraw()
+                dom_key(stroke).map_or_else(Update::redraw, |event| self.visual_input(event))
             }
             KeyCode::Tab => self
                 .visual_key_action(if stroke.modifiers.shift {
@@ -3277,8 +3287,13 @@ mod tests {
         assert!(matches!(&events[0], InputEvent::Key { key, .. } if key == "i"));
         load_visual(&mut program, visual_snapshot(40), 4);
 
-        // Escape stops typing; a click goes to the document cell under it.
+        // Escape stops typing, and the page gets it too; a click goes to the document cell
+        // under it.
         key(&mut program, KeyCode::Escape);
+        assert!(
+            matches!(last_visual(&recorded), Some(VisualRequest::Input(events)) if matches!(&events[0], InputEvent::Key { key, .. } if key == "Escape"))
+        );
+        load_visual(&mut program, visual_snapshot(40), 5);
         let click = bmux_tui::event::MouseEvent {
             kind: bmux_tui::event::MouseEventKind::Up(bmux_tui::event::MouseButton::Left),
             position: bmux_tui::geometry::Point::new(3, body.y + 1),
