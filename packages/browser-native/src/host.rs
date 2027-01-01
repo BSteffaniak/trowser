@@ -423,15 +423,12 @@ const MAX_SETTLE_TICKS: usize = 64;
 const MAX_REQUEST_WAIT: Duration = Duration::from_secs(10);
 
 /// The time between two looks at a document that waits for its requests.
-const REQUEST_INTERVAL: Duration = Duration::from_millis(5);
+const REQUEST_INTERVAL: Duration = Duration::from_millis(1);
 
 /// One tab's document.
 struct HostedTab {
     document: Document,
     ids: Mutex<TabIds>,
-    /// The origin of the document's timeline (timers and animation
-    /// frames are scheduled in time since the document loaded).
-    loaded: Instant,
     /// Bumped whenever input, timers or edits changed the document, so
     /// cached pixels of content scripts can redraw (SVG, canvas) expire.
     revision: AtomicU64,
@@ -450,7 +447,11 @@ impl HostedTab {
             .document
             .next_wake()
             .map_err(|error| engine_error(&error))?;
-        Ok(wake.map(|wake| wake.saturating_sub(self.loaded.elapsed())))
+        let Some(wake) = wake else {
+            return Ok(None);
+        };
+        let time = self.document.time().map_err(|error| engine_error(&error))?;
+        Ok(Some(wake.saturating_sub(time)))
     }
 
     fn network_wait(&self) -> Result<NetworkWait, NativeError> {
@@ -470,25 +471,28 @@ impl HostedTab {
         })
     }
 
-    /// Runs what the document has due within `settle` of its own time, which stands still while
-    /// scripts wait for a response.
+    /// Runs what the document has due until it would have to skip more than `settle` of its time
+    /// to what is due next. (What its scripts take, and the network, does not count.)
     fn settle(&self, settle: Duration) -> Result<(), NativeError> {
         let deadline = Instant::now() + MAX_REQUEST_WAIT;
-        let mut now = Duration::ZERO;
+        let mut left = settle;
         let mut ticks = 0;
         while ticks < MAX_SETTLE_TICKS {
-            let wake = (self.document.next_wake()).map_err(|error| engine_error(&error))?;
-            if wake.is_none_or(|wake| wake > now)
+            let wait = self.next_wake()?;
+            if wait.is_none_or(|wait| !wait.is_zero())
                 && self.network_wait()?.is_loading()
                 && Instant::now() < deadline
             {
-                switchy_thread::thread::sleep(REQUEST_INTERVAL);
+                let most = wait.unwrap_or(REQUEST_INTERVAL);
+                switchy_thread::thread::sleep(REQUEST_INTERVAL.min(most));
                 continue;
             }
-            let Some(wake) = wake.filter(|wake| *wake <= settle) else {
+            let Some(rest) = wait.and_then(|wait| left.checked_sub(wait)) else {
                 break;
             };
-            now = now.max(wake);
+            left = rest;
+            let time = self.document.time().map_err(|error| engine_error(&error))?;
+            let wake = time + wait.unwrap_or_default();
             // (The ticks that load the document's scripts are not its timers'.)
             let is_loading = self.network_wait()? == NetworkWait::Document;
             (self.document.tick(wake)).map_err(|error| engine_error(&error))?;
@@ -722,7 +726,6 @@ impl TabHost for ThreadTabHost {
         let hosted = Arc::new(HostedTab {
             document,
             ids: Mutex::new(TabIds::default()),
-            loaded: Instant::now(),
             revision: AtomicU64::new(0),
             rasters: Mutex::new(BTreeMap::new()),
             scripts: AtomicBool::new(scripts),
@@ -930,10 +933,10 @@ impl TabHost for ThreadTabHost {
     fn tick(&self, tab: &TabId) -> Result<TickOutcome, NativeError> {
         profiling::scope!("native_tick");
         let hosted = self.tab(tab)?;
-        let now = hosted.loaded.elapsed();
         let dirty = hosted
             .document
-            .tick(now)
+            // (Its time goes on by itself.)
+            .tick(Duration::ZERO)
             .map_err(|error| engine_error(&error))?;
         let activations = hosted
             .document

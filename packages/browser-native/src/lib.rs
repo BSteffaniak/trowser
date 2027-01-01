@@ -342,6 +342,8 @@ impl NativeBrowser {
                 sockets: Some(Arc::new(fetcher.transport().clone())),
                 wake: config.wake.as_ref().map(NetworkWake::hook),
                 spawn: Some(fetcher.transport().spawner()),
+                spawn_lasting: Some(fetcher.transport().lasting_spawner()),
+                live_time: true,
                 host: Some(Arc::clone(&fetch_host) as Arc<dyn bmux_html::fetch::FetchHost>),
                 config: Some(FetchConfig {
                     // The engine keeps the sites of pages apart in it.

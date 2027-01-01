@@ -196,15 +196,29 @@ impl HttpTransport {
     /// responses may last.)
     #[must_use]
     pub fn spawner(&self) -> Spawn {
+        self.spawner_within(Some(self.inner.limits.timeout))
+    }
+
+    /// Runs futures on the network thread for as long as they take: scripts' requests, which
+    /// the transport itself limits ([`FetchLimits::script_request_timeout`]).
+    #[must_use]
+    pub fn lasting_spawner(&self) -> Spawn {
+        self.spawner_within(None)
+    }
+
+    fn spawner_within(&self, limit: Option<Duration>) -> Spawn {
         let transport = self.clone();
         Arc::new(move |task| {
             // (Without a network thread the task is dropped, and the load fails.)
-            if let Ok(runtime) = transport.runtime() {
-                let limit = transport.inner.limits.timeout;
-                drop(runtime.handle.spawn(async move {
+            let Ok(runtime) = transport.runtime() else {
+                return;
+            };
+            drop(match limit {
+                Some(limit) => runtime.handle.spawn(async move {
                     let _ = switchy_async::time::timeout(limit, task).await;
-                }));
-            }
+                }),
+                None => runtime.handle.spawn(task),
+            });
         })
     }
 
