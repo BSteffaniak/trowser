@@ -266,6 +266,11 @@ pub struct ResourcePolicyConfig {
     /// are still there when the daemon is started again. `0` keeps none, as do the
     /// profiles `temporary` and `private`, and `http_cache_mb = 0`.
     pub http_disk_cache_mb: u64,
+    /// Most native pages the daemon keeps once their tab went on to another page,
+    /// of all tabs together: Back and Forward show them at once, as they were left.
+    /// They do nothing meanwhile, and go after ten minutes. Each takes as much
+    /// memory as an open page. `0` keeps none: pages are loaded again.
+    pub kept_pages: usize,
 }
 
 impl ResourcePolicyConfig {
@@ -284,6 +289,8 @@ impl ResourcePolicyConfig {
     pub const DEFAULT_HTTP_CACHE_MB: u64 = 64;
     /// The default bound on the files of the cache of downloads (320 MiB).
     pub const DEFAULT_HTTP_DISK_CACHE_MB: u64 = 320;
+    /// How many pages are kept for going back by default.
+    pub const DEFAULT_KEPT_PAGES: usize = 4;
 }
 
 impl Default for ResourcePolicyConfig {
@@ -302,6 +309,7 @@ impl Default for ResourcePolicyConfig {
             script_code_cache_mb: Self::DEFAULT_SCRIPT_CODE_CACHE_MB,
             http_cache_mb: Self::DEFAULT_HTTP_CACHE_MB,
             http_disk_cache_mb: Self::DEFAULT_HTTP_DISK_CACHE_MB,
+            kept_pages: Self::DEFAULT_KEPT_PAGES,
         }
     }
 }

@@ -42,6 +42,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 pub use bmux_html::fetch::{AddressKind, PrivateNetworkRule};
@@ -52,7 +53,7 @@ use bmux_html::models::{
     Viewport,
 };
 use bmux_html::{HtmlEngine, NetworkHooks};
-use switchy_thread::sync::{Mutex, PoisonError};
+use switchy_thread::sync::{Mutex, MutexGuard, PoisonError};
 use thiserror::Error;
 use trowser_browser::{
     BrowserBackend, BrowserBackendKind, BrowserCapabilities, BrowserError, BrowserResult,
@@ -61,12 +62,16 @@ use trowser_browser::{
 use trowser_render::{SemanticPage, SemanticViewport};
 use trowser_session_models::{ActionId, TabId};
 
+use history::{DocumentId, History};
+
 mod assets;
 pub mod extract;
 pub mod fetch;
 pub mod form;
+mod history;
 pub mod host;
 pub mod inspect;
+mod kept;
 pub mod net;
 pub mod visual;
 
@@ -84,6 +89,7 @@ pub use fetch::{
     path_to_file_url,
 };
 pub use form::{FormBody, FormEnctype, FormMethod, FormSubmission, get_submission_url};
+pub use history::HistoryMode;
 pub use host::{
     DomEdit, IsolationMode, LoadRequest, NetworkWait, TabHost, ThreadTabHost, TickOutcome,
     host_for, pixel_hash,
@@ -158,6 +164,10 @@ pub struct NativeBackendConfig {
     pub http_cache_bytes: u64,
     /// Where it keeps them for the next run, too; `None`: in memory only.
     pub http_cache_files: Option<HttpCacheFiles>,
+    /// Most pages that are kept once they are not shown any more, of all tabs together: going
+    /// back to them shows them at once, as they were left. Each takes as much memory as a page
+    /// in a tab. `0` keeps none.
+    pub kept_pages: usize,
     /// Whether page scripts run (when built with `native-scripts` or
     /// `native-scripts-quickjs`).
     pub scripts: bool,
@@ -183,6 +193,8 @@ pub struct NativeBackendConfig {
 impl NativeBackendConfig {
     /// The default bound on the cache of downloads (64 MiB).
     pub const DEFAULT_HTTP_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+    /// How many pages are kept by default.
+    pub const DEFAULT_KEPT_PAGES: usize = 4;
 }
 
 /// The cache of downloads that `config` asks for.
@@ -211,6 +223,7 @@ impl Default for NativeBackendConfig {
             page_memory_bytes: ResourceLimits::DEFAULT_PAGE_MEMORY_BYTES,
             http_cache_bytes: Self::DEFAULT_HTTP_CACHE_BYTES,
             http_cache_files: None,
+            kept_pages: Self::DEFAULT_KEPT_PAGES,
             scripts: true,
             script_limits: ScriptLimits::default(),
             subresources: SubresourcePolicy::default(),
@@ -257,17 +270,6 @@ const fn memory_bound(bytes: u64) -> u64 {
     if bytes == 0 { u64::MAX } else { bytes }
 }
 
-/// How a committed document changes the tab's history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HistoryMode {
-    /// A new navigation: drop forward entries and append.
-    Push,
-    /// A reload: replace the current entry.
-    Replace,
-    /// Back or forward to an existing entry.
-    Traverse(usize),
-}
-
 /// What activating an action did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Activation {
@@ -275,12 +277,6 @@ pub enum Activation {
     Navigate(String),
     /// The document changed in place; extract it again.
     Changed,
-}
-
-#[derive(Debug, Clone, Default)]
-struct History {
-    entries: Vec<String>,
-    index: usize,
 }
 
 /// The native browser: one hosted `bmux_html` document per tab.
@@ -294,6 +290,7 @@ pub struct NativeBrowser {
     host: Arc<dyn TabHost>,
     consoles: ConsoleStore,
     history: Mutex<BTreeMap<TabId, History>>,
+    next_document: AtomicU64,
 }
 
 impl std::fmt::Debug for NativeBrowser {
@@ -387,9 +384,16 @@ impl NativeBrowser {
         Ok(Self {
             fetcher,
             fetch_host,
-            host: host_for(config.isolation, engine, policy, config.consoles.clone())?,
+            host: host_for(
+                config.isolation,
+                engine,
+                policy,
+                config.consoles.clone(),
+                config.kept_pages,
+            )?,
             consoles: config.consoles.clone(),
             history: Mutex::new(BTreeMap::new()),
+            next_document: AtomicU64::new(0),
         })
     }
 
@@ -482,9 +486,37 @@ impl NativeBrowser {
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> Result<SemanticPage, NativeError> {
-        (self.host).load_begun(tab, load_request(document, viewport), early)?;
-        self.record(tab, &document.url, history);
+        self.load_begun(tab, document, early, history, viewport)?;
         self.extract(tab, viewport)
+    }
+
+    fn load_begun(
+        &self,
+        tab: &TabId,
+        document: &FetchedDocument,
+        early: Option<EarlyPage>,
+        history: HistoryMode,
+        viewport: Option<SemanticViewport>,
+    ) -> Result<(), NativeError> {
+        // (A page that is loaded again is not come back to as it was before.)
+        let keep = match history {
+            HistoryMode::Push | HistoryMode::Traverse(_) => self.left_document(tab),
+            HistoryMode::Replace => None,
+        };
+        (self.host).load_begun(tab, load_request(document, viewport), early, keep)?;
+        let id = self.next_document.fetch_add(1, Ordering::Relaxed);
+        self.change_history(tab, |entries| entries.record(&document.url, id, history));
+        Ok(())
+    }
+
+    /// The document that `tab` shows, as it is called in its history, which has all of its
+    /// entries then.
+    fn left_document(&self, tab: &TabId) -> Option<DocumentId> {
+        self.follow_document(tab).ok()?;
+        self.history()
+            .get(tab)?
+            .current()
+            .map(|entry| entry.document)
     }
 
     fn load(
@@ -493,9 +525,7 @@ impl NativeBrowser {
         document: &FetchedDocument,
         history: HistoryMode,
     ) -> Result<(), NativeError> {
-        self.host.load(tab, load_request(document, None))?;
-        self.record(tab, &document.url, history);
-        Ok(())
+        self.load_begun(tab, document, None, history, None)
     }
 
     /// The navigation a form submission activation in `tab` stands for: its
@@ -633,32 +663,90 @@ impl NativeBrowser {
     /// The current URL of `tab`.
     #[must_use]
     pub fn current_url(&self, tab: &TabId) -> Option<String> {
-        self.history
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(tab)
-            .and_then(|entry| entry.entries.get(entry.index).cloned())
+        (self.history().get(tab)?.current()).map(|entry| entry.url.clone())
     }
 
     /// The history entry `delta` steps from `tab`'s current one (negative is
     /// back), with its index for [`HistoryMode::Traverse`].
     #[must_use]
     pub fn history_entry(&self, tab: &TabId, delta: isize) -> Option<(usize, String)> {
-        self.history
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(tab)
-            .and_then(|entry| {
-                let index = entry.index.checked_add_signed(delta)?;
-                entry.entries.get(index).map(|url| (index, url.clone()))
-            })
+        (self.history().get(tab))
+            .and_then(|history| history.at(delta))
+            .map(|(index, entry)| (index, entry.url.clone()))
     }
 
-    fn record(&self, tab: &TabId, url: &str, mode: HistoryMode) {
-        let mut history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = history.entry(tab.clone()).or_default();
-        record_entry(entry, url, mode);
-        drop(history);
+    /// Go `delta` entries in `tab`'s history without loading anything: within its document
+    /// (`popstate` fires), or to one that is kept since the tab left it, as it was left. Returns
+    /// its page; `None` if the entry ([`Self::history_entry`]) has to be loaded, or there is none.
+    /// Blocks on the document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    pub fn traverse(
+        &self,
+        tab: &TabId,
+        delta: isize,
+        viewport: Option<SemanticViewport>,
+    ) -> Result<Option<SemanticPage>, NativeError> {
+        profiling::scope!("native_traverse");
+        if !self.has_tab(tab) {
+            return Ok(None);
+        }
+        let current = self.left_document(tab);
+        let target = (self.history().get(tab))
+            .and_then(|history| history.at(delta))
+            .map(|(index, entry)| (index, entry.document));
+        let Some((target, document)) = target else {
+            return Ok(None);
+        };
+        let mut steps = delta;
+        if current != Some(document) {
+            if !self.host.come_back(tab, document, current)? {
+                return Ok(None);
+            }
+            steps = 0;
+            self.change_history(tab, |history| steps = history.come_back(document, target));
+        }
+        if let Ok(steps) = i32::try_from(steps)
+            && steps != 0
+        {
+            self.host.traverse(tab, steps)?;
+            self.follow_document(tab)?;
+        }
+        self.extract(tab, viewport).map(Some)
+    }
+
+    /// Let go of the pages kept since they were left longer than `age` ago. Returns how many are
+    /// still kept.
+    pub fn forget_kept_pages(&self, age: Duration) -> usize {
+        self.host.forget_kept(age)
+    }
+
+    fn history(&self) -> MutexGuard<'_, BTreeMap<TabId, History>> {
+        self.history.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes the history of `tab`. Documents that it does not lead to any more go.
+    fn change_history(&self, tab: &TabId, change: impl FnOnce(&mut History)) {
+        let mut all = self.history();
+        let history = all.entry(tab.clone()).or_default();
+        change(history);
+        let history = history.clone();
+        drop(all);
+        self.host
+            .retain_kept(tab, &|document| history.leads_to(document));
+    }
+
+    /// Takes the entries that `tab`'s document has now into its history. Returns whether they
+    /// changed.
+    fn follow_document(&self, tab: &TabId) -> Result<bool, NativeError> {
+        let seen = (self.history().get(tab)).map_or(0, History::seen_changes);
+        let Some(page) = self.host.history_since(tab, seen)? else {
+            return Ok(false);
+        };
+        self.change_history(tab, |history| history.follow(page));
+        Ok(true)
     }
 }
 
@@ -670,33 +758,6 @@ fn load_request(document: &FetchedDocument, viewport: Option<SemanticViewport>) 
         status: document.status,
         address: document.address,
         viewport,
-    }
-}
-
-fn record_entry(entry: &mut History, url: &str, mode: HistoryMode) {
-    {
-        match mode {
-            HistoryMode::Push => {
-                if !entry.entries.is_empty() {
-                    entry.entries.truncate(entry.index + 1);
-                }
-                entry.entries.push(url.to_string());
-                entry.index = entry.entries.len() - 1;
-            }
-            HistoryMode::Replace => {
-                if let Some(current) = entry.entries.get_mut(entry.index) {
-                    *current = url.to_string();
-                } else {
-                    entry.entries.push(url.to_string());
-                    entry.index = entry.entries.len() - 1;
-                }
-            }
-            HistoryMode::Traverse(index) if index < entry.entries.len() => {
-                entry.entries[index] = url.to_string();
-                entry.index = index;
-            }
-            HistoryMode::Traverse(_) => {}
-        }
     }
 }
 
@@ -938,24 +999,21 @@ impl NativeBrowser {
         self.host.window_event(tab, event)
     }
 
-    /// Follow a URL change a script made in place (`history.pushState` /
+    /// Follow the URL changes a script made in place (`history.pushState` /
     /// `replaceState`, as single-page apps do when they swap content without
-    /// loading a new document): record it as a new history entry of `tab`.
+    /// loading a new document): `tab`'s history has the document's entries then.
     /// Returns the new URL when it changed. Blocks on the document worker.
     ///
     /// # Errors
     ///
     /// * The tab has no document, or the engine has crashed.
     pub fn sync_script_location(&self, tab: &TabId) -> Result<Option<String>, NativeError> {
-        let location = self.host.location(tab)?;
-        if location.is_empty()
-            || location == "about:blank"
-            || self.current_url(tab).as_deref() == Some(location.as_str())
-        {
+        let before = self.current_url(tab);
+        if !self.follow_document(tab)? {
             return Ok(None);
         }
-        self.record(tab, &location, HistoryMode::Push);
-        Ok(Some(location))
+        let now = self.current_url(tab);
+        Ok(now.filter(|now| before.as_ref() != Some(now)))
     }
 
     /// Pixels for the islands of `snapshot` (the tab's latest visual layout)
@@ -1006,10 +1064,14 @@ impl NativeBrowser {
 
     /// Drop `tab`'s document and history. Returns whether it had a document.
     pub fn close_tab(&self, tab: &TabId) -> bool {
-        self.history
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(tab);
+        self.history().remove(tab);
+        self.sleep_tab(tab)
+    }
+
+    /// Drop `tab`'s document, and those kept for it, but not its history: it can be loaded again
+    /// and go back. Returns whether it had one.
+    pub fn sleep_tab(&self, tab: &TabId) -> bool {
+        self.host.retain_kept(tab, &|_| false);
         self.host.close(tab)
     }
 

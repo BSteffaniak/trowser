@@ -20,8 +20,8 @@ use bmux_html::models::{
     WindowEvent,
 };
 use bmux_html::{
-    Document, DocumentMatch, DocumentResponse, EarlyLoads, HtmlEngine, Page, SnapshotOffsets,
-    SnapshotRequest,
+    Document, DocumentMatch, DocumentResponse, EarlyLoads, HtmlEngine, Page, PageHistory,
+    SnapshotOffsets, SnapshotRequest,
 };
 use switchy_thread::sync::{Mutex, PoisonError};
 use trowser_browser::{ConsoleLevel, ConsoleStore, InspectRequest, InspectedElement, TabConsole};
@@ -31,7 +31,9 @@ use trowser_session_models::{ActionId, TabId};
 use crate::NativeError;
 use crate::extract::{ActionTarget, CellSize, PageGeometry, TabIds, extract_page};
 use crate::fetch::EarlyPage;
+use crate::history::DocumentId;
 use crate::inspect::{inspect_document, inspection_viewport};
+use crate::kept::KeptDocuments;
 
 /// How tabs are isolated from each other and from the daemon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -128,7 +130,7 @@ pub trait TabHost: Send + Sync {
     ///
     /// * The engine cannot load the document.
     fn load(&self, tab: &TabId, request: LoadRequest) -> Result<(), NativeError> {
-        self.load_begun(tab, request, None)
+        self.load_begun(tab, request, None, None)
     }
 
     /// Begins to load the document of `request`, whose source still comes, for `tab`: the
@@ -136,7 +138,9 @@ pub trait TabHost: Send + Sync {
     /// this host loads nothing before all of the source is there.
     fn begin(&self, tab: &TabId, request: &LoadRequest) -> Option<EarlyLoads>;
 
-    /// [`Self::load`] of a document that loads since its source came ([`Self::begin`]).
+    /// [`Self::load`] of a document that loads since its source came ([`Self::begin`]). The
+    /// document it replaces is kept as `keep`, if that is given and it can be, for
+    /// [`Self::come_back`].
     ///
     /// # Errors
     ///
@@ -146,7 +150,52 @@ pub trait TabHost: Send + Sync {
         tab: &TabId,
         request: LoadRequest,
         early: Option<EarlyPage>,
+        keep: Option<DocumentId>,
     ) -> Result<(), NativeError>;
+
+    /// Show the document again that `tab` left as `id`, as it was left. The one it replaces is
+    /// kept as `keep`, as in [`Self::load_begun`]. Returns whether `id` was still there; the tab
+    /// does not change else.
+    ///
+    /// # Errors
+    ///
+    /// * The engine has crashed.
+    fn come_back(
+        &self,
+        tab: &TabId,
+        id: DocumentId,
+        keep: Option<DocumentId>,
+    ) -> Result<bool, NativeError> {
+        let _ = (tab, id, keep);
+        Ok(false)
+    }
+
+    /// Let go of the documents kept for `tab`, except for those that `is_wanted`.
+    fn retain_kept(&self, tab: &TabId, is_wanted: &dyn Fn(DocumentId) -> bool) {
+        let _ = (tab, is_wanted);
+    }
+
+    /// Let go of the documents of all tabs that were left longer than `age` ago. Returns how many
+    /// are still kept.
+    fn forget_kept(&self, age: Duration) -> usize {
+        let _ = age;
+        0
+    }
+
+    /// The entries that `tab`'s document has in the session history, if they changed more than
+    /// `changes` times.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn history_since(&self, tab: &TabId, changes: u64) -> Result<Option<PageHistory>, NativeError>;
+
+    /// Go `delta` entries in the history of `tab`'s document itself.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn traverse(&self, tab: &TabId, delta: i32) -> Result<(), NativeError>;
 
     /// Lay `tab`'s document out for `viewport` and extract its semantic page.
     ///
@@ -319,14 +368,6 @@ pub trait TabHost: Send + Sync {
         size: PixelSize,
     ) -> Result<(u64, RasterImage), NativeError>;
 
-    /// The document's current URL (`location.href`), which scripts change
-    /// with the History API or fragment navigation.
-    ///
-    /// # Errors
-    ///
-    /// * The tab has no document, or the engine has crashed.
-    fn location(&self, tab: &TabId) -> Result<String, NativeError>;
-
     /// Tell `tab`'s scripts about a linked tab (its opener, a message from a tab it is
     /// linked with, or that one closed) and return what they requested in response.
     ///
@@ -375,7 +416,7 @@ pub trait TabHost: Send + Sync {
     fn tabs(&self) -> Vec<TabId>;
 }
 
-/// The host for an isolation mode.
+/// The host for an isolation mode, which keeps `kept_pages` documents for going back to them.
 ///
 /// # Errors
 ///
@@ -385,9 +426,13 @@ pub fn host_for(
     engine: HtmlEngine,
     policy: PagePolicy,
     consoles: ConsoleStore,
+    kept_pages: usize,
 ) -> Result<Arc<dyn TabHost>, NativeError> {
     match mode {
-        IsolationMode::Thread => Ok(Arc::new(ThreadTabHost::new(engine, policy, consoles))),
+        IsolationMode::Thread => {
+            let host = ThreadTabHost::new(engine, policy, consoles, kept_pages);
+            Ok(Arc::new(host))
+        }
         IsolationMode::Process => Err(NativeError::Unsupported(
             "process isolation is not implemented yet; use thread isolation".to_string(),
         )),
@@ -426,7 +471,7 @@ const MAX_REQUEST_WAIT: Duration = Duration::from_secs(10);
 const REQUEST_INTERVAL: Duration = Duration::from_millis(1);
 
 /// One tab's document.
-struct HostedTab {
+pub struct HostedTab {
     document: Document,
     ids: Mutex<TabIds>,
     /// Bumped whenever input, timers or edits changed the document, so
@@ -438,9 +483,39 @@ struct HostedTab {
     scripts: AtomicBool,
     /// Whether it was told that a script was kept from an address.
     told_refusal: AtomicBool,
+    /// Its URL when it was loaded.
+    url: String,
+    /// Whether its server allows to keep it.
+    is_storable: bool,
+}
+
+/// Whether a response with `headers` may be kept in any way.
+fn is_storable(headers: &[(String, String)]) -> bool {
+    !headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("cache-control")
+            && (value.split(',')).any(|directive| directive.trim().eq_ignore_ascii_case("no-store"))
+    })
 }
 
 impl HostedTab {
+    /// Whether the document may be shown again once another took its place: not one that its
+    /// server wants kept nowhere, as it may show what only a signed-in user should see.
+    pub const fn may_be_kept(&self) -> bool {
+        self.is_storable
+    }
+
+    /// Tells the document that another takes its place ([`Document::leave`]). Returns whether it
+    /// can be kept.
+    pub fn leave(&self, keep: bool) -> bool {
+        let can_be_kept = self.document.leave(keep).unwrap_or(false);
+        if can_be_kept {
+            (self.rasters.lock().unwrap_or_else(PoisonError::into_inner)).clear();
+            // (As of a hidden tab.)
+            let _ = self.document.offer_code();
+        }
+        can_be_kept
+    }
+
     /// How long until the document next needs a tick.
     fn next_wake(&self) -> Result<Option<Duration>, NativeError> {
         let wake = self
@@ -549,25 +624,44 @@ pub struct ThreadTabHost {
     policy: PagePolicy,
     consoles: ConsoleStore,
     tabs: Mutex<BTreeMap<TabId, Arc<HostedTab>>>,
+    kept: KeptDocuments,
 }
 
 impl std::fmt::Debug for ThreadTabHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ThreadTabHost")
             .field("tabs", &self.tabs())
+            .field("kept", &self.kept.len())
             .finish_non_exhaustive()
     }
 }
 
 impl ThreadTabHost {
     /// A host loading documents with `engine` under `policy`. What they log goes to `consoles`.
+    /// Of those that are not shown any more it keeps `kept_pages`, of all tabs together.
     #[must_use]
-    pub const fn new(engine: HtmlEngine, policy: PagePolicy, consoles: ConsoleStore) -> Self {
+    pub fn new(
+        engine: HtmlEngine,
+        policy: PagePolicy,
+        consoles: ConsoleStore,
+        kept_pages: usize,
+    ) -> Self {
         Self {
             engine,
             policy,
             consoles,
             tabs: Mutex::new(BTreeMap::new()),
+            kept: KeptDocuments::new(kept_pages),
+        }
+    }
+
+    /// `tab` shows `hosted` from now on. What it showed is left, and kept as `keep`.
+    fn show(&self, tab: &TabId, hosted: Arc<HostedTab>, keep: Option<DocumentId>) {
+        let mut tabs = self.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+        let left = tabs.insert(tab.clone(), hosted);
+        drop(tabs);
+        if let Some(left) = left {
+            self.kept.leave(tab, left, keep);
         }
     }
 
@@ -703,9 +797,11 @@ impl TabHost for ThreadTabHost {
         tab: &TabId,
         request: LoadRequest,
         early: Option<EarlyPage>,
+        keep: Option<DocumentId>,
     ) -> Result<(), NativeError> {
         profiling::scope!("native_load");
         let viewport = request.viewport;
+        let is_storable = is_storable(&request.headers);
         let console = self.consoles.tab(tab);
         (console.lock().unwrap_or_else(PoisonError::into_inner)).navigated(&request.url);
         let document = match early {
@@ -730,13 +826,50 @@ impl TabHost for ThreadTabHost {
             rasters: Mutex::new(BTreeMap::new()),
             scripts: AtomicBool::new(scripts),
             told_refusal: AtomicBool::new(false),
+            url: request.url,
+            is_storable,
         });
-        // The previous document (and its worker) is dropped here.
-        self.tabs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(tab.clone(), hosted);
+        self.show(tab, hosted, keep);
         Ok(())
+    }
+
+    fn come_back(
+        &self,
+        tab: &TabId,
+        id: DocumentId,
+        keep: Option<DocumentId>,
+    ) -> Result<bool, NativeError> {
+        profiling::scope!("native_come_back");
+        let Some(hosted) = self.kept.take(tab, id) else {
+            return Ok(false);
+        };
+        // (What it asked for as it was left is nobody's any more.)
+        (hosted.document.take_activations()).map_err(|error| engine_error(&error))?;
+        let console = self.consoles.tab(tab);
+        (console.lock().unwrap_or_else(PoisonError::into_inner)).navigated(&hosted.url);
+        (hosted.document.come_back()).map_err(|error| engine_error(&error))?;
+        self.show(tab, hosted, keep);
+        Ok(true)
+    }
+
+    fn retain_kept(&self, tab: &TabId, is_wanted: &dyn Fn(DocumentId) -> bool) {
+        self.kept.retain(tab, is_wanted);
+    }
+
+    fn forget_kept(&self, age: Duration) -> usize {
+        self.kept.forget_older(age);
+        self.kept.len()
+    }
+
+    fn history_since(&self, tab: &TabId, changes: u64) -> Result<Option<PageHistory>, NativeError> {
+        let hosted = self.tab(tab)?;
+        (hosted.document.history_since(changes)).map_err(|error| engine_error(&error))
+    }
+
+    fn traverse(&self, tab: &TabId, delta: i32) -> Result<(), NativeError> {
+        let hosted = self.tab(tab)?;
+        hosted.revision.fetch_add(1, Ordering::Relaxed);
+        (hosted.document.traverse(delta)).map_err(|error| engine_error(&error))
     }
 
     fn extract(
@@ -1005,14 +1138,6 @@ impl TabHost for ThreadTabHost {
         hosted
             .document
             .take_activations()
-            .map_err(|error| engine_error(&error))
-    }
-
-    fn location(&self, tab: &TabId) -> Result<String, NativeError> {
-        let hosted = self.tab(tab)?;
-        hosted
-            .document
-            .location()
             .map_err(|error| engine_error(&error))
     }
 

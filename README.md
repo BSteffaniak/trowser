@@ -117,6 +117,7 @@ script_turn_ms = 10000 # CPU per script turn; an unresponsive script is interrup
 script_code_cache_mb = 192 # compiled scripts shared by all tabs (bmux_js); 0 turns it off
 http_cache_mb = 64        # downloads of native pages, in memory, kept apart by site; 0 turns it off
 http_disk_cache_mb = 320  # the same in files, for the next start; 0: in memory only
+kept_pages = 4            # pages kept for Back and Forward, each as large as an open one; 0: load again
 ```
 
 Scripts of pages from the internet cannot ask programs on your computer

@@ -423,6 +423,8 @@ pub struct TrowserServer {
     arrivals: settle::Arrivals,
     /// Tells pages that just loaded that a client has seen how they look.
     looks: settle::Arrivals,
+    /// Whether pages that were kept for long are being looked for.
+    forgetting: Arc<std::sync::atomic::AtomicBool>,
     /// Ends the wait for a page that settles when its tab closes.
     closing: settle::Closing,
     /// What the pages of each tab logged. (Only in memory: pages log private things.)
@@ -449,6 +451,7 @@ impl TrowserServer {
             ticker: Arc::default(),
             arrivals: settle::Arrivals::default(),
             looks: settle::Arrivals::default(),
+            forgetting: Arc::default(),
             closing: settle::Closing::default(),
             consoles: ConsoleStore::default(),
         }
@@ -1521,7 +1524,8 @@ impl TrowserServer {
             return;
         }
 
-        self.close_engine_tabs(&tabs_to_sleep).await;
+        self.end_engine_tabs(&tabs_to_sleep, NativeBrowser::sleep_tab)
+            .await;
 
         let mut state = self.state.lock().await;
         let active_tab = state.active_tab.clone();
@@ -1863,6 +1867,12 @@ impl TrowserServer {
 
     /// Close tabs on whichever backend holds them.
     async fn close_engine_tabs(&self, tab_ids: &[TabId]) {
+        self.end_engine_tabs(tab_ids, NativeBrowser::close_tab)
+            .await;
+    }
+
+    /// Ends the pages of tabs on whichever backend holds them; native ones with `end`.
+    async fn end_engine_tabs(&self, tab_ids: &[TabId], end: fn(&NativeBrowser, &TabId) -> bool) {
         {
             let mut browser = self.browser.lock().await;
             if let Some(browser) = browser.as_mut() {
@@ -1874,7 +1884,7 @@ impl TrowserServer {
         let native = self.native.lock().await.clone();
         if let Some(native) = native {
             for tab_id in tab_ids {
-                native.close_tab(tab_id);
+                end(&native, tab_id);
             }
         }
         let mut state = self.state.lock().await;
@@ -1911,9 +1921,10 @@ impl TrowserServer {
                 drop(state);
                 url.ok_or_else(|| TabError::Other(format!("unknown tab {}", tab_id.as_str())))?
             };
-            let page = self
-                .native_load(tab_id, &url, HistoryMode::Push, viewport)
-                .await?;
+            let history = native
+                .current_url(tab_id)
+                .map_or(HistoryMode::Push, |_| HistoryMode::Replace);
+            let page = self.native_load(tab_id, &url, history, viewport).await?;
             self.store_page_state(tab_id.clone(), page).await;
         }
         Ok(native)
@@ -1948,13 +1959,21 @@ impl TrowserServer {
         Ok(page)
     }
 
-    async fn native_traverse(
+    /// Goes `delta` entries in the history of `tab_id`: in its page, or to one that is kept, else
+    /// it loads what was there.
+    pub(crate) async fn native_traverse(
         &self,
         tab_id: &TabId,
         delta: isize,
         viewport: Option<SemanticViewport>,
     ) -> TabResult<SemanticPage> {
         let native = self.native_browser().await?;
+        let (engine, tab) = (Arc::clone(&native), tab_id.clone());
+        let there = run_blocking(move || engine.traverse(&tab, delta, viewport)).await?;
+        if let Some(page) = there {
+            self.finish_page(tab_id, native).await;
+            return Ok(page);
+        }
         let (index, url) = native
             .history_entry(tab_id, delta)
             .ok_or(TabError::Cdp(CdpError::NavigationHistory))?;
@@ -1985,6 +2004,7 @@ impl TrowserServer {
                 IsolationConfig::Process => IsolationMode::Process,
             },
             page_memory_bytes: resources.page_memory_mb.saturating_mul(MIB),
+            kept_pages: resources.kept_pages,
             http_cache_bytes: resources.http_cache_mb.saturating_mul(MIB),
             http_cache_files: match self.config.browser.profile.as_str() {
                 "temporary" | "private" => None,

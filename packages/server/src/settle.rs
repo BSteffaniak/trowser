@@ -172,10 +172,38 @@ impl<'a> SettlingTab<'a> {
     }
 }
 
+/// How long a page is kept for going back to it.
+const KEPT_TIME: Duration = Duration::from_mins(10);
+
 impl TrowserServer {
+    /// Has the pages that `native` keeps for going back go once they were kept for long.
+    fn forget_kept_pages(&self, native: &Arc<NativeBrowser>) {
+        if self.config.resources.kept_pages == 0
+            || self
+                .forgetting
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        let (server, native) = (self.clone(), Arc::clone(native));
+        self.lifecycle.spawn(async move {
+            loop {
+                tokio::time::sleep(KEPT_TIME / 10).await;
+                let engine = Arc::clone(&native);
+                let left = run_blocking(move || Ok(engine.forget_kept_pages(KEPT_TIME))).await;
+                if left.is_ok_and(|left| left > 0) {
+                    continue;
+                }
+                break;
+            }
+            (server.forgetting).store(false, std::sync::atomic::Ordering::Relaxed);
+        });
+    }
+
     /// Has the page `tab` just loaded in `native` go on with what still loads (its scripts,
     /// and stylesheets and images that took long), whether or not a client looks at it.
     pub(crate) async fn finish_page(&self, tab: &TabId, native: Arc<NativeBrowser>) {
+        self.forget_kept_pages(&native);
         let load = {
             let mut state = self.state.lock().await;
             let load = state.next_activity_seq();

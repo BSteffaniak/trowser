@@ -85,7 +85,7 @@ fn timer_navigations_come_back_as_activations() {
     let outcome = native.tick(&tab).expect("tick");
     assert!(
         outcome.activations.iter().any(
-            |activation| matches!(activation, Activation::Navigate { href } if href.ends_with("/next.html"))
+            |activation| matches!(activation, Activation::Navigate { href, .. } if href.ends_with("/next.html"))
         ),
         "{:?}",
         outcome.activations

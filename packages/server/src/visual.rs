@@ -120,7 +120,9 @@ pub struct RevealMatch {
 #[derive(Debug)]
 enum Navigation {
     /// A link or script navigation.
-    Url(String),
+    Url(String, HistoryMode),
+    /// So many entries in the history, as a script asked.
+    Traverse(isize),
     /// A form submission.
     Form(FormSubmission),
 }
@@ -348,12 +350,23 @@ impl TrowserServer {
                 break;
             }
             match activation {
-                Activation::Link { href, .. } | Activation::Navigate { href } => {
-                    if let Some(fragment) = same_document_fragment(current, &href) {
-                        result.reveal = self.visual_anchor(tab_id, fragment).await;
+                Activation::Traverse { delta } => {
+                    target = isize::try_from(delta).ok().map(Navigation::Traverse);
+                }
+                Activation::Link { href, .. } => {
+                    target = self
+                        .visual_link(tab_id, current, href, HistoryMode::Push, result)
+                        .await;
+                }
+                Activation::Navigate { href, replace } => {
+                    let history = if replace {
+                        HistoryMode::Replace
                     } else {
-                        target = Some(Navigation::Url(href));
-                    }
+                        HistoryMode::Push
+                    };
+                    target = self
+                        .visual_link(tab_id, current, href, history, result)
+                        .await;
                 }
                 Activation::Submit {
                     form,
@@ -412,7 +425,23 @@ impl TrowserServer {
         target
     }
 
-    /// Navigate the tab to `navigation`, adding a history entry.
+    /// Where `href` leads from the document at `current`: a fragment of it scrolls there.
+    async fn visual_link(
+        &self,
+        tab_id: &TabId,
+        current: &str,
+        href: String,
+        history: HistoryMode,
+        result: &mut InputResult,
+    ) -> Option<Navigation> {
+        let Some(fragment) = same_document_fragment(current, &href) else {
+            return Some(Navigation::Url(href, history));
+        };
+        result.reveal = self.visual_anchor(tab_id, fragment).await;
+        None
+    }
+
+    /// Navigate the tab to `navigation`.
     async fn visual_navigate(
         &self,
         tab_id: &TabId,
@@ -422,10 +451,10 @@ impl TrowserServer {
     ) {
         let viewport = Some(viewport.semantic_viewport());
         let loaded = match &navigation {
-            Navigation::Url(url) => {
-                self.native_load(tab_id, url, HistoryMode::Push, viewport)
-                    .await
+            Navigation::Url(url, history) => {
+                self.native_load(tab_id, url, *history, viewport).await
             }
+            Navigation::Traverse(delta) => self.native_traverse(tab_id, *delta, viewport).await,
             Navigation::Form(submission) => self.native_submit(tab_id, submission, viewport).await,
         };
         match loaded {
@@ -437,7 +466,8 @@ impl TrowserServer {
             }
             Err(error) => {
                 result.notice = Some(match navigation {
-                    Navigation::Url(url) => format!("could not open {url}: {error}"),
+                    Navigation::Url(url, _) => format!("could not open {url}: {error}"),
+                    Navigation::Traverse(_) => format!("could not go there: {error}"),
                     Navigation::Form(submission) => {
                         format!("could not submit to {}: {error}", submission.action)
                     }
