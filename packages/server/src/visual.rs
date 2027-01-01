@@ -298,6 +298,12 @@ impl TrowserServer {
                 return self.visual_update(&tab_id, viewport, base, result).await;
             }
             let current = native.current_url(&tab_id).unwrap_or_default();
+            // (Pointers are where they are in the view.)
+            if let Some(row) = viewport.scroll_row {
+                let (native, tab) = (Arc::clone(&native), tab_id.clone());
+                let rows = row..row.saturating_add(u32::from(viewport.height_cells));
+                run_blocking(move || native.set_root_window(&tab, Some(rows))).await?;
+            }
             let mut target = None;
             let mut changed = false;
             for event in events {
@@ -505,31 +511,24 @@ impl TrowserServer {
     ) -> TabResult<VisualUpdate> {
         let native = self.native_awake(tab_id, None).await?;
         // (A view that is not where the page that was left was has been scrolled since.)
-        let scroll_row = viewport.scroll_row.filter(|_| !result.navigated);
+        let scroll_row = (viewport.scroll_row).map(|row| if result.navigated { 0 } else { row });
         let begun = (self.state.lock().await).begin_frame_of(tab_id, scroll_row);
         let (generation, is_first, show_at) = begun;
         // Catch up on timers due since the last tick, then lay out.
         let find = result.find.clone().filter(|query| !query.is_empty());
-        let (tick, snapshot, moved, found) = {
+        let LaidOut {
+            tick,
+            snapshot,
+            moved,
+            found,
+            reveal,
+        } = {
             let (native, tab) = (Arc::clone(&native), tab_id.clone());
-            let (cols, rows) = (viewport.width_cells, viewport.height_cells);
-            run_blocking(move || {
-                let tick = catch_up(&native, &tab, is_first)?;
-                // A single-page app may have moved to a new URL in place.
-                let moved = native.sync_script_location(&tab)?;
-                // Only the root content around the client's view.
-                native.set_root_window(
-                    &tab,
-                    scroll_row
-                        .map(|row| row..show_at.unwrap_or(row).saturating_add(u32::from(rows))),
-                )?;
-                let snapshot = native.visual_layout(&tab, cols, rows)?;
-                // Matches anywhere in the document, inside scroll panes too.
-                let found =
-                    find.map_or_else(|| Ok(Vec::new()), |query| native.find(&tab, &query))?;
-                Ok((tick, snapshot, moved, found))
-            })
-            .await?
+            // Only the root content around the client's view.
+            let rows = scroll_row.map(|row| {
+                row..(show_at.unwrap_or(row)).saturating_add(u32::from(viewport.height_cells))
+            });
+            run_blocking(move || lay_out(&native, &tab, viewport, rows, is_first, find)).await?
         };
         self.looks.announce();
         let snapshot = Arc::new(snapshot);
@@ -542,7 +541,7 @@ impl TrowserServer {
         let left = show_at.and_then(|row| {
             state.show_where_left(tab_id, row, snapshot.rows, viewport.height_cells)
         });
-        result.reveal = result.reveal.or(left);
+        result.reveal = result.reveal.or(reveal).or(left);
         // A layout that stopped below the view goes on at the next frame.
         let next_wake = (snapshot.pending.then_some(Duration::ZERO)).or(tick.next_wake);
         let wake_ms = settle_wake(&state, tab_id, next_wake, tick.network);
@@ -828,6 +827,43 @@ impl TrowserServer {
                 .await;
         }
     }
+}
+
+/// A tab laid out for a frame.
+struct LaidOut {
+    tick: TickOutcome,
+    snapshot: LayoutSnapshot,
+    /// Where a single-page app moved to in place.
+    moved: Option<String>,
+    /// The matches of what the client looks for.
+    found: Vec<trowser_browser_native::DocumentMatch>,
+    /// What scripts scrolled to.
+    reveal: Option<CellRect>,
+}
+
+/// Runs what `tab` has due, then lays it out with the root content of `rows` only.
+fn lay_out(
+    native: &NativeBrowser,
+    tab: &TabId,
+    viewport: ViewportHint,
+    rows: Option<std::ops::Range<u32>>,
+    is_first: bool,
+    find: Option<String>,
+) -> Result<LaidOut, trowser_browser_native::NativeError> {
+    let tick = catch_up(native, tab, is_first)?;
+    let moved = native.sync_script_location(tab)?;
+    native.set_root_window(tab, rows)?;
+    let snapshot = native.visual_layout(tab, viewport.width_cells, viewport.height_cells)?;
+    // Matches anywhere in the document, inside scroll panes too.
+    let found = find.map_or_else(|| Ok(Vec::new()), |query| native.find(tab, &query))?;
+    let reveal = native.take_reveal(tab)?;
+    Ok(LaidOut {
+        tick,
+        snapshot,
+        moved,
+        found,
+        reveal,
+    })
 }
 
 /// Runs what `tab` has due before a frame. But a page that still loads is shown (`is_first`)
@@ -2150,6 +2186,71 @@ mod native_tests {
     }
 
     /// Going back and loading a page again show it where it was left.
+    #[tokio::test]
+    async fn pages_see_the_view_scroll_and_can_scroll_it() {
+        let body = format!(
+            "<p id=at>none</p>{}<p id=low>low</p>{}<script>
+            const at = document.getElementById('at');
+            let seen = false;
+            const tell = () => {{ at.textContent = `at ${{scrollY > 0}} ${{seen}}`; }};
+            addEventListener('scroll', tell);
+            new IntersectionObserver(([entry]) => {{ seen = entry.isIntersecting; tell(); }})
+                .observe(document.getElementById('low'));
+            addEventListener('click', () => scrollTo(0, 0));</script>",
+            "<p>A paragraph.</p>".repeat(100),
+            "<p>A paragraph.</p>".repeat(100),
+        );
+        let (server, dir) = native_server("view-scroll", &body, true).await;
+        let at = |row| ViewportHint {
+            scroll_row: Some(row),
+            ..ViewportHint::from_terminal_cells(60, 10)
+        };
+        let show = async |row, text: &'static str| {
+            for _ in 0..200 {
+                let request = Request::VisualSnapshot {
+                    viewport: at(row),
+                    base: None,
+                    find: None,
+                    images: None,
+                };
+                visual(&server, request).await;
+                let whole = server.native_browser().await.unwrap();
+                let tab = server.state.lock().await.active_tab.clone().unwrap();
+                let found = crate::run_blocking(move || whole.find(&tab, text))
+                    .await
+                    .unwrap();
+                if !found.is_empty() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            panic!("no {text} at {row}");
+        };
+        show(0, "at false false").await;
+        show(30, "at true false").await;
+        let low = {
+            let native = server.native_browser().await.unwrap();
+            let tab = server.state.lock().await.active_tab.clone().unwrap();
+            let found = crate::run_blocking(move || native.scroll_to_anchor(&tab, "low"));
+            found.await.unwrap().expect("the element").row
+        };
+        show(low - 5, "at true true").await;
+        let click = Request::VisualInput {
+            viewport: at(low - 5),
+            events: vec![InputEvent::Click {
+                point: CellPoint::new(1, low),
+            }],
+            base: None,
+            find: None,
+            images: None,
+        };
+        let update = visual(&server, click).await;
+        assert_eq!(update.reveal.map(|rect| rect.row), Some(0));
+        show(0, "at false false").await;
+        drop(server);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn a_page_is_shown_where_it_was_left() {
         for kept_pages in [4, 0] {

@@ -156,6 +156,9 @@ pub struct VisualSync {
     pub in_flight: bool,
     /// Input typed while a request was in flight, sent next in order.
     pub pending: Vec<InputEvent>,
+    /// The document row at the top of the view that the daemon was told last: pages hear that
+    /// they are scrolled, and load what comes into view.
+    pub told_row: Option<u32>,
     /// A fresh layout is wanted once the in-flight request finishes.
     pub refresh: bool,
     /// Visual-mode input may have changed the document since the semantic

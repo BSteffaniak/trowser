@@ -1645,8 +1645,13 @@ impl BrowserProgram {
     pub(crate) fn client_view(&self) -> ClientView {
         ClientView {
             size: self.terminal_size,
-            scroll_row: self.visual.as_ref().map(|visual| visual.state.scroll_row),
+            scroll_row: (self.render_mode == RenderMode::Visual).then(|| self.view_row()),
         }
+    }
+
+    /// The document row at the top of the page in visual mode: the first, for a new one.
+    fn view_row(&self) -> u32 {
+        (self.visual.as_ref()).map_or(0, |visual| visual.state.scroll_row)
     }
 
     fn action(&mut self, action: BrowserAction) -> Update<BrowserMessage> {
@@ -1769,7 +1774,7 @@ impl BrowserProgram {
             cols: content.width.max(1),
             rows: content.height.max(1),
             base: self.visual.as_ref().map(|visual| visual.base.clone()),
-            scroll_row: self.visual.as_ref().map(|visual| visual.state.scroll_row),
+            scroll_row: Some(self.view_row()),
             find,
             images,
         };
@@ -1779,6 +1784,7 @@ impl BrowserProgram {
         };
         self.sync.generation = self.sync.generation.saturating_add(1);
         self.sync.in_flight = true;
+        self.sync.told_row = Some(self.view_row());
         self.sync.refresh = false;
         draw.with_command(effect(action, self.sync.generation, self.client_view()))
     }
@@ -1845,7 +1851,7 @@ impl BrowserProgram {
         if self.sync.refresh {
             return self.visual_request(VisualRequest::Snapshot);
         }
-        if self.wants_rasters() {
+        if self.wants_rasters() || self.has_scrolled() {
             return self.visual_request(VisualRequest::Snapshot);
         }
         let redraw = if before.is_some() && before == self.visual_view() {
@@ -1921,10 +1927,15 @@ impl BrowserProgram {
     /// After scrolling the visual page: ask for the pixels of islands that
     /// came into view.
     fn fetch_rasters_after(&mut self, update: Update<BrowserMessage>) -> Update<BrowserMessage> {
-        if self.wants_rasters() || self.wants_window() {
+        if self.wants_rasters() || self.wants_window() || self.has_scrolled() {
             return self.visual_request(VisualRequest::Snapshot);
         }
         update
+    }
+
+    /// Whether the view scrolled since the daemon was told where it is.
+    fn has_scrolled(&self) -> bool {
+        self.sync.told_row.is_some_and(|row| row != self.view_row())
     }
 
     /// Whether the view scrolled near the edge of the root content rows the
@@ -3261,12 +3272,25 @@ mod tests {
         let body = program.layout().body;
         assert_eq!(row_text(&buffer, body.y), "visual row 0");
 
-        // Scrolling is local.
+        // Scrolling is local. The page hears of it, which the view does not wait for: one request
+        // at a time, the next with where the view is by then.
         let before = recorded.lock().unwrap().len();
-        key(&mut program, KeyCode::Char('j'));
-        let buffer = paint(&mut program);
-        assert_eq!(row_text(&buffer, body.y), "visual row 1");
-        assert_eq!(recorded.lock().unwrap().len(), before);
+        for row in 1..4 {
+            key(&mut program, KeyCode::Char('j'));
+            let buffer = paint(&mut program);
+            assert_eq!(row_text(&buffer, body.y), format!("visual row {row}"));
+            assert_eq!(recorded.lock().unwrap().len(), before + 1);
+        }
+        assert_eq!(last_visual(&recorded), Some(VisualRequest::Snapshot));
+        for generation in 2..4 {
+            load_visual(&mut program, visual_snapshot(40), generation);
+            assert_eq!(recorded.lock().unwrap().len(), before + 2);
+        }
+        key(&mut program, KeyCode::Char('k'));
+        key(&mut program, KeyCode::Char('k'));
+        for generation in 4..6 {
+            load_visual(&mut program, visual_snapshot(40), generation);
+        }
 
         // Tab asks the document for the next focus target (it may be anywhere
         // on the page); once focus lands on the text field, keys type into it,

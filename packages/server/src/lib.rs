@@ -365,6 +365,8 @@ struct ServerState {
     /// The row at which the view of a page starts that a tab came back to, until a client was
     /// told.
     show_at: BTreeMap<TabId, u32>,
+    /// Whether the client that had a page load last shows pages in a view that scrolls.
+    is_viewed: bool,
     /// Until when each tab keeps being polled after visual input, so work the
     /// input started without a timer (a script's `fetch`, say) is ticked and
     /// shown.
@@ -502,8 +504,11 @@ impl TrowserServer {
     }
 
     async fn handle_request(&self, request: Request) -> Response {
-        if let Some(row) = left_at(&request) {
-            self.note_scroll(row).await;
+        if let Some((viewport, is_of_page)) = client_view(&request) {
+            self.state.lock().await.is_viewed = viewport.scroll_row.is_some();
+            if let Some(row) = viewport.scroll_row.filter(|_| is_of_page) {
+                self.note_scroll(row).await;
+            }
         }
         self.answer(request).await
     }
@@ -1957,10 +1962,15 @@ impl TrowserServer {
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> TabResult<SemanticPage> {
-        self.state.lock().await.show_at.remove(tab_id);
+        let is_viewed = {
+            let mut state = self.state.lock().await;
+            state.show_at.remove(tab_id);
+            state.is_viewed
+        };
         // (Taken before the fetch: a tab that is closed is not among the loading ones any more.)
         let closed = self.loading_closed(tab_id).await;
         let native = self.native_browser().await?;
+        native.set_viewed(tab_id, is_viewed);
         let (document, early) = native.fetch_for(tab_id, url).await?;
         let (tab, engine) = (tab_id.clone(), Arc::clone(&native));
         let page = run_blocking(move || {
@@ -2231,9 +2241,18 @@ impl TrowserServer {
     }
 }
 
-/// Where the client's view of the page is that `request` leaves, or loads again.
-const fn left_at(request: &Request) -> Option<u32> {
+/// What the client that sends `request`, which may have a page load, shows pages in; and whether
+/// the request is about the page it shows.
+const fn client_view(request: &Request) -> Option<(ViewportHint, bool)> {
     match request {
+        Request::Open {
+            viewport: Some(viewport),
+            ..
+        }
+        | Request::Navigate {
+            viewport: Some(viewport),
+            ..
+        } => Some((*viewport, false)),
         Request::NavigateActive {
             viewport: Some(viewport),
             ..
@@ -2256,7 +2275,7 @@ const fn left_at(request: &Request) -> Option<u32> {
             viewport: Some(viewport),
         }
         | Request::VisualSnapshot { viewport, .. }
-        | Request::VisualInput { viewport, .. } => viewport.scroll_row,
+        | Request::VisualInput { viewport, .. } => Some((*viewport, true)),
         _ => None,
     }
 }

@@ -40,7 +40,7 @@
 //! browser, at most [`NativeBackendConfig::http_cache_bytes`]. No browser
 //! process is started.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -291,6 +291,8 @@ pub struct NativeBrowser {
     consoles: ConsoleStore,
     history: Mutex<BTreeMap<TabId, History>>,
     next_document: AtomicU64,
+    /// The tabs whose pages are shown in a view that scrolls.
+    viewed: Mutex<BTreeSet<TabId>>,
 }
 
 impl std::fmt::Debug for NativeBrowser {
@@ -394,6 +396,7 @@ impl NativeBrowser {
             consoles: config.consoles.clone(),
             history: Mutex::new(BTreeMap::new()),
             next_document: AtomicU64::new(0),
+            viewed: Mutex::default(),
         })
     }
 
@@ -498,12 +501,16 @@ impl NativeBrowser {
         history: HistoryMode,
         viewport: Option<SemanticViewport>,
     ) -> Result<(), NativeError> {
+        let request = LoadRequest {
+            is_viewed: self.viewed().contains(tab),
+            ..load_request(document, viewport)
+        };
         // (A page that is loaded again is not come back to as it was before.)
         let keep = match history {
             HistoryMode::Push | HistoryMode::Traverse(_) => self.left_document(tab),
             HistoryMode::Replace => None,
         };
-        (self.host).load_begun(tab, load_request(document, viewport), early, keep)?;
+        (self.host).load_begun(tab, request, early, keep)?;
         let id = self.next_document.fetch_add(1, Ordering::Relaxed);
         self.change_history(tab, |entries| entries.record(&document.url, id, history));
         Ok(())
@@ -660,6 +667,21 @@ impl NativeBrowser {
         self.commit(tab, &document, HistoryMode::Push, viewport)
     }
 
+    /// Whether the pages that `tab` loads from now on are shown in a view that scrolls, of the
+    /// height of the viewport they are committed for, or read as a whole (unless said, they are).
+    pub fn set_viewed(&self, tab: &TabId, is_viewed: bool) {
+        let mut viewed = self.viewed();
+        if is_viewed {
+            viewed.insert(tab.clone());
+        } else {
+            viewed.remove(tab);
+        }
+    }
+
+    fn viewed(&self) -> MutexGuard<'_, BTreeSet<TabId>> {
+        self.viewed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The current URL of `tab`.
     #[must_use]
     pub fn current_url(&self, tab: &TabId) -> Option<String> {
@@ -783,6 +805,7 @@ fn load_request(document: &FetchedDocument, viewport: Option<SemanticViewport>) 
         status: document.status,
         address: document.address,
         viewport,
+        is_viewed: false,
     }
 }
 
@@ -830,6 +853,20 @@ impl NativeBrowser {
                 text: text.to_string(),
             },
         )
+    }
+
+    /// What `tab`'s scripts asked to show since the last call, outside of input events
+    /// (`window.scrollTo`, say): cells of the document for the view to scroll to. Blocks on the
+    /// document worker.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    pub fn take_reveal(
+        &self,
+        tab: &TabId,
+    ) -> Result<Option<bmux_html::models::CellRect>, NativeError> {
+        self.host.take_reveal(tab)
     }
 
     /// Lay `tab`'s document out on a `cols` x `rows` cell viewport for visual
@@ -1090,6 +1127,7 @@ impl NativeBrowser {
     /// Drop `tab`'s document and history. Returns whether it had a document.
     pub fn close_tab(&self, tab: &TabId) -> bool {
         self.history().remove(tab);
+        self.viewed().remove(tab);
         self.sleep_tab(tab)
     }
 

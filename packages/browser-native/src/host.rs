@@ -62,6 +62,9 @@ pub struct LoadRequest {
     /// What it will be shown in, if that is known: its scripts see it, and what can be done
     /// before its stylesheets are all there is done for it.
     pub viewport: Option<SemanticViewport>,
+    /// Whether the viewport shows a part of it that scrolls: pages load what is in view first then,
+    /// and the rest once it comes near. Else someone reads all of it.
+    pub is_viewed: bool,
 }
 
 /// A change made to a hosted document on the user's behalf.
@@ -301,6 +304,14 @@ pub trait TabHost: Send + Sync {
         tab: &TabId,
         fragment: &str,
     ) -> Result<Option<CellRect>, NativeError>;
+
+    /// What `tab`'s scripts asked to show outside [`Self::dispatch`] (`window.scrollTo`, say),
+    /// since the last call.
+    ///
+    /// # Errors
+    ///
+    /// * The tab has no document, or the engine has crashed.
+    fn take_reveal(&self, tab: &TabId) -> Result<Option<CellRect>, NativeError>;
 
     /// Lay out and list only the root content on document rows `rows` of
     /// `tab`'s document (what the view shows; see
@@ -817,7 +828,7 @@ impl TabHost for ThreadTabHost {
         };
         let document = document.map_err(|error| engine_error(&error))?;
         let scripts = document
-            .start(engine_viewport(viewport))
+            .start(engine_viewport(viewport), request.is_viewed.then_some(0))
             .map_err(|error| engine_error(&error))?;
         let hosted = Arc::new(HostedTab {
             document,
@@ -1035,6 +1046,11 @@ impl TabHost for ThreadTabHost {
             .document
             .scroll_to_anchor(fragment)
             .map_err(|error| engine_error(&error))
+    }
+
+    fn take_reveal(&self, tab: &TabId) -> Result<Option<CellRect>, NativeError> {
+        let hosted = self.tab(tab)?;
+        (hosted.document.take_reveal()).map_err(|error| engine_error(&error))
     }
 
     fn set_root_window(

@@ -317,6 +317,9 @@ impl TrowserServer {
             Some((TabEngine::Native, _)) => {}
         }
         let native = self.native_awake(tab, None).await?;
+        // (It is read as a whole: what loads once it is in view does now.)
+        let (engine, read) = (Arc::clone(&native), tab.clone());
+        run_blocking(move || engine.set_root_window(&read, None)).await?;
         self.loaded(tab, OPEN_TIMEOUT).await;
         let settled = tokio::time::timeout(SETTLE_LIMIT, async {
             let mut settling = SettlingTab::new(self, native, tab, max_wait).await?;
