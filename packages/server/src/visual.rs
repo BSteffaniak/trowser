@@ -503,6 +503,7 @@ impl TrowserServer {
             })
             .await?
         };
+        self.looks.announce();
         let snapshot = Arc::new(snapshot);
         let matches = found.into_iter().map(visual_match).collect();
         let rasters = match result.images.take() {

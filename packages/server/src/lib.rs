@@ -421,6 +421,8 @@ pub struct TrowserServer {
     ticker: Arc<visual::VisualTicker>,
     /// Tells pages that load or settle what came from the network.
     arrivals: settle::Arrivals,
+    /// Tells pages that just loaded that a client has seen how they look.
+    looks: settle::Arrivals,
     /// Ends the wait for a page that settles when its tab closes.
     closing: settle::Closing,
     /// What the pages of each tab logged. (Only in memory: pages log private things.)
@@ -446,6 +448,7 @@ impl TrowserServer {
             session_file: SessionFile::default(),
             ticker: Arc::default(),
             arrivals: settle::Arrivals::default(),
+            looks: settle::Arrivals::default(),
             closing: settle::Closing::default(),
             consoles: ConsoleStore::default(),
         }

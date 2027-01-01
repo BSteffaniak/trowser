@@ -36,8 +36,8 @@ const EMPTY_PAGE_WAIT: Duration = Duration::from_secs(1);
 /// The time between two looks at a page that loads, when nothing comes for it.
 const LOAD_INTERVAL: Duration = Duration::from_millis(20);
 
-/// How long a page that has just loaded leaves its scripts for a client to ask how it looks,
-/// which one that shows it does at once. A long script would keep it waiting.
+/// How long a page that has just loaded leaves its scripts at most for a client to ask how it
+/// looks, which one that shows it does at once. A long script would keep it waiting.
 const FIRST_LOOK_WAIT: Duration = Duration::from_millis(20);
 
 /// The time between two reads of a page that is empty while it loads.
@@ -61,7 +61,8 @@ impl Closing {
     }
 }
 
-/// Tells those that wait for pages that something came from the network, for any of them.
+/// Tells those that wait for pages that something happened for any of them: it came from the
+/// network, or a client has seen one.
 #[derive(Debug, Clone)]
 pub struct Arrivals(watch::Sender<u64>);
 
@@ -72,7 +73,7 @@ impl Default for Arrivals {
 }
 
 impl Arrivals {
-    /// Something came, or a page is done with its load.
+    /// It happened (also when a page is done with its load).
     pub fn announce(&self) {
         self.0.send_modify(|count| *count = count.wrapping_add(1));
     }
@@ -182,9 +183,10 @@ impl TrowserServer {
             load
         };
         let (server, tab) = (self.clone(), tab.clone());
+        let mut looks = self.looks.listen();
         self.lifecycle.spawn(async move {
             let until = Instant::now() + OPEN_TIMEOUT;
-            tokio::time::sleep(FIRST_LOOK_WAIT).await;
+            wait_or_arrival(FIRST_LOOK_WAIT, &mut looks).await;
             while Instant::now() < until && server.is_finishing(&tab, load).await {
                 match server.load_step(&native, &tab).await {
                     Ok(LoadStep::Ran) => {}
@@ -239,6 +241,8 @@ impl TrowserServer {
 
     pub(crate) async fn handle_settle(&self, tab: Option<TabId>, max_wait_ms: u32) -> Response {
         let started = Instant::now();
+        // Whoever wants the page settled does not ask how it looks before.
+        self.looks.announce();
         // (Before the look at the tab, so no closing goes unnoticed.)
         let closing = self.closing.0.subscribe();
         let active = match tab {
