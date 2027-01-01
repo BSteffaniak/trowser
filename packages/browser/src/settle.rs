@@ -18,6 +18,10 @@ const QUIET: Duration = Duration::from_millis(200);
 /// The shortest wait between two runs of a page's work, about a frame.
 const FRAME: Duration = Duration::from_millis(16);
 
+/// The same for a page that says itself when its next frame is due: no longer than browsers
+/// make a chain of timers wait.
+const TURN: Duration = Duration::from_millis(4);
+
 /// The most one run of a page's work counts against the bound: a slow `fetch` in it does not
 /// use up the time for rendering what it fetched.
 const RUN_CHARGE: Duration = Duration::from_millis(50);
@@ -45,6 +49,8 @@ pub struct Settling {
     quiet: Duration,
     ran: bool,
     loading: bool,
+    /// The shortest wait between two runs.
+    gap: Duration,
 }
 
 impl Settling {
@@ -56,6 +62,17 @@ impl Settling {
             quiet: Duration::ZERO,
             ran: false,
             loading: false,
+            gap: FRAME,
+        }
+    }
+
+    /// A page like that of [`Self::new`] whose work is due exactly when it says so, its animation
+    /// frames included: what is due at once need not wait for a frame.
+    #[must_use]
+    pub const fn in_turns(max_wait: Duration) -> Self {
+        Self {
+            gap: TURN,
+            ..Self::new(max_wait)
         }
     }
 
@@ -80,7 +97,9 @@ impl Settling {
             return SettleStep::OutOfTime;
         }
         self.quiet = Duration::ZERO;
-        SettleStep::Wait(next_wake.map_or(LOAD_INTERVAL, |wake| wake.clamp(FRAME, LOAD_INTERVAL)))
+        SettleStep::Wait(
+            next_wake.map_or(LOAD_INTERVAL, |wake| wake.clamp(self.gap, LOAD_INTERVAL)),
+        )
     }
 
     /// What to do with a page whose next work is due in `next_wake` (`None`: it has none).
@@ -92,7 +111,7 @@ impl Settling {
         if self.quiet >= QUIET {
             return SettleStep::Settled;
         }
-        let wait = if self.ran { wake.max(FRAME) } else { wake };
+        let wait = if self.ran { wake.max(self.gap) } else { wake };
         if self.left.is_zero() || wait > self.left {
             return SettleStep::OutOfTime;
         }
@@ -104,7 +123,7 @@ impl Settling {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, FRAME, LOAD_INTERVAL, LOOK_AHEAD, SettleStep, Settling};
+    use super::{Duration, FRAME, LOAD_INTERVAL, LOOK_AHEAD, SettleStep, Settling, TURN};
 
     const fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
@@ -145,6 +164,18 @@ mod tests {
         assert_eq!(settling.next(Some(LOOK_AHEAD)), SettleStep::Wait(ms(100)));
         settling.ran(ms(3), true);
         assert_eq!(settling.next(None), SettleStep::Settled);
+    }
+
+    #[test]
+    fn a_page_that_says_when_its_frames_are_due_waits_for_no_other() {
+        let mut settling = Settling::in_turns(ms(1000));
+        assert_eq!(settling.next(Some(ms(0))), SettleStep::Wait(ms(0)));
+        settling.ran(ms(3), true);
+        assert_eq!(settling.next(Some(ms(0))), SettleStep::Wait(TURN));
+        settling.ran(ms(3), true);
+        assert_eq!(settling.next(Some(ms(13))), SettleStep::Wait(ms(13)));
+        assert_eq!(settling.next_loading(Some(ms(0))), SettleStep::Wait(TURN));
+        assert_eq!(settling.next_loading(None), SettleStep::Wait(LOAD_INTERVAL));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 use trowser_browser::settle::{SettleStep, Settling};
 use trowser_browser_native::{NativeBrowser, NetworkWait, page_is_empty};
 use trowser_ipc::{NATIVE_FALLBACK_TIMEOUT, OPEN_TIMEOUT, Response, SettleState};
@@ -33,7 +33,7 @@ const READ_AT: Duration = Duration::from_secs(9);
 /// to Chromium: time by the clock, slow script turns and fetches included.
 const EMPTY_PAGE_WAIT: Duration = Duration::from_secs(1);
 
-/// The time between two looks at a page that loads.
+/// The time between two looks at a page that loads, when nothing comes for it.
 const LOAD_INTERVAL: Duration = Duration::from_millis(20);
 
 /// How long a page that has just loaded leaves its scripts for a client to ask how it looks,
@@ -61,6 +61,33 @@ impl Closing {
     }
 }
 
+/// Tells those that wait for pages that something came from the network, for any of them.
+#[derive(Debug, Clone)]
+pub struct Arrivals(watch::Sender<u64>);
+
+impl Default for Arrivals {
+    fn default() -> Self {
+        Self(watch::Sender::new(0))
+    }
+}
+
+impl Arrivals {
+    /// Something came, or a page is done with its load.
+    pub fn announce(&self) {
+        self.0.send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    fn listen(&self) -> watch::Receiver<u64> {
+        self.0.subscribe()
+    }
+}
+
+/// Waits for `wait`, or until something comes that `arrivals` did not tell about.
+async fn wait_or_arrival(wait: Duration, arrivals: &mut watch::Receiver<u64>) {
+    // (Out of time: there was nothing. The sender lives as long as the server.)
+    let _ = tokio::time::timeout(wait, arrivals.changed()).await;
+}
+
 fn stopping() -> TabError {
     TabError::Interrupted("the daemon is stopping".to_string())
 }
@@ -72,6 +99,7 @@ struct SettlingTab<'a> {
     settling: Settling,
     next_wake: Option<Duration>,
     network: NetworkWait,
+    arrivals: watch::Receiver<u64>,
 }
 
 /// What a step of a settling page came to.
@@ -100,15 +128,18 @@ impl<'a> SettlingTab<'a> {
         max_wait: Duration,
     ) -> TabResult<Self> {
         let asked = tab.clone();
+        // (Before the look at the page, so nothing that comes goes unnoticed.)
+        let arrivals = server.arrivals.listen();
         let (next_wake, network) =
             run_blocking(move || Ok((native.next_wake(&asked)?, native.network_wait(&asked)?)))
                 .await?;
         Ok(Self {
             server,
             tab,
-            settling: Settling::new(max_wait),
+            settling: Settling::in_turns(max_wait),
             next_wake,
             network,
+            arrivals,
         })
     }
 
@@ -123,8 +154,12 @@ impl<'a> SettlingTab<'a> {
         match next {
             SettleStep::Settled => return Ok(Step::Done(SettleState::Settled)),
             SettleStep::OutOfTime => return Ok(Step::Done(SettleState::Running)),
+            SettleStep::Wait(wait) if self.network.is_loading() => {
+                wait_or_arrival(wait, &mut self.arrivals).await;
+            }
             SettleStep::Wait(wait) => tokio::time::sleep(wait).await,
         }
+        self.arrivals.mark_unchanged();
         let ran = Instant::now();
         let tick = self.server.tick_to_its_end(self.tab).await?;
         self.settling.ran(ran.elapsed(), tick.changed);
@@ -159,6 +194,8 @@ impl TrowserServer {
             let mut state = server.state.lock().await;
             if state.finishing.get(&tab) == Some(&load) {
                 state.finishing.remove(&tab);
+                drop(state);
+                server.arrivals.announce();
             }
         });
     }
@@ -170,6 +207,7 @@ impl TrowserServer {
 
     /// Runs what `tab`'s page has due while it loads, after a moment.
     async fn load_step(&self, native: &Arc<NativeBrowser>, tab: &TabId) -> TabResult<LoadStep> {
+        let mut arrivals = self.arrivals.listen();
         let (engine, asked) = (Arc::clone(native), tab.clone());
         let (next_wake, network) = run_blocking(move || {
             if engine.has_tab(&asked) {
@@ -184,7 +222,7 @@ impl TrowserServer {
         }
         let wait = next_wake.map_or(LOAD_INTERVAL, |wake| wake.min(LOAD_INTERVAL));
         if !wait.is_zero() {
-            tokio::time::sleep(wait).await;
+            wait_or_arrival(wait, &mut arrivals).await;
         }
         self.tick_to_its_end(tab).await?;
         Ok(LoadStep::Ran)
@@ -193,8 +231,9 @@ impl TrowserServer {
     /// Waits until the page of the native `tab` has loaded, at most for `limit`.
     async fn loaded(&self, tab: &TabId, limit: Duration) {
         let until = Instant::now() + limit;
+        let mut arrivals = self.arrivals.listen();
         while Instant::now() < until && self.state.lock().await.finishing.contains_key(tab) {
-            tokio::time::sleep(LOAD_INTERVAL).await;
+            wait_or_arrival(LOAD_INTERVAL, &mut arrivals).await;
         }
     }
 

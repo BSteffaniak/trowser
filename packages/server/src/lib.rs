@@ -419,6 +419,8 @@ pub struct TrowserServer {
     session_file: SessionFile,
     /// Wakes the visual-mode timer ticker; it is started on first use.
     ticker: Arc<visual::VisualTicker>,
+    /// Tells pages that load or settle what came from the network.
+    arrivals: settle::Arrivals,
     /// Ends the wait for a page that settles when its tab closes.
     closing: settle::Closing,
     /// What the pages of each tab logged. (Only in memory: pages log private things.)
@@ -443,6 +445,7 @@ impl TrowserServer {
             lifecycle: Lifecycle::default(),
             session_file: SessionFile::default(),
             ticker: Arc::default(),
+            arrivals: settle::Arrivals::default(),
             closing: settle::Closing::default(),
             consoles: ConsoleStore::default(),
         }
@@ -1958,7 +1961,7 @@ impl TrowserServer {
 
     fn native_config(&self) -> NativeBackendConfig {
         const MIB: u64 = 1024 * 1024;
-        let ticker = Arc::clone(&self.ticker);
+        let (ticker, arrivals) = (Arc::clone(&self.ticker), self.arrivals.clone());
         let network = &self.config.network;
         let resources = &self.config.resources;
         let defaults = FetchLimits::default();
@@ -2006,7 +2009,10 @@ impl TrowserServer {
                 })
             }),
             cookies: Arc::clone(&self.cookies),
-            wake: Some(NetworkWake::new(move || ticker.wake())),
+            wake: Some(NetworkWake::new(move || {
+                arrivals.announce();
+                ticker.wake();
+            })),
             consoles: self.consoles.clone(),
         }
     }

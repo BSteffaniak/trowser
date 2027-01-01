@@ -54,6 +54,10 @@ const TICK_LEASE: Duration = Duration::from_secs(5);
 /// The shortest gap between two ticks of the focused visual tab, which
 /// bounds the CPU a busy animation loop costs (about 30 ticks a second).
 const MIN_TICK_INTERVAL: Duration = Duration::from_millis(33);
+/// The same for what follows something that came for the page or a client's request, for
+/// [`FOLLOW_UP`]: a page that gets its content in several steps shows it sooner.
+const MIN_FOLLOW_UP_INTERVAL: Duration = Duration::from_millis(8);
+const FOLLOW_UP: Duration = Duration::from_millis(250);
 /// How often background tabs are ticked: their timers run at most this often.
 const BACKGROUND_TICK: Duration = Duration::from_secs(1);
 /// The shortest and longest delay the client is told to wait before asking
@@ -648,22 +652,31 @@ impl TrowserServer {
     /// Tick the focused visual tab whenever its document is due, until the
     /// daemon exits.
     async fn run_visual_ticker(self) {
+        let mut follow_up_until = Instant::now();
         loop {
             let Some((tab_id, lease)) = self.ticking_tab().await else {
                 self.ticker.wake.notified().await;
+                follow_up_until = Instant::now() + FOLLOW_UP;
                 continue;
             };
+            let gap = if Instant::now() < follow_up_until {
+                MIN_FOLLOW_UP_INTERVAL
+            } else {
+                MIN_TICK_INTERVAL
+            };
             let delay = match self.tick_tab(&tab_id).await {
-                Ok(Some(wake)) => wake.max(MIN_TICK_INTERVAL).min(lease),
+                Ok(Some(wake)) => wake.max(gap).min(lease),
                 // Nothing scheduled (or the engine failed): wait for the
                 // next visual request, or for the lease to run out.
                 Ok(None) | Err(_) => lease,
             };
             // (A page can get responses faster than it should be ticked.)
-            tokio::time::sleep(MIN_TICK_INTERVAL.min(delay)).await;
+            tokio::time::sleep(MIN_FOLLOW_UP_INTERVAL.min(delay)).await;
             tokio::select! {
-                () = tokio::time::sleep(delay.saturating_sub(MIN_TICK_INTERVAL)) => {}
-                () = self.ticker.wake.notified() => {}
+                () = tokio::time::sleep(delay.saturating_sub(MIN_FOLLOW_UP_INTERVAL)) => {}
+                () = self.ticker.wake.notified() => {
+                    follow_up_until = Instant::now() + FOLLOW_UP;
+                }
             }
         }
     }
