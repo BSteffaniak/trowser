@@ -264,7 +264,6 @@ struct Style {
     strike: bool,
     font_size_px: Option<f64>,
     preformatted: bool,
-    list_style_type: String,
     flex_row: bool,
     grid_columns: usize,
     space_before: Space,
@@ -454,6 +453,16 @@ impl Walker<'_> {
         value
     }
 
+    /// Several of them.
+    fn properties<const N: usize>(&mut self, node: NodeId, names: [&str; N]) -> [String; N] {
+        let values = self.page.properties_before_layout(node, &names);
+        let mut values = values.into_iter().map(|mut value| {
+            value.make_ascii_lowercase();
+            value
+        });
+        std::array::from_fn(|_| values.next().unwrap_or_default())
+    }
+
     /// A size or a margin as the element was laid out with.
     fn laid_px(&mut self, node: NodeId, name: &str) -> Option<f64> {
         parse_px(&self.page.property_as_laid_out(node, name)?)
@@ -480,43 +489,54 @@ impl Walker<'_> {
     }
 
     fn read_style(&mut self, node: NodeId) -> Style {
-        let display = self.property(node, "display");
-        let visibility = self.property(node, "visibility");
-        let overflow_hidden = ["overflow-x", "overflow-y"]
+        let [
+            display,
+            visibility,
+            overflow_x,
+            overflow_y,
+            position,
+            weight,
+            slope,
+            family,
+            lines,
+            size,
+            collapse,
+        ] = self.properties(
+            node,
+            [
+                "display",
+                "visibility",
+                "overflow-x",
+                "overflow-y",
+                "position",
+                "font-weight",
+                "font-style",
+                "font-family",
+                "text-decoration-line",
+                "font-size",
+                "white-space-collapse",
+            ],
+        );
+        let overflow_hidden = [overflow_x, overflow_y]
             .iter()
-            .any(|name| !matches!(self.property(node, name).as_str(), "visible" | ""));
-        let position = self.property(node, "position");
+            .any(|value| !matches!(value.as_str(), "visible" | ""));
         let positioned = matches!(position.as_str(), "absolute" | "fixed");
-        let clip = self.property(node, "clip");
-        let clipped = positioned && clip.starts_with("rect(") && {
-            let numbers = clip
-                .trim_start_matches("rect(")
-                .trim_end_matches(')')
-                .split([',', ' '])
-                .filter(|part| !part.is_empty())
-                .map(|part| parse_px(part).unwrap_or_else(|| f64::from(u8::from(part != "0"))))
-                .collect::<Vec<_>>();
-            numbers.len() == 4 && numbers.iter().all(|&value| value == 0.0)
-        };
-        let weight = self.property(node, "font-weight");
+        let clipped = positioned && is_clipped(&self.property(node, "clip"));
         let bold = weight.parse::<f64>().is_ok_and(|weight| weight >= 600.0)
             || matches!(weight.as_str(), "bold" | "bolder");
-        let italic = {
-            let style = self.property(node, "font-style");
-            style.starts_with("italic") || style.starts_with("oblique")
+        let preformatted = if collapse.is_empty() {
+            self.property(node, "white-space").starts_with("pre")
+        } else {
+            collapse.starts_with("preserve") || collapse == "break-spaces"
         };
-        let monospace = self.monospace(node);
-        let strike = self
-            .property(node, "text-decoration-line")
-            .contains("line-through");
-        let font_size_px = parse_px(&self.property(node, "font-size"));
-        let preformatted = {
-            let white_space = self.property(node, "white-space");
-            let collapse = self.property(node, "white-space-collapse");
-            white_space.starts_with("pre")
-                || matches!(collapse.as_str(), "preserve" | "break-spaces")
+        // Engines that do not serialize `font-family` still report whether one was requested.
+        let monospace = if family.is_empty() {
+            self.page
+                .computed_style(node)
+                .is_some_and(|style| style.text.monospace)
+        } else {
+            family.contains("mono")
         };
-        let list_style_type = self.property(node, "list-style-type");
         let flex_row = display.ends_with("flex")
             && !self.property(node, "flex-direction").starts_with("column");
         let grid_columns = if display.ends_with("grid") {
@@ -544,12 +564,11 @@ impl Walker<'_> {
             positioned,
             clipped,
             bold,
-            italic,
+            italic: slope.starts_with("italic") || slope.starts_with("oblique"),
             monospace,
-            strike,
-            font_size_px,
+            strike: lines.contains("line-through"),
+            font_size_px: parse_px(&size),
             preformatted,
-            list_style_type,
             flex_row,
             grid_columns,
             space_before,
@@ -559,8 +578,7 @@ impl Walker<'_> {
 
     fn space(&mut self, node: NodeId, names: [&str; 3]) -> Space {
         let mut sum = 0.0;
-        for name in names {
-            let value = self.property(node, name);
+        for (name, value) in names.into_iter().zip(self.properties(node, names)) {
             if name.starts_with("margin") && value != "auto" && parse_px(&value).is_none() {
                 return Space::Laid;
             }
@@ -637,19 +655,6 @@ impl Walker<'_> {
             },
             |[x, y, width, height]| x + width <= 0.0 || y + height <= 0.0,
         )
-    }
-
-    /// Whether a monospace font family applies. Engines that do not
-    /// serialize `font-family` still report whether one was requested.
-    fn monospace(&mut self, node: NodeId) -> bool {
-        let family = self.property(node, "font-family");
-        if family.is_empty() {
-            self.page
-                .computed_style(node)
-                .is_some_and(|style| style.text.monospace)
-        } else {
-            family.contains("mono")
-        }
     }
 
     fn preformatted(&mut self, node: NodeId) -> bool {
@@ -1687,7 +1692,7 @@ impl Walker<'_> {
         depth: usize,
     ) -> String {
         let (index, count) = position;
-        let style = self.style(list).list_style_type.clone();
+        let style = self.property(list, "list-style-type");
         // An engine that does not serialize `list-style-type` shows whether
         // the item has a marker by painting one.
         if style == "none" || (style.is_empty() && !self.marked.contains(&item)) {
@@ -2151,6 +2156,20 @@ fn heading_level(tag: &str) -> Option<u8> {
     let digit = tag.strip_prefix('h')?;
     let level = digit.parse::<u8>().ok()?;
     (1..=6).contains(&level).then_some(level)
+}
+
+/// Whether a `clip` leaves nothing of an element.
+fn is_clipped(clip: &str) -> bool {
+    let Some(edges) = clip.strip_prefix("rect(") else {
+        return false;
+    };
+    let edges: Vec<_> = edges
+        .trim_end_matches(')')
+        .split([',', ' '])
+        .filter(|part| !part.is_empty())
+        .map(|part| parse_px(part).unwrap_or_else(|| f64::from(u8::from(part != "0"))))
+        .collect();
+    edges.len() == 4 && edges.iter().all(|&edge| edge == 0.0)
 }
 
 /// Number of tracks in a computed `grid-template-columns` value. A
