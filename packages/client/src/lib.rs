@@ -59,6 +59,10 @@ pub struct TrowserClient {
     paths: ConfigPaths,
 }
 
+/// How often to ask again who listens at the daemon's socket.
+#[cfg(unix)]
+const MAX_ASKED: u32 = 20;
+
 impl TrowserClient {
     /// Creates a client handle using resolved config paths.
     #[must_use]
@@ -72,14 +76,46 @@ impl TrowserClient {
         &self.paths
     }
 
+    /// Connects to the daemon's socket, however long its path is: the system takes about a
+    /// hundred bytes, and a runtime directory can be longer.
+    #[cfg(unix)]
+    async fn connect(&self) -> std::io::Result<tokio::net::UnixStream> {
+        let address = bmux_socket_path::address(&self.paths.server_socket_path())?;
+        tokio::net::UnixStream::connect(address).await
+    }
+
+    /// [`Self::connect`] to ask who is there. macOS no longer tells once the other side
+    /// closed the connection, which a daemon in a bad way may do at once, so nothing is
+    /// waited for there: connecting to a local socket is done, or refused, at once.
+    #[cfg(target_os = "macos")]
+    fn connect_at_once(&self) -> std::future::Ready<std::io::Result<tokio::net::UnixStream>> {
+        let connected = bmux_socket_path::address(&self.paths.server_socket_path())
+            .and_then(std::os::unix::net::UnixStream::connect)
+            .and_then(|stream| {
+                stream.set_nonblocking(true)?;
+                tokio::net::UnixStream::from_std(stream)
+            });
+        std::future::ready(connected)
+    }
+
+    /// [`Self::connect`] to ask who is there.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    async fn connect_at_once(&self) -> std::io::Result<tokio::net::UnixStream> {
+        self.connect().await
+    }
+
     /// Who listens at the daemon's socket, answering or not; `None` when nobody does.
     pub async fn listener(&self) -> Option<Listener> {
         #[cfg(unix)]
         {
-            let stream = tokio::net::UnixStream::connect(self.paths.server_socket_path())
-                .await
-                .ok()?;
-            let peer = stream.peer_cred().ok()?;
+            let mut asked = 0;
+            let peer = loop {
+                match self.connect_at_once().await.ok()?.peer_cred() {
+                    Ok(peer) => break peer,
+                    Err(_) if asked < MAX_ASKED => asked += 1,
+                    Err(_) => return None,
+                }
+            };
             Some(Listener {
                 pid: peer
                     .pid()
@@ -241,7 +277,8 @@ impl TrowserClient {
             .into_owned();
         #[cfg(unix)]
         {
-            let mut stream = tokio::net::UnixStream::connect(self.paths.server_socket_path())
+            let mut stream = self
+                .connect()
                 .await
                 .map_err(|source| ClientError::Connect {
                     endpoint: endpoint.clone(),

@@ -237,9 +237,10 @@ fn bind_private(socket: &Path) -> std::io::Result<UnixListener> {
     let directory = socket.parent().unwrap_or_else(|| Path::new("."));
     trowser_private_files::create_dir_all(directory)?;
     let private = trowser_private_files::create_dir_in(directory)?;
-    // (The path is no longer than the socket's own: a socket's path has little room.)
     let new = private.join("s");
-    let listener = UnixListener::bind(&new).and_then(|listener| {
+    // (A path that is too long for the system goes by a short one to the same place.)
+    let bound = bmux_socket_path::address(&new).and_then(UnixListener::bind);
+    let listener = bound.and_then(|listener| {
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o600))?;
         std::fs::rename(&new, socket)?;
         Ok(listener)

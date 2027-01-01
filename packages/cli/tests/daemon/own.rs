@@ -1,6 +1,6 @@
 //! `server stop` stops the daemon of its own runtime directory and no other process.
 
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, SystemTime};
@@ -132,9 +132,37 @@ fn one_that_does_not_answer_is_found_by_its_socket() {
             .spawn()
             .unwrap(),
     );
-    wait_until("the process listens", || socket.exists());
+    // (The file is there a moment before anybody listens at it.)
+    wait_until("the process listens", || {
+        UnixStream::connect(&socket).is_ok()
+    });
     let said = stop(&root);
     let survived = mute.runs();
     std::fs::remove_dir_all(&root).unwrap();
     assert!(said.contains("daemon stopped") && !survived, "{said}");
+}
+
+/// The system takes about a hundred bytes for the path of a socket.
+#[test]
+fn a_runtime_directory_may_have_a_long_path() {
+    let root = std::env::temp_dir().join(format!("trw-long-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let runtime = root.join("a-rather-long-name".repeat(8));
+    std::fs::create_dir_all(&runtime).unwrap();
+    std::fs::write(root.join("config.toml"), "").unwrap();
+    for (action, says) in [
+        ("start", "daemon started"),
+        ("status", "trowser"),
+        ("stop", "daemon stopped"),
+    ] {
+        let output = trowser(&root)
+            .env("TROWSER_RUNTIME_DIR", &runtime)
+            .args(["server", action])
+            .output()
+            .unwrap();
+        let said = [&output.stdout[..], &output.stderr[..]].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(output.status.success() && said.contains(says), "{output:?}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
 }
